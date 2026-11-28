@@ -413,7 +413,9 @@ const EDITOR_VERSIONS_LANDMARKS: Landmark[] = [
 ];
 
 const EDITOR_WRAP_LANDMARKS: Landmark[] = [
-  ...EDITOR_CANVAS_LANDMARKS,
+  // On phone the wrap card is a bottom sheet and the add bar steps aside while
+  // it is open (CONTRACT "Editor, beside card placement"; emulator #781).
+  ...EDITOR_CANVAS_LANDMARKS.map((l): Landmark => (l.id === "add-bar" ? { ...l, only: 1280 } : l)),
   {
     id: "wrap-panel",
     desc: "the 340px Wrap selected steps floating panel",

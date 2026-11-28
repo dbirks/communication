@@ -251,6 +251,19 @@ export const REFLOW_ALLOWLIST: Record<string, ReflowAllowEntry> = {
   // no caret (BesideCard `sheet`; CONTRACT "Editor, beside card" phone). The
   // caret points at the selection on desktop only; the sheet itself is the
   // phone's form of the same card (emulator #773, editor wrap).
+  // Editor interactions on phone: the add bar steps aside while a bottom sheet
+  // (here the wrap card) is open, so its buttons are not covered; it returns
+  // when the sheet closes (CONTRACT "Editor, beside card placement"; #782).
+  "add-bar": {
+    reason:
+      "phone hides the add bar while the wrap bottom sheet is open; it returns when the sheet closes",
+    reach: "wrap-panel",
+  },
+  "add-bar-*": {
+    reason:
+      "phone hides the add bar while the wrap bottom sheet is open; it returns when the sheet closes",
+    reach: "wrap-panel",
+  },
   "beside-card-caret": {
     reason:
       "phone draws the beside card as a bottom sheet, which has no caret; the card's content renders in the sheet",
