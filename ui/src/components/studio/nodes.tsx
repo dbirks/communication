@@ -82,7 +82,7 @@ export type TriggerNodeRender = {
 
 type StepStateCategory = "done" | "running" | "waiting" | "failed" | "interrupted" | null;
 
-function stepStateCategory(state: string | undefined): StepStateCategory {
+export function stepStateCategory(state: string | undefined): StepStateCategory {
   if (!state) return null;
   const s = state.toLowerCase();
   if (

@@ -59,6 +59,7 @@ import {
 import {
   ScopeNode,
   StepNode,
+  stepStateCategory,
   TriggerNode,
   type ScopeNodeRender,
   type StepNodeRender,
@@ -2467,12 +2468,14 @@ function CanvasInner({
       if (phone) {
         // Phone keeps zoom 1, so the whole flow cannot fit: centre the step
         // that is running instead (review 2, F14).
-        const running = Object.entries(statusOverlayRef.current ?? {}).find(([, v]) =>
-          /running|waiting/i.test(v.state),
-        )?.[0];
-        const node = running
-          ? baseRef.current.nodes.find((n) => n.data.nodeId === running && n.type === "step")
-          : null;
+        // A STEP that is running (its loop scope reads running too, and is
+        // not what the reader wants centred).
+        const overlay = statusOverlayRef.current ?? {};
+        const node = baseRef.current.nodes.find((n) => {
+          if (n.type !== "step") return false;
+          const cat = stepStateCategory(overlay[n.data.nodeId]?.state);
+          return cat === "running" || cat === "waiting";
+        });
         const box = node ? nodeBoxesRef.current[node.id] : null;
         const pane = paneRef.current?.getBoundingClientRect();
         if (box && pane) {
@@ -2485,9 +2488,11 @@ function CanvasInner({
         }
       }
       safeFitRef.current();
-    }, 250);
+    }, 400);
     return () => window.clearTimeout(timer);
-  }, [fitToPane, allMeasured, phone, statusKey, setViewport]);
+    // nodeSetKey / paneReal: the structural fit runs again when the run's own
+    // graph replaces the draft's, and this must land after it.
+  }, [fitToPane, allMeasured, phone, statusKey, nodeSetKey, paneReal, setViewport]);
   const pendingWrapFocusRef = useRef(false);
 
   // Structural (first) fit + the pane's zero→real transition.
