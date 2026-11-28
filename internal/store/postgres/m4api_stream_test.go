@@ -331,10 +331,9 @@ func TestM4APIStreamSchedulerStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchedulerStatus after register: %v", err)
 	}
-	if len(afterWorker.Workers) != len(base.Workers)+1 {
-		t.Fatalf("workers = %d, want %d (base %d + the one just registered)",
-			len(afterWorker.Workers), len(base.Workers)+1, len(base.Workers))
-	}
+	// No exact count against base: the workers table is shared with other
+	// packages' tests running in parallel, which register and delete their
+	// own workers between these two reads. Presence of this one is the proof.
 	var mine *api.SchedulerWorkerLoadView
 	for i, w := range afterWorker.Workers {
 		if w.WorkerID == workerID {
