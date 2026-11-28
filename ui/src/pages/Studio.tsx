@@ -368,7 +368,7 @@ export function StudioPage() {
   const me = useMe();
   const { actorLabel } = useActorNames(scope ?? undefined);
   const pipeline = usePipeline(pipelineId);
-  const drafts = usePipelineDrafts(pipelineId, !explicitDraftId && !runParam);
+  const drafts = usePipelineDrafts(pipelineId, !explicitDraftId);
   const draftId =
     explicitDraftId ||
     drafts.data?.drafts.find(
@@ -1194,7 +1194,10 @@ export function StudioPage() {
   }
 
   async function onMakeLive() {
-    if (readOnly || !draftId) return;
+    // A finished run on the canvas still makes the reader's DRAFT live (README
+    // 1e: enabled when the draft differs and no test run is in progress), so
+    // the run view's read-only canvas does not gate it (design review 5, F2).
+    if (!canAuthor || isViewingHistory || status === "published" || runActive || !draftId) return;
     setPublishFailure(null);
     setValidateFailure(null);
 
@@ -1304,15 +1307,19 @@ export function StudioPage() {
 
   // Semantic diff count for the draft status indicator
   const baseDocument = newestRevision.data?.canonical_document ?? null;
+  // A proposal on the canvas is not in the draft until Apply (README 1d:
+  // Apply "bumps the 1e change count"), so the count reads the text the
+  // proposal was made against while one is shown (design review 5, F4).
+  const countedText = proposalShown && proposal ? proposal.baseText : studio.text;
   const draftChangeCount = useMemo(() => {
     if (!baseDocument || !parseOk) return null;
     try {
-      const diff = semanticDiff(baseDocument, parseYaml(studio.text));
+      const diff = semanticDiff(baseDocument, parseYaml(countedText));
       return diff.nodes.length + diff.edges.length + diff.pipeline.length;
     } catch {
       return null;
     }
-  }, [baseDocument, parseOk, studio.text]);
+  }, [baseDocument, parseOk, countedText]);
 
   // Loading & error guards (all hooks ran above)
   if (!runParam && (pipeline.isError || (!explicitDraftId && drafts.isError))) {
@@ -2047,7 +2054,6 @@ export function StudioPage() {
               data-testid="studio-publish"
               disabled={
                 !draftId ||
-                isViewingRun ||
                 runActive ||
                 proposal !== null ||
                 isViewingHistory ||
