@@ -1448,6 +1448,10 @@ function CanvasInner({
             if (id) ids.push(id);
           }
         }
+        // This handler swallows the pointerup, so the wrap card's own
+        // "pointer released" signal never fires: say it here, before the
+        // selection lands, or the card's pan above the sheet waits forever.
+        pointerDownRef.current = false;
         if (ids.length > 0) onSelectionChangeRef.current?.(ids);
       }
       active = false;
@@ -2408,6 +2412,12 @@ function CanvasInner({
   /** Fit the graph into the pane. Returns false when the guard refused
    * (zero-size pane, unmeasured boxes) — the caller retries on the next
    * trigger; a non-finite viewport is never applied. */
+  const statusOverlayRef = useRef(statusOverlay);
+  statusOverlayRef.current = statusOverlay;
+  // Changes when any step's state changes — the run canvas refits on it.
+  const statusKey = Object.entries(statusOverlay ?? {})
+    .map(([id, v]) => `${id}:${v.state}`)
+    .join("|");
   const fitToPaneRef = useRef(fitToPane);
   fitToPaneRef.current = fitToPane;
   const safeFit = useCallback(() => {
@@ -2449,10 +2459,35 @@ function CanvasInner({
   safeFitRef.current = safeFit;
   useEffect(() => {
     if (!fitToPane || !allMeasured) return;
-    // After the tray's own layout has settled the pane's height.
-    const frame = window.requestAnimationFrame(() => safeFitRef.current());
-    return () => window.cancelAnimationFrame(frame);
-  }, [fitToPane, allMeasured]);
+    // After the tray's layout and the steps' state lines have settled (a goal
+    // frame grows a status line once its loop reports; review 2, F9).
+    const timer = window.setTimeout(() => {
+      // The reader's own pan/zoom wins over a refit.
+      if (userMovedRef.current) return;
+      if (phone) {
+        // Phone keeps zoom 1, so the whole flow cannot fit: centre the step
+        // that is running instead (review 2, F14).
+        const running = Object.entries(statusOverlayRef.current ?? {}).find(([, v]) =>
+          /running|waiting/i.test(v.state),
+        )?.[0];
+        const node = running
+          ? baseRef.current.nodes.find((n) => n.data.nodeId === running && n.type === "step")
+          : null;
+        const box = node ? nodeBoxesRef.current[node.id] : null;
+        const pane = paneRef.current?.getBoundingClientRect();
+        if (box && pane) {
+          const vp = centerOnBox(box, pane.width, pane.height, 1);
+          if (vp) {
+            setViewport(vp, { duration: 0 });
+            lastGoodRef.current = vp;
+            return;
+          }
+        }
+      }
+      safeFitRef.current();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [fitToPane, allMeasured, phone, statusKey, setViewport]);
   const pendingWrapFocusRef = useRef(false);
 
   // Structural (first) fit + the pane's zero→real transition.
@@ -2967,7 +3002,9 @@ function CanvasInner({
           // 1b (review 1, F7): while the box is still being drawn it is the only
           // mark; the enclosed steps turn ink on release.
           (boxSelecting
-            ? '.studio-canvas .react-flow__node.selected [role="button"]{border-color:var(--color-fill-edge)!important;box-shadow:var(--shadow-node)!important}'
+            ? '.studio-canvas .react-flow__node.selected [role="button"]{border-color:var(--color-fill-edge)!important;box-shadow:var(--shadow-node)!important}' +
+              // …and no beside card opens (or stays open) under the box (review 2, F5).
+              "[data-beside-card]{visibility:hidden}"
             : "") +
           // The per-step "⋯" buttons of a multi-selection would sit on top of
           // the marching-ants box.
@@ -3342,6 +3379,7 @@ function CanvasInner({
                 onEditGoal?.(editingScopeId, nextGoal);
                 setEditingScopeId(null);
               }}
+              onAutosave={(nextGoal) => onEditGoal?.(editingScopeId, nextGoal)}
               onWrapSideBySide={() => {}}
               onClose={() => setEditingScopeId(null)}
             />

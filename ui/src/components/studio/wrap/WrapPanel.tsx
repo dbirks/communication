@@ -3,7 +3,7 @@
  * into either a `Repeat until` loop (judge / command / contains) or a
  * `Side by side` parallel scope.
  */
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   IconColumns,
   IconGavel,
@@ -30,6 +30,9 @@ export interface WrapPanelProps {
   onMoreSettings?: () => void;
   unsupported?: Partial<Record<GoalKind, string>>;
   onWrapRepeat: (goal: GoalSpec) => void;
+  /** `"edit"` mode: each change to the goal is saved after a short pause (and
+   * on close) — README 1a "Edits autosave to the draft"; no Update button. */
+  onAutosave?: (goal: GoalSpec) => void;
   onWrapSideBySide: () => void;
   onClose: () => void;
   sheet?: boolean;
@@ -88,6 +91,7 @@ export function WrapPanel({
   onMoreSettings,
   unsupported,
   onWrapRepeat,
+  onAutosave,
   onWrapSideBySide,
   onClose,
   sheet = false,
@@ -162,6 +166,40 @@ export function WrapPanel({
     setGoalKind(nextKind);
     radioRefs.current[nextKind]?.focus();
   }
+
+  // Edit mode autosaves (README 1a): a valid change is saved 500ms after the
+  // last edit, and a pending one is saved when the card closes.
+  const autosaveRef = useRef(onAutosave);
+  autosaveRef.current = onAutosave;
+  const pendingRef = useRef<GoalSpec | null>(null);
+  useEffect(() => {
+    if (!isEdit || !canSubmitRepeat) return;
+    const goal: GoalSpec = { kind: goalKind, text: currentDraft.trim(), maxRounds: rounds };
+    const unchanged =
+      initialGoal !== undefined &&
+      initialGoal.kind === goal.kind &&
+      initialGoal.text === goal.text &&
+      initialGoal.maxRounds === goal.maxRounds;
+    if (unchanged) {
+      pendingRef.current = null;
+      return;
+    }
+    pendingRef.current = goal;
+    const timer = window.setTimeout(() => {
+      pendingRef.current = null;
+      autosaveRef.current?.(goal);
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // initialGoal is the card's opening value; later saves do not reset it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEdit, canSubmitRepeat, goalKind, currentDraft, rounds]);
+  useEffect(
+    () => () => {
+      const goal = pendingRef.current;
+      if (goal) autosaveRef.current?.(goal);
+    },
+    [],
+  );
 
   function handleRepeatSubmit() {
     if (!canSubmitRepeat) return;
@@ -409,15 +447,24 @@ export function WrapPanel({
                   </button>
                 </div>
                 <span className="text-ink-2">{rounds === 1 ? "round" : "rounds"}</span>
-                <button
-                  type="button"
-                  disabled={!canSubmitRepeat}
-                  data-testid="wrap-submit"
-                  onClick={handleRepeatSubmit}
-                  className="ds-btn ds-btn--primary ml-auto h-[30px]! px-[14px]! text-[12.5px]!"
-                >
-                  {isEdit ? "Update" : "Wrap"}
-                </button>
+                {isEdit ? (
+                  <span
+                    data-testid="wrap-autosaved"
+                    className="ml-auto font-mono text-[10.5px] text-faint"
+                  >
+                    autosaved
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canSubmitRepeat}
+                    data-testid="wrap-submit"
+                    onClick={handleRepeatSubmit}
+                    className="ds-btn ds-btn--primary ml-auto h-[30px]! px-[14px]! text-[12.5px]!"
+                  >
+                    Wrap
+                  </button>
+                )}
               </div>
             </div>
           ) : (

@@ -1968,7 +1968,7 @@ export function StudioPage() {
             title={statusChip?.title}
             onClick={() => setPanel(versionsOpen ? null : "versions")}
             className={`ds-btn ds-btn--secondary-plain ds-btn--tall min-w-0 shrink gap-[6px]! px-[12px]! ${
-              versionsOpen ? "bg-accent-tint!" : ""
+              versionsOpen ? "bg-fill!" : ""
             } ${statusChip?.failed ? "text-st-failed-tag-fg!" : ""}`}
           >
             {statusChip?.dot ? (
@@ -2038,7 +2038,9 @@ export function StudioPage() {
             </button>
           )}
 
-          {canAuthor ? (
+          {/* Phone, while a run is on the canvas: Make live is disabled anyway, and
+              the toolbar needs its width for the status chip (review 2, F13). */}
+          {canAuthor && !(phone && isViewingRun) ? (
             <button
               type="button"
               data-testid="studio-publish"

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WrapPanel } from "./WrapPanel";
 
@@ -202,7 +202,7 @@ describe("WrapPanel", () => {
     expect(screen.getByTestId("wrap-goal-contains").className).toContain("border-transparent");
     unmount();
 
-    // The helper and the compact Wrap button also show in edit mode.
+    // The helper also shows in edit mode, where the goal autosaves (no button).
     render(
       <WrapPanel
         count={1}
@@ -216,8 +216,8 @@ describe("WrapPanel", () => {
     expect(screen.getByTestId("wrap-repeat-helper").textContent).toBe(
       "Run these again until the goal is met.",
     );
-    expect(screen.getByTestId("wrap-submit").className).toContain("ds-btn--primary");
-    expect(screen.getByTestId("wrap-submit").className).not.toContain("w-full");
+    expect(screen.queryByTestId("wrap-submit")).toBeNull();
+    expect(screen.getByTestId("wrap-autosaved").textContent).toBe("autosaved");
   });
 
   it("offers Side by side only when two or more steps are selected", () => {
@@ -243,8 +243,10 @@ describe("WrapPanel", () => {
     expect(submit.parentElement?.className).toContain("justify-end");
   });
 
-  it("supports edit mode with prefilled goal, Update button, More settings link, and Unwrap link", () => {
+  it("supports edit mode with prefilled goal, autosave, More settings link, and Unwrap link", () => {
+    vi.useFakeTimers();
     const onWrapRepeat = vi.fn();
+    const onAutosave = vi.fn();
     const onUnwrap = vi.fn();
     const onMoreSettings = vi.fn();
     render(
@@ -255,6 +257,7 @@ describe("WrapPanel", () => {
         onUnwrap={onUnwrap}
         onMoreSettings={onMoreSettings}
         onWrapRepeat={onWrapRepeat}
+        onAutosave={onAutosave}
         onWrapSideBySide={vi.fn()}
         onClose={vi.fn()}
       />,
@@ -262,13 +265,15 @@ describe("WrapPanel", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
     expect((screen.getByTestId("wrap-goal-input") as HTMLInputElement).value).toBe("pnpm test");
     expect(screen.getByTestId("wrap-rounds-value").textContent).toBe("5");
-    expect(screen.getByTestId("wrap-submit").textContent).toBe("Update");
-    fireEvent.click(screen.getByTestId("wrap-submit"));
-    expect(onWrapRepeat).toHaveBeenCalledWith({
-      kind: "command",
-      text: "pnpm test",
-      maxRounds: 5,
-    });
+    // README 1a: edits autosave; nothing is saved while the goal is unchanged.
+    expect(screen.queryByTestId("wrap-submit")).toBeNull();
+    act(() => vi.advanceTimersByTime(600));
+    expect(onAutosave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("wrap-rounds-dec"));
+    act(() => vi.advanceTimersByTime(600));
+    expect(onAutosave).toHaveBeenCalledWith({ kind: "command", text: "pnpm test", maxRounds: 4 });
+    expect(onWrapRepeat).not.toHaveBeenCalled();
+    vi.useRealTimers();
     fireEvent.click(screen.getByTestId("goal-card-more-settings"));
     expect(onMoreSettings).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId("goal-unwrap"));

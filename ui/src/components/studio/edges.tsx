@@ -133,6 +133,9 @@ function edgePath(
 export function InsertableEdge(props: EdgeProps<Edge<InsertableEdgeRender>>) {
   const { id, data } = props;
   const [pickerOpen, setPickerOpen] = useState(false);
+  // 1h: the line turns ink while its "+" is hovered or focused, too — the "+"
+  // lives in the label layer, outside the edge's own svg :hover (review 2, F25).
+  const [plusHover, setPlusHover] = useState(false);
   const groupRef = useRef<HTMLDivElement | null>(null);
   const [path, midX, midY] = edgePath(data, props);
   // The collision-checked anchor overrides the raw path midpoint: in the dense
@@ -206,15 +209,21 @@ export function InsertableEdge(props: EdgeProps<Edge<InsertableEdgeRender>>) {
         style={
           data.ghost
             ? { stroke: "var(--color-accent-mid)", strokeWidth: 1.5, strokeDasharray: "5 4" }
-            : {
-                stroke: preview ? "var(--color-accent)" : "var(--color-ink-2)",
-                strokeWidth: preview ? 2 : 1.5,
-              }
+            : plusHover
+              ? { stroke: "var(--color-ink)", strokeWidth: 2.5 }
+              : {
+                  stroke: preview ? "var(--color-accent)" : "var(--color-ink-2)",
+                  strokeWidth: preview ? 2 : 1.5,
+                }
         }
       />
       <EdgeLabelRenderer>
         <div
           ref={groupRef}
+          onPointerEnter={() => setPlusHover(true)}
+          onPointerLeave={() => setPlusHover(false)}
+          onFocus={() => setPlusHover(true)}
+          onBlur={() => setPlusHover(false)}
           // While the picker is open this group must paint above EVERY other
           // edge's group (each group is a transform stacking context, so they
           // compete by z-index inside the edge-label renderer). A 44px "+"

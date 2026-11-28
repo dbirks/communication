@@ -420,7 +420,9 @@ export function ProposalReview({
 
   const frameClass = sheet
     ? "absolute inset-x-0 bottom-0 z-30 max-h-[60dvh] rounded-t-[14px] rounded-b-none"
-    : "absolute right-4 top-[138px] bottom-4 z-30 w-[372px] rounded-[12px]";
+    : // Sized to its rows and ending 84px above the pane bottom, so the add bar
+      // and the zoom control stay uncovered (review 2, F20 F22).
+      "absolute right-4 top-[138px] z-30 max-h-[calc(100%-222px)] w-[372px] rounded-[12px]";
 
   return (
     <section

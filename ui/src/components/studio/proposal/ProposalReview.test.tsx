@@ -347,6 +347,8 @@ describe("ProposalReview", () => {
     expect(panel.className).toContain("w-[372px]");
     expect(panel.className).toContain("right-4");
     expect(panel.className).toContain("top-[138px]");
+    expect(panel.className).toContain("max-h-[calc(100%-222px)]");
+    expect(panel.className).not.toContain("bottom-4");
     expect(panel.className).toContain("border-fill-edge");
     expect(panel.getAttribute("aria-modal")).toBeNull();
     expect(screen.queryByTestId("proposal-review-footer")).toBeNull();
