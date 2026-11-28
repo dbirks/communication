@@ -61,6 +61,7 @@ export function ProposalBar({
       <div className="min-w-0 flex-1">
         <div
           data-testid="proposal-bar-request"
+          title={request}
           className={`text-[13.5px] font-semibold text-ink ${narrow ? "line-clamp-2" : "truncate"}`}
         >
           {request}

@@ -94,7 +94,9 @@ export function VersionsPanel({
       className={`flex flex-col ${containerClass}`}
     >
       <div className="flex items-center border-b border-line-soft px-[16px] py-[14px]">
-        <h2 className="text-[14px] font-bold text-ink">Versions</h2>
+        <h2 className="font-mono text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted">
+          Versions
+        </h2>
         <button
           type="button"
           aria-label="Close versions"
