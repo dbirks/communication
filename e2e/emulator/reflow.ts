@@ -259,6 +259,15 @@ export const REFLOW_ALLOWLIST: Record<string, ReflowAllowEntry> = {
       "phone hides the add bar while the wrap bottom sheet is open; it returns when the sheet closes",
     reach: "wrap-panel",
   },
+  "gesture-hint": {
+    reason:
+      "phone hides the gesture hint with the add bar while the wrap bottom sheet is open (#783); the touch hint returns when the sheet closes",
+    reach: "wrap-panel",
+  },
+  "gesture-hint-close": {
+    reason: "the hint's × steps aside with the hint while the wrap bottom sheet is open (#783)",
+    reach: "wrap-panel",
+  },
   "add-bar-*": {
     reason:
       "phone hides the add bar while the wrap bottom sheet is open; it returns when the sheet closes",
