@@ -515,52 +515,52 @@ step), E2 (review view designed by Claude, signed off on the plan page before it
 stacked vertically). Plan page: https://spruce-goose.beluga-wyvern.ts.net/plan/editor.html
 
 ### E1 Shadows by role (1f)
-- [ ] `tokens.css`: soft blurred shadows removed; float / drag / press / static / flat roles as tokens.
-- [ ] Workflow cards, Home and Chats cards flat at rest (border `#e6e2d9`), hover `#cfc9bd` + `2px 2px 0 #cfc9bd` when they open something.
-- [ ] Float surfaces (menus, Versions panel, beside card, add bar, proposal bar): 1px `#cfc9bd`, radius 12, `3px 3px 0 #e1ddd4`.
-- [ ] `ds/SoftButton.tsx` deleted; every caller uses `.ds-btn`.
+- [x] `tokens.css`: soft blurred shadows removed; float / drag / press / static / flat roles as tokens. — c069efe; `styles/tokens.css` §Redesign: float `--shadow-pop`/`--shadow-island` `3px 3px 0 #e1ddd4`, static `--shadow-card`/`--shadow-node`, drag = hatch with no shadow (StudioCanvas `.dragging` rule), press = `.ds-btn` translate, flat = none; only the section pill keeps a soft shadow (CONTRACT). Shots 1f-cards-shadows-1280/390.
+- [x] Workflow cards, Home and Chats cards flat at rest (border `#e6e2d9`), hover `#cfc9bd` + `2px 2px 0 #cfc9bd` when they open something. — c069efe (`--shadow-card-hover`); 1f-cards-shadows-1280 shows the hover offset.
+- [x] Float surfaces (menus, Versions panel, beside card, add bar, proposal bar): 1px `#cfc9bd`, radius 12, `3px 3px 0 #e1ddd4`. — c069efe; 1e-status-versions, 1a-*-card, 1b-canvas-add-bar, 1d-proposal-ghosts at 1280/390.
+- [x] `ds/SoftButton.tsx` deleted; every caller uses `.ds-btn`. — c069efe; `rg SoftButton ui/src` → 0 files.
 
 ### E2 Goal frame ink tab (1g)
-- [ ] Frame neutral (1px `#cfc9bd`, radius 16, fill `#faf9f6`); ink tab on the top border, REPEAT UNTIL / SIDE BY SIDE.
-- [ ] Goal in quotes plus the checker line; footer "up to N rounds · then …"; selected frame ink; tab click opens the goal card.
-- [ ] Wrap choices select in ink (`#f3f1ec` fill), not blue; steps stay stacked vertically (E3).
+- [x] Frame neutral (1px `#cfc9bd`, radius 16, fill `#faf9f6`); ink tab on the top border, REPEAT UNTIL / SIDE BY SIDE. — c069efe (`wrap/GoalFrame.tsx`); 1g-goal-frame-card-1280/390.
+- [x] Goal in quotes plus the checker line; footer "up to N rounds · then …"; selected frame ink; tab click opens the goal card. — c069efe; 1g-goal-frame-card-1280/390 (quoted goal, "a judge decides", "up to 3 rounds · then stop", tab opens the goal card).
+- [x] Wrap choices select in ink (`#f3f1ec` fill), not blue; steps stay stacked vertically (E3). — c069efe (`wrap/WrapPanel.tsx`); 1a-wrap-card-1280/390; steps stack vertically in 1g.
 
 ### E3 Draft status group (1e)
-- [ ] Breadcrumb shows the path only.
-- [ ] Status chip (`● N changes ▾` / `✓ Live vN ▾`) beside Try it and Make live; opens Versions (304 wide) under the group.
-- [ ] Trying state: running split button with Stop; Make live disabled while trying or when nothing differs.
+- [x] Breadcrumb shows the path only. — c069efe; every editor shot: "All projects / Factory / <name>".
+- [x] Status chip (`● N changes ▾` / `✓ Live vN ▾`) beside Try it and Make live; opens Versions (304 wide) under the group. — c069efe, 56f06cd (`✓ Live vN` when the steps match live); 1e-status-versions-1280/390.
+- [x] Trying state: running split button with Stop; Make live disabled while trying or when nothing differs. — c069efe, 56f06cd (Make live off when nothing differs, Studio.test "Live v7"); 1c-run-tray-390 shows the split Stop with Make live disabled.
 
 ### E4 Beside card (1a)
-- [ ] One `BesideCard` (340 wide, caret) with bodies: agent / command / approval / judge step, 2+ steps (wrap), note, frame, insert.
-- [ ] Placement right → left → below, caret on the selection, pan so both stay visible; hidden while dragging.
-- [ ] Esc, ×, empty-canvas click close it; edits autosave; "More settings" opens the full step panel.
+- [x] One `BesideCard` (340 wide, caret) with bodies: agent / command / approval / judge step, 2+ steps (wrap), note, frame, insert. — c069efe (`BesideCard.tsx`, `StepBesideCard.tsx`, `AgentStepCard.tsx`, note card in StudioCanvas, `InsertStepMenu`); 1a-step-card, 1a-wrap-card, 1a-note-card, 1h-insert-card, 1g-goal-frame-card at 1280/390.
+- [x] Placement right → left → below, caret on the selection, pan so both stay visible; hidden while dragging. — c069efe (`placeBesideCard`, BesideCard.test placement cases; `data-beside-card` hidden under `data-canvas-dragging`); 76c3403 (wrap card waits for the box to be released).
+- [x] Esc, ×, empty-canvas click close it; edits autosave; "More settings" opens the full step panel. — c069efe (BesideCard.test, Studio.test pane-click cases); `step-card-more` opens the full panel, driven by e2e `openFullStepPanel` (ea9a7e5).
 
 ### E5 Insert + (1h)
-- [ ] Hovering a line highlights it ink and shows the 24px ink +; click opens INSERT STEP in the beside card (below, caret on top).
-- [ ] Rows Agent / Command / Approval / Judge with keyboard; "Or describe it…" sends to the assistant (1d proposal).
-- [ ] Dashed "next step" + after the last step (ADD STEP).
+- [x] Hovering a line highlights it ink and shows the 24px ink +; click opens INSERT STEP in the beside card (below, caret on top). — c069efe (`edges.tsx`); 1h-line-hover-1280, 1h-insert-card-1280/390.
+- [x] Rows Agent / Command / Approval / Judge with keyboard; "Or describe it…" sends to the assistant (1d proposal). — c069efe (InsertStepMenu.test: arrow keys, "Or describe it…" → proposal).
+- [x] Dashed "next step" + after the last step (ADD STEP). — c069efe; the dashed "+ next step" after `judge` in 1a-note-card-1280 and 1g shots.
 
 ### E6 Modeless canvas and add bar (1b)
-- [ ] No tool modes: drag empty canvas selects (blue box), Space / middle / trackpad pans, hover dots connect, N drops a note, Shift-click, ⌘A, Delete.
-- [ ] Add bar bottom-centre (Agent, Command, Approval, Judge | Note, More): click adds and opens the beside card; drag places with the hatch look.
-- [ ] One-line gesture hint, dismissible, remembered.
-- [ ] Touch (E1): one finger pans, long-press on empty canvas starts a selection box, tap selects a step.
-- [ ] From v2 design review 10: after a wrap the trigger keeps 24px clear of the add bar / island (F10); on phone a selection pans into view and zooms out only when it does not fit, never below a readable floor (F12); Versions draft lines read as sentences, not engine kinds (F14).
+- [x] No tool modes: drag empty canvas selects (blue box), Space / middle / trackpad pans, hover dots connect, N drops a note, Shift-click, ⌘A, Delete. — c069efe (StudioCanvas: `selectionOnDrag`, Space pan, `n` note, ⌘A, `multiSelectionKeyCode="Shift"`, Delete); 1b-box-selecting-1280.
+- [x] Add bar bottom-centre (Agent, Command, Approval, Judge | Note, More): click adds and opens the beside card; drag places with the hatch look. — c069efe (`AddBar.tsx`, DragGhost.test hatch); 1b-canvas-add-bar-1280/390.
+- [x] One-line gesture hint, dismissible, remembered. — c069efe, 59577ca (touch hint below the toolbar, emulator #768); GestureHint.test (localStorage); 1b-canvas-add-bar-1280/390.
+- [x] Touch (E1): one finger pans, long-press on empty canvas starts a selection box, tap selects a step. — c069efe (StudioCanvas: `panOnDrag` on phone, long-press timer on empty canvas, tap selects); 1a-step-card-390 (tap), 1b-canvas-add-bar-390 (hint).
+- [x] From v2 design review 10: after a wrap the trigger keeps 24px clear of the add bar / island (F10); on phone a selection pans into view and zooms out only when it does not fit, never below a readable floor (F12); Versions draft lines read as sentences, not engine kinds (F14). — c069efe (post-wrap trigger offset, phone selection pan/zoom floor, Versions sentences); 1g-goal-frame-card-1280, 1e-status-versions-1280/390.
 
 ### E7 Ghost proposals (1d)
-- [ ] ⌘K is the only entry point; ⌘J and "Ask to change this draft" removed; `AssistantProposalBox` replaced.
-- [ ] Ghost looks: PROPOSED (blue dashed + blue hatch), EDITED, REMOVED; dashed blue connections; canvas locked while showing.
-- [ ] Proposal bar with Discard / Apply; Apply writes the draft and bumps the change count.
-- [ ] Review view designed, signed off on the plan page, then built.
+- [x] ⌘K is the only entry point; ⌘J and "Ask to change this draft" removed; `AssistantProposalBox` replaced. — c069efe (`lib/draftAsk`, CommandPalette "Change this workflow", QuickChat toggle; `AssistantProposalBox` 0 refs; ids retired in d3a695f); e2e shell-p789 updated (ea9a7e5).
+- [x] Ghost looks: PROPOSED (blue dashed + blue hatch), EDITED, REMOVED; dashed blue connections; canvas locked while showing. — c069efe; 1d-proposal-ghosts-1280/390 (real model proposal on production).
+- [x] Proposal bar with Discard / Apply; Apply writes the draft and bumps the change count. — c069efe (ProposalBar.test); 1d-proposal-ghosts-1280/390.
+- [x] Review view designed, signed off on the plan page, then built. — Designed on the plan page (rev 4; owner waived sign-off 2026-11-28), built c069efe, placed under the bar 59577ca (CONTRACT "Editor, review view"); 1d-review-view-1280/390.
 
 ### E8 Run tray (1c)
-- [ ] Tray under the canvas: header (state, title, meta, Rounds / Log / Output, Stop, collapse), resizable, height remembered.
-- [ ] Round list with verdicts and reasons; log filtered by clicked step or round; collapses to its header when the run ends.
-- [ ] Running node style, queued opacity, "● round N of up to M" in the goal frame.
+- [x] Tray under the canvas: header (state, title, meta, Rounds / Log / Output, Stop, collapse), resizable, height remembered. — c069efe, 59577ca (phone header wraps); `run-tray-resize`, height in localStorage `communication.editor.runTrayHeight`; 1c-run-tray-1280/390 (live run).
+- [x] Round list with verdicts and reasons; log filtered by clicked step or round; collapses to its header when the run ends. — c069efe (RunTray.test; Studio collapses the tray when the run finishes); 1c-run-tray-collapsed-1280/390.
+- [x] Running node style, queued opacity, "● round N of up to M" in the goal frame. — c069efe (`--shadow-node-running`, queued `opacity-70` in nodes.tsx, GoalFrame "round N of up to M"); 1c-run-tray-1280.
 
 ### E9 Contract, journeys, evidence
-- [ ] `CONTRACT.md`: v2 lines these reverse replaced; editor interactions named as the source for the canvas.
-- [ ] e2e journeys and the emulator design map updated for the new gestures and surfaces.
+- [x] `CONTRACT.md`: v2 lines these reverse replaced; editor interactions named as the source for the canvas. — c069efe, 59577ca, 56f06cd, 76c3403: CONTRACT rows "Editor interactions" (source), "Editor, …" and the v2 tool-island row replaced.
+- [x] e2e journeys and the emulator design map updated for the new gestures and surfaces. — ea9a7e5 (helpers.openFullStepPanel; issue2-studio, m5-journey, shell-journey, shell-p789, emulator journeys + repo-triggers); design map landmarks for add bar / proposal bar in c069efe.
 
 ## Editor interactions done when
 - [ ] Every "Editor interactions" box is checked with evidence.

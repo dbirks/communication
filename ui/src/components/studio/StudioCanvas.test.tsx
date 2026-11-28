@@ -368,7 +368,7 @@ describe("StudioCanvas", () => {
     expect(container.querySelector("[data-testid='add-after-plan']")).toBeNull();
   });
 
-  it("keeps the edge label copy outside the “+” target box", async () => {
+  it("draws no hover word beside the “+”, and a guarded edge's pill clears the target box", async () => {
     // The pass-1 overlap defect (`1g inspector-edit` at 1280:
     // `edge-add-survey-plan × span "insert step"`, 6×16px): the hover word
     // started 16px out from the line, i.e. INSIDE the invisible 44px target,
@@ -383,17 +383,12 @@ describe("StudioCanvas", () => {
     expect(EDGE_ADD_LABEL_OFFSET_PX).toBeGreaterThan(EDGE_ADD_TARGET_PX / 2);
     renderCanvas();
     const add = (await screen.findByTestId("edge-add-plan-check")) as HTMLElement;
-    const hover = screen.getByTestId("edge-add-label-plan-check") as HTMLElement;
-    // The word belongs to THIS button's group, and the box it must dodge is
-    // the full 44px target (the 22px circle is only the ink inside it).
-    expect(add.parentElement).toBe(hover.parentElement);
+    // Editor interactions 1h (review 1, F33): no hover word beside the "+" —
+    // the board draws the "+" alone, and the word printed over the next
+    // step's icon tile. The button keeps its accessible name.
     expect(add.className).toContain("h-[44px]");
-    // The design's word (1g): shown only on hover/focus, to the right, clear
-    // of the target.
-    expect(hover.textContent).toBe("insert step");
-    expect(hover.className).toContain("opacity-0");
-    expect(hover.className).toContain("group-hover:opacity-100");
-    expect(parseFloat(hover.style.left)).toBe(EDGE_ADD_LABEL_OFFSET_PX);
+    expect(screen.queryByTestId("edge-add-label-plan-check")).toBeNull();
+    expect(add.getAttribute("aria-label") ?? add.textContent).toBeTruthy();
 
     // A LABELED (guarded) edge has no hover word; its pill takes the same seat.
     const guardedModel = parseGraph(guardedYaml);
@@ -1530,7 +1525,7 @@ spec:
       "up to 3 rounds · then stop",
     );
     expect(screen.getByTestId("goal-frame-status").textContent).toBe("● running");
-    expect(screen.getByTestId("goal-frame-ants")).toBeTruthy();
+    expect(screen.getByTestId("goal-frame").hasAttribute("data-running")).toBe(true);
     expect(screen.getByTestId("verdict-stack")).toBeTruthy();
     expect(screen.getByTestId("verdict-round-1").textContent).toContain("Lint failed.");
     expect(screen.getByTestId("canvas-scope-fan").style.borderRadius).toBe("16px");
@@ -1600,8 +1595,8 @@ spec:
       </QueryClientProvider>,
     );
 
-    // The goal frame: its outline animates AND the header says the word.
-    expect(await screen.findByTestId("goal-frame-ants")).toBeTruthy();
+    // The goal frame: neutral while running (1g/1c), and the header says the word.
+    expect((await screen.findByTestId("goal-frame")).hasAttribute("data-running")).toBe(true);
     const frameStatus = screen.getByTestId("goal-frame-status");
     expect(frameStatus.textContent).toBe("● iteration 2 of 3");
     expect(frameStatus.getAttribute("title")).toBe("● iteration 2 of 3");

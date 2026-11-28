@@ -1,13 +1,13 @@
 /**
  * GoalFrame — presentational frame drawn around a Repeat-until loop on the
  * canvas: an ink "REPEAT UNTIL" tab on the top border, the quoted goal text,
- * the checker sentence, the round bound, and an optional animated MarchingAnts
- * outline while a run is executing (design 1g: the frame stopped being blue).
+ * the checker sentence and the round bound. While a run executes the frame
+ * stays neutral (design 1g: the frame stopped being blue).
  */
 import type { ReactNode } from "react";
 import type { TablerIcon } from "@tabler/icons-react";
 import { IconColumns, IconRepeat } from "@tabler/icons-react";
-import { MarchingAnts, type MarchingAntsRect } from "./MarchingAnts";
+import type { MarchingAntsRect } from "./MarchingAnts";
 import type { GoalKind, GoalSpec } from "./wrapModel";
 
 /**
@@ -144,23 +144,17 @@ export function GoalFrame({
         top: rect.y,
         width: rect.width,
         height: rect.height,
-        ...(running ? { border: "1.5px solid transparent", backgroundColor: "transparent" } : null),
       }}
+      // Editor interactions 1g/1c: the frame stays neutral while its loop runs
+      // ("the goal frame stops being blue"); the bound line carries the round.
+      data-running={running ? "" : undefined}
     >
-      {running ? (
-        <MarchingAnts
-          data-testid="goal-frame-ants"
-          rect={{ x: -1.5, y: -1.5, width: rect.width, height: rect.height }}
-          rx={16}
-          animated
-        />
-      ) : null}
-
       {onHeaderClick ? (
         <button
           type="button"
           aria-label="Edit goal"
           data-testid="goal-frame-header"
+          data-hit-pad=""
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();

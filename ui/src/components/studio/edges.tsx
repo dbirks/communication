@@ -31,6 +31,9 @@ type RoutedGeometry = {
 
 export type InsertableEdgeRender = RoutedGeometry & {
   edge: GraphEdge;
+  /** 1d: a connection into or out of a PROPOSED ghost step — 1.5px dashed
+   * accent-mid (#8fa0e6), the proposal's own line. */
+  ghost?: boolean;
   readOnly: boolean;
   stale: boolean;
   /** The short route value for a guarded edge (null for plain depends). */
@@ -200,10 +203,14 @@ export function InsertableEdge(props: EdgeProps<Edge<InsertableEdgeRender>>) {
       <BaseEdge
         id={id}
         path={path}
-        style={{
-          stroke: preview ? "var(--color-accent)" : "var(--color-ink-2)",
-          strokeWidth: preview ? 2 : 1.5,
-        }}
+        style={
+          data.ghost
+            ? { stroke: "var(--color-accent-mid)", strokeWidth: 1.5, strokeDasharray: "5 4" }
+            : {
+                stroke: preview ? "var(--color-accent)" : "var(--color-ink-2)",
+                strokeWidth: preview ? 2 : 1.5,
+              }
+        }
       />
       <EdgeLabelRenderer>
         <div
@@ -295,24 +302,6 @@ export function InsertableEdge(props: EdgeProps<Edge<InsertableEdgeRender>>) {
                 onClose={() => setPickerOpen(false)}
               />
             </div>
-          )}
-          {/* Design 1g: the "insert step" word sits immediately right of the
-              "+" — single-line mono, no bubble, no wrap — and is hidden
-              until the "+" is hovered or focused (the a11y name is always on
-              the button). It starts a whole target width out from the line
-              (`EDGE_ADD_LABEL_OFFSET_PX`), so the word
-              never prints inside the "+"'s own 44px box: the design's 9px gap
-              is measured from the 22px circle, and the circle's ink stops at
-              +11 while its hit box reaches +22 — a real gap here would push the
-              word 30px+ off the circle and read as unrelated page text. */}
-          {pillText === null && interactive && (
-            <span
-              className="pointer-events-none absolute whitespace-nowrap font-mono text-[10.5px] text-ink-2 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
-              style={{ left: EDGE_ADD_LABEL_OFFSET_PX, top: 0, transform: "translateY(-50%)" }}
-              data-testid={`edge-add-label-${data.edge.from}-${data.edge.to}`}
-            >
-              insert step
-            </span>
           )}
           {pillText !== null && (
             <span

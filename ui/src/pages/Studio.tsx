@@ -635,6 +635,13 @@ export function StudioPage() {
     () => (proposal && proposalShown ? proposalDiff(proposal.baseText, studio.text) : null),
     [proposal, proposalShown, studio.text],
   );
+  // Phone (review 1, F22): the review sheet and proposal bar leave a strip of
+  // canvas; bring the first changed step into it when a proposal opens.
+  const firstChangedId =
+    proposalDiffResult?.added[0]?.id ?? proposalDiffResult?.edited[0]?.id ?? null;
+  useEffect(() => {
+    if (phone && firstChangedId) setFocusNodeId(firstChangedId);
+  }, [phone, firstChangedId]);
   const proposalGhosts = useMemo(() => {
     if (!proposalDiffResult) return undefined;
     const out: Record<string, "proposed" | "edited"> = {};
@@ -967,7 +974,12 @@ export function StudioPage() {
     const elapsed =
       secs === null ? null : secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
     const lastRound = rounds.at(-1);
-    const meta = [lastRound ? `round ${lastRound.round}` : null, elapsed]
+    // README 1c: "round 2 of up to 3 · 1m 42s" (review 1, F17).
+    const bound = loopScopes[0]?.maxRounds ?? null;
+    const meta = [
+      lastRound ? `round ${lastRound.round}${bound ? ` of up to ${bound}` : ""}` : null,
+      elapsed,
+    ]
       .filter(Boolean)
       .join(" · ");
     const log = runEvents.events
@@ -992,7 +1004,7 @@ export function StudioPage() {
       rounds,
       log,
     };
-  }, [isViewingRun, runProjection, verdictsByScope, runEvents.events]);
+  }, [isViewingRun, runProjection, verdictsByScope, runEvents.events, loopScopes]);
   // The tray collapses to its header when the run ends (README 1c).
   const runFinished = Boolean(
     runProjection?.run &&
@@ -1715,6 +1727,8 @@ export function StudioPage() {
               : undefined
           }
           focusNodeId={focusNodeId}
+          focusAlways
+          fitToPane={Boolean(runTray && !trayCollapsed)}
           model={model}
           direction="LR"
           document={documentObj}
@@ -1741,6 +1755,9 @@ export function StudioPage() {
           highlight={highlight.length > 0 ? highlight : undefined}
           statusOverlay={statusOverlay}
           verdictsByScope={verdictsByScope}
+          // 1c: the run tray lists the rounds; the canvas draws no round card
+          // beside the frame (review 1, F14).
+          hideVerdictStack={Boolean(runTray)}
           trigger={
             // The trigger step is always drawn first (review-1 09-1280-6,
             // CONTRACT “Triggers dialogs | Opened from the trigger step on
@@ -1981,9 +1998,18 @@ export function StudioPage() {
             >
               <span className="inline-flex items-center gap-[6px] px-[12px]">
                 <span aria-hidden>●</span>
-                <span className={phone ? "sr-only" : undefined}>
-                  Trying · {runBannerState.word}
-                </span>
+                {/* README 1c: "Trying · round N" (review 1, F18); on phone the
+                    word stays visible, the detail moves to the tray (F15). */}
+                {phone ? (
+                  <span>Trying</span>
+                ) : (
+                  <span>
+                    Trying ·{" "}
+                    {runTray?.rounds.length
+                      ? `round ${runTray.rounds[runTray.rounds.length - 1].round}`
+                      : runBannerState.word}
+                  </span>
+                )}
               </span>
               <span className="my-[8px] w-px bg-st-running-pale-edge" aria-hidden />
               <button
@@ -2399,7 +2425,7 @@ export function StudioPage() {
           rounds={runTray.rounds}
           log={runTray.log}
           logStep={selectedId ?? null}
-          activeRound={trayRound}
+          activeRound={trayRound ?? runTray.rounds.at(-1)?.round ?? null}
           tab={trayTab}
           onTab={setTrayTab}
           onRound={(n) => setTrayRound(n)}

@@ -27,13 +27,20 @@ export interface EditedStep extends StepChange {
   fields: FieldChange[];
 }
 
+/** An added step also carries what it runs: nothing exists to compare against,
+ * so every own field is reported with `before: undefined`. `dependsOn`, `kind`
+ * and `outputs` are left out (the connections and the meta line say them). */
+export interface AddedStep extends StepChange {
+  fields: FieldChange[];
+}
+
 export interface EdgeChange {
   from: string;
   to: string;
 }
 
 export interface ProposalDiff {
-  added: StepChange[];
+  added: AddedStep[];
   edited: EditedStep[];
   removed: StepChange[];
   addedEdges: EdgeChange[];
@@ -77,6 +84,10 @@ function ownFields(raw: Record<string, unknown> | null): Record<string, unknown>
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** An added step's own fields skip these: the connections are listed on the row
+ * and the kind is in its meta line; `outputs` is wiring, not what it runs. */
+const ADDED_SKIP = new Set(["dependsOn", "kind", "outputs"]);
+
 const stepOf = (n: GraphNode): StepChange => ({
   id: n.id,
   kind: n.kind,
@@ -99,12 +110,15 @@ export function proposalDiff(baseText: string, proposedText: string): ProposalDi
   const baseById = new Map(base.nodes.map((n) => [n.id, n]));
   const nextById = new Map(next.nodes.map((n) => [n.id, n]));
 
-  const added: StepChange[] = [];
+  const added: AddedStep[] = [];
   const edited: EditedStep[] = [];
   for (const n of next.nodes) {
     const before = baseById.get(n.id);
     if (!before) {
-      added.push(stepOf(n));
+      const fields: FieldChange[] = Object.entries(ownFields(rawAt(nextDoc, n.pointer)))
+        .filter(([field]) => !ADDED_SKIP.has(field))
+        .map(([field, after]) => ({ field, before: undefined, after }));
+      added.push({ ...stepOf(n), fields });
       continue;
     }
     const a = ownFields(rawAt(baseDoc, before.pointer));

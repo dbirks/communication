@@ -106,6 +106,10 @@ test.describe("the IA screen-guard (T1/T3)", () => {
       `<span>human.approval</span>`,
       // A field NAME the API really has, printed as chrome text.
       `<p>conversation_id is null</p>`,
+      // Unrendered markdown in a preview row: a backtick span is code, closed or
+      // cut off by the row's ellipsis (emulator #775-#780).
+      "<p>to help with in `/workspaces/conversation/01a222e1-3f…</p>",
+      "<p>ran `ls /workspaces/conversation/x` first</p>",
       // What the redesign actually says: chat/chats/factory, never the retired noun.
       `<a href="/chats">Chats</a><button>New chat</button><h1>Home</h1>`,
     ]) {

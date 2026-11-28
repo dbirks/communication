@@ -39,6 +39,9 @@ export function placeBesideCard(
   /** Smallest top for a right/left card: keeps it clear of the editor's
    * toolbar (status group, Try it, Make live) along the pane's top edge. */
   topInset = EDGE,
+  /** Room a right/left card leaves at the pane's bottom: the add bar sits
+   * there, and the card must not cover it (review 1, F3). */
+  bottomInset = EDGE,
 ): BesidePlacement {
   const centerY = target.y + target.height / 2;
   const centerX = target.x + target.width / 2;
@@ -58,13 +61,21 @@ export function placeBesideCard(
 
   const rightLeft = target.x + target.width + gap;
   if (rightLeft + card.w <= pane.w - EDGE) {
-    const top = clamp(centerY - card.h / 2, topInset, Math.max(topInset, pane.h - card.h - EDGE));
+    const top = clamp(
+      centerY - card.h / 2,
+      topInset,
+      Math.max(topInset, pane.h - card.h - bottomInset),
+    );
     return { side: "right", left: rightLeft, top, caret: vertical(top) };
   }
 
   const leftLeft = target.x - gap - card.w;
   if (leftLeft >= EDGE) {
-    const top = clamp(centerY - card.h / 2, topInset, Math.max(topInset, pane.h - card.h - EDGE));
+    const top = clamp(
+      centerY - card.h / 2,
+      topInset,
+      Math.max(topInset, pane.h - card.h - bottomInset),
+    );
     return { side: "left", left: leftLeft, top, caret: vertical(top) };
   }
 
@@ -131,6 +142,7 @@ export function BesideCard({
           onClose();
         }
       }}
+      data-beside-sheet={sheet ? "" : undefined}
       style={sheet ? undefined : { width: `${width}px` }}
       className={`relative flex flex-col gap-[12px] bg-surface pt-[12px] px-[14px] pb-[14px] ${
         sheet
@@ -147,18 +159,30 @@ export function BesideCard({
         />
       ) : null}
 
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted">
+      {/* One header line (board 1h): the label never wraps, the subtitle truncates. */}
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          data-testid="beside-card-title"
+          className="shrink-0 whitespace-nowrap font-mono text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted"
+        >
           {title}
         </span>
-        {subtitle ? <span className="text-[11.5px] text-muted">{subtitle}</span> : null}
+        {subtitle ? (
+          <span
+            data-testid="beside-card-subtitle"
+            title={subtitle}
+            className="min-w-0 truncate text-[11.5px] text-muted"
+          >
+            {subtitle}
+          </span>
+        ) : null}
         {onClose ? (
           <button
             type="button"
             aria-label="Close"
             data-testid={closeTestid}
             onClick={onClose}
-            className="icon-hit ml-auto inline-flex h-[24px] w-[24px] items-center justify-center rounded-[6px] text-muted hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px]"
+            className="icon-hit ml-auto inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-muted hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px]"
           >
             <IconX size={15} stroke={1.5} aria-hidden />
           </button>

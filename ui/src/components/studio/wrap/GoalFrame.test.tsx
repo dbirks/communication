@@ -127,8 +127,10 @@ describe("GoalFrame", () => {
         selected
       />,
     );
-    expect(screen.getByTestId("goal-frame-ants")).toBeTruthy();
-    expect(screen.getByTestId("goal-frame").style.border).toContain("transparent");
+    // 1g/1c: no blue outline while running; the frame stays neutral.
+    expect(screen.queryByTestId("goal-frame-ants")).toBeNull();
+    expect(screen.getByTestId("goal-frame").hasAttribute("data-running")).toBe(true);
+    expect(screen.getByTestId("goal-frame").className).toContain("border-fill-edge");
   });
 
   it("carries the loop's own run state as glyph + word in the footer", () => {

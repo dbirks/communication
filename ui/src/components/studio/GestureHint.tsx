@@ -50,9 +50,12 @@ export function GestureHint({ touch = false, onDismiss }: GestureHintProps): JSX
     <div
       data-testid="gesture-hint"
       role="note"
-      // On touch the toolbar fills the top row, so the hint sits below it.
-      className={`absolute left-[16px] z-20 flex items-center gap-[8px] rounded-[8px] border border-line bg-surface px-[8px] py-[4px] font-mono text-[10.5px] text-muted ${
-        touch ? "right-[16px] top-[72px]" : "top-[16px]"
+      // Board 1b: plain one-line text on the canvas, no box. It never takes a
+      // pointer (a click on it is a click on the canvas) except its ×.
+      // Desktop: the canvas's top-left. Touch: centred just above the add bar,
+      // clear of the toolbar, whose height changes with the draft's state.
+      className={`pointer-events-none absolute z-20 flex items-center gap-[8px] whitespace-nowrap font-mono text-[10.5px] text-muted ${
+        touch ? "bottom-[78px] left-1/2 -translate-x-1/2" : "left-[16px] top-[16px]"
       }`}
     >
       {touch ? (
@@ -82,7 +85,7 @@ export function GestureHint({ touch = false, onDismiss }: GestureHintProps): JSX
           dismissGestureHint();
           onDismiss();
         }}
-        className="inline-flex items-center justify-center text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px]"
+        className="pointer-events-auto inline-flex items-center justify-center text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent max-md:min-h-[44px] max-md:min-w-[44px]"
       >
         <IconX size={12} aria-hidden />
       </button>

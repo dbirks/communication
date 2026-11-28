@@ -469,6 +469,18 @@
     position: absolute;
     inset: -6px;
   }
+  /* EXCEPTION — a tab drawn ON a border (the goal frame's ink REPEAT UNTIL
+     tab, `data-hit-pad`): grown to 44px it reached down over the goal text
+     (emulator #774). The box keeps its painted height; a transparent ::before
+     (12px above and below a ~21px tab) carries the 44px touch target. */
+  main button[data-hit-pad] {
+    min-height: 0;
+  }
+  main button[data-hit-pad]::before {
+    content: "";
+    position: absolute;
+    inset: -12px -4px;
+  }
   /* Vertically centre the label of controls that only centre horizontally
      (flex containers with `items-start`, canvas edge “+” pills) so the 44px
      box grows around the ink, not below it. Non-flex controls ignore it. */

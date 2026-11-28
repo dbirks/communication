@@ -50,6 +50,23 @@ describe("proposalDiff", () => {
     expect(d.count).toBe(2);
   });
 
+  it("gives an added step the fields it runs", () => {
+    const next = base.replace(
+      "    - id: report\n      kind: process.exec\n      dependsOn: [write]",
+      "    - id: test\n      kind: process.exec\n      dependsOn: [write]\n      config:\n        executable: pnpm\n        args: [test, --run]\n    - id: report\n      kind: process.exec\n      dependsOn: [test]",
+    );
+    const d = proposalDiff(base, next)!;
+    const test = d.added.find((s) => s.id === "test")!;
+    expect(
+      Object.fromEntries(test.fields.map((f) => [f.field, { before: f.before, after: f.after }])),
+    ).toEqual({
+      "config.executable": { before: undefined, after: "pnpm" },
+      "config.args": { before: undefined, after: ["test", "--run"] },
+    });
+    expect(test.fields.map((f) => f.field)).not.toContain("dependsOn");
+    expect(test.fields.map((f) => f.field)).not.toContain("kind");
+  });
+
   it("lists an edited config field and a removed step", () => {
     const next = base
       .replace("args: [fix]", "args: [fix, --all]")

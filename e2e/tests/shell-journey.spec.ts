@@ -1426,6 +1426,15 @@ test.describe.serial("shell journey — the app-shell acceptance journey end to 
     let lastSend: { via: "composer" | "approval"; text: string } = { via: "composer", text: ask };
     /** The journey's only ask path: type it in the composer, press Send. */
     const sendThroughComposer = async (text: string): Promise<void> => {
+      // Editor interactions 1d: on the editor Quick chat sends a change as a
+      // ghost proposal by default ("Change this workflow"). This leg proves the
+      // assistant's own draft-edit tool and its undo, so it turns that off; the
+      // toggle resets every time Quick chat opens.
+      const changeWorkflow = page.getByTestId("quick-chat-change-workflow");
+      if ((await changeWorkflow.getAttribute("aria-pressed").catch(() => null)) === "true") {
+        await changeWorkflow.click();
+        await expect(changeWorkflow).toHaveAttribute("aria-pressed", "false");
+      }
       await composer.fill(text);
       await page.getByTestId("assistant-send").click();
       lastSend = { via: "composer", text };

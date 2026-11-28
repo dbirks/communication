@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProposalDiff } from "./proposalDiff";
-import { ProposalReview, wordDiff } from "./ProposalReview";
+import type { FieldChange, ProposalDiff } from "./proposalDiff";
+import { fieldLabel, ProposalReview, wordDiff } from "./ProposalReview";
 
 type ReviewProps = ComponentProps<typeof ProposalReview>;
 
@@ -15,12 +15,23 @@ const step = (id: string, kind: string, isScope = false) => ({
   isScope,
 });
 
+const addedStep = (id: string, kind: string, fields: FieldChange[] = [], isScope = false) => ({
+  ...step(id, kind, isScope),
+  fields,
+});
+
 const longPromptBefore = "Summarize the change briefly in one short line for the reviewer";
 const longPromptAfter = "Summarize the change in one short line for the reviewer and link the run";
 
 function makeDiff(overrides: Partial<ProposalDiff> = {}): ProposalDiff {
   return {
-    added: [step("fix", "agent.acp"), step("loop", "scope.repeat", true)],
+    added: [
+      addedStep("fix", "agent.acp", [
+        { field: "config.profile", before: undefined, after: "reviewer" },
+        { field: "config.prompt", before: undefined, after: longPromptAfter },
+      ]),
+      addedStep("loop", "scope.repeat", [], true),
+    ],
     edited: [
       {
         ...step("pr", "agent.acp"),
@@ -145,9 +156,9 @@ describe("ProposalReview", () => {
     expect(screen.getByTestId("proposal-change-loop").textContent).toContain(
       "new wrap · scope.repeat",
     );
-    expect(screen.getByTestId("proposal-change-pr").textContent).toContain("edited · agent.acp");
+    expect(screen.getByTestId("proposal-change-pr").textContent).toContain("edited · agent");
     const legacy = screen.getByTestId("proposal-change-legacy");
-    expect(legacy.textContent).toContain("removed · process.exec");
+    expect(legacy.textContent).toContain("removed · command");
     expect(legacy.querySelector(".line-through")).not.toBeNull();
     // A removed change has no way to be shown on the canvas.
     expect(screen.queryByTestId("proposal-show-legacy")).toBeNull();
@@ -170,17 +181,94 @@ describe("ProposalReview", () => {
     expect(delNode?.className).toContain("line-through");
     const addNode = row.querySelector('[data-diff="add"]');
     expect(addNode?.className).toContain("underline");
-    // The field label is the config key, without the "config." prefix.
-    expect(row.textContent).toContain("PROMPT");
-    expect(row.textContent).not.toContain("CONFIG.");
+    // The field is named in the reviewer's words, not the engine's key.
+    expect(row.textContent).toContain("Prompt");
+    expect(row.textContent).not.toContain("Config.");
   });
 
   it("shows non-string and short values as before → after", () => {
     renderReview();
     const row = screen.getByTestId("proposal-change-pr");
     expect(row.textContent).toContain("3 → 5");
-    expect(row.textContent).toContain('["fix"] → ["fix","loop"]');
-    expect(row.textContent).toContain("DEPENDSON");
+    expect(row.textContent).toContain("fix → fix, loop");
+    expect(row.textContent).toContain("Runs after");
+  });
+
+  it("names an edited field and its values in words, not JSON", () => {
+    renderReview({
+      edited: [
+        {
+          ...step("pr", "process.exec"),
+          fields: [{ field: "dependsOn", before: ["read_the_issue"], after: ["check_types"] }],
+        },
+      ],
+    });
+    const row = screen.getByTestId("proposal-change-pr");
+    expect(row.textContent).toContain("Runs after");
+    expect(row.textContent).toContain("read_the_issue → check_types");
+    expect(row.textContent).not.toContain("[");
+    expect(row.textContent).not.toContain('"');
+    expect(row.textContent).toContain("edited · command");
+  });
+
+  it("shows what an added step runs", () => {
+    renderReview({
+      added: [
+        addedStep("test", "process.exec", [
+          { field: "config.executable", before: undefined, after: "pnpm" },
+          { field: "config.args", before: undefined, after: ["test", "--run"] },
+        ]),
+      ],
+    });
+    const row = screen.getByTestId("proposal-change-test");
+    expect(row.textContent).toContain("new step · command");
+    const fields = row.querySelectorAll('[data-testid="review-added-field"]');
+    expect(fields).toHaveLength(2);
+    expect(fields[0].textContent).toContain("Runs");
+    expect(fields[0].textContent).toContain("pnpm");
+    expect(fields[1].textContent).toContain("Arguments");
+    expect(fields[1].textContent).toContain("test, --run");
+    // No diff marks on an added step's fields.
+    expect(row.querySelector(".line-through")).toBeNull();
+    expect(row.querySelector('[data-diff="add"]')).toBeNull();
+  });
+
+  it("reads message lists and objects in words", () => {
+    renderReview({
+      edited: [
+        {
+          ...step("pr", "model.chat"),
+          fields: [
+            {
+              field: "config.messages",
+              before: [{ role: "user", content: "read the issue" }],
+              after: [
+                { role: "user", content: "read the issue" },
+                { role: "user", content: "link the run" },
+              ],
+            },
+            {
+              field: "retryPolicy",
+              before: { maxAttempts: 2, backoffSeconds: 30 },
+              after: { maxAttempts: 3, backoffSeconds: 30 },
+            },
+          ],
+        },
+      ],
+    });
+    const row = screen.getByTestId("proposal-change-pr");
+    expect(row.textContent).toContain("Messages");
+    expect(row.textContent).toContain("read the issue → read the issue / link the run");
+    expect(row.textContent).toContain("Retry policy");
+    expect(row.textContent).toContain(
+      "maxAttempts: 2 · backoffSeconds: 30 → maxAttempts: 3 · backoffSeconds: 30",
+    );
+    expect(row.textContent).not.toContain("{");
+  });
+
+  it("splits an unmapped key into words", () => {
+    expect(fieldLabel("retryPolicy.maxAttempts")).toBe("Retry policy max attempts");
+    expect(fieldLabel("config.passWhen")).toBe("Done when");
   });
 
   it("lists an added row's new connections and no removed edges", () => {
@@ -248,6 +336,9 @@ describe("ProposalReview", () => {
     expect(panel.className).toContain("inset-x-0");
     expect(panel.getAttribute("aria-modal")).toBe("true");
     expect(screen.getByTestId("proposal-review-footer").textContent).toBe("Apply proposal");
+    // A phone has no keyboard: no hint line.
+    expect(screen.queryByTestId("proposal-review-hints")).toBeNull();
+    expect(panel.textContent).not.toContain("esc close");
   });
 
   it("is a docked panel on desktop with no footer row", () => {
@@ -259,5 +350,8 @@ describe("ProposalReview", () => {
     expect(panel.className).toContain("border-fill-edge");
     expect(panel.getAttribute("aria-modal")).toBeNull();
     expect(screen.queryByTestId("proposal-review-footer")).toBeNull();
+    expect(screen.getByTestId("proposal-review-hints").textContent).toContain(
+      "↑↓ next change · ↵ show on canvas · esc close",
+    );
   });
 });

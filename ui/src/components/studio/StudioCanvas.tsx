@@ -235,6 +235,16 @@ export interface StudioCanvasProps {
    * (the Workbench deep link's `?node=`); the canvas honours it until the
    * reader pans/zooms, then the reader's viewport wins. */
   focusNodeId?: string | null;
+  /** Centre `focusNodeId` even after the reader has panned: the editor sets it
+   * only from an explicit "show on canvas" (a deep link leaves this off). */
+  focusAlways?: boolean;
+  /** 1c (review 1, F13): the run tray takes the lower part of the editor, so
+   * the whole flow fits the pane above it — a small workflow may zoom out
+   * instead of opening at 1.0. The canvas refits when this turns on. */
+  fitToPane?: boolean;
+  /** 1c (review 1, F14): the run tray lists the rounds, so no round card is
+   * drawn beside a goal frame. */
+  hideVerdictStack?: boolean;
   onConnect?(from: string, to: string): void;
   onDelete?(ids: string[]): void;
   /** Duplicate a step — the selected node's context/selection menu calls it
@@ -419,6 +429,11 @@ export function panToShowWrap(
   if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return null;
   return { dx, dy };
 }
+
+/** Phone: the top of the visible strip above a bottom sheet (under the
+ * floating toolbar), and how much of the pane that strip is. */
+const SHEET_TOP_PX = 110;
+const SHEET_STRIP_RATIO = 0.4;
 
 /** Phone: where the selection goes so the wrap bottom sheet does not cover it.
  * The box is centred across the pane and its top lands `top` px down (under
@@ -1108,6 +1123,9 @@ function CanvasInner({
   onDuplicate,
   canConnect,
   focusNodeId,
+  focusAlways = false,
+  fitToPane = false,
+  hideVerdictStack = false,
   hideStepList = false,
   showToolIsland = false,
   onIslandAdd,
@@ -2078,7 +2096,7 @@ function CanvasInner({
         ghost: ghosts?.[scope.nodeId] ?? null,
         status: statusOverlay?.[scope.nodeId] ?? null,
         goal: scope.goal,
-        verdicts: verdictsByScope?.[scope.nodeId],
+        verdicts: hideVerdictStack ? undefined : verdictsByScope?.[scope.nodeId],
         boxWidth: b.width,
         boxHeight: b.height,
         editingGoal: editingScopeId === scope.nodeId,
@@ -2176,6 +2194,7 @@ function CanvasInner({
         // flow coords); null lets the edge fall back to the path midpoint.
         labelAnchor: b.labelX !== null && b.labelY !== null ? { x: b.labelX, y: b.labelY } : null,
         preview: preview?.edgeId === b.id ? preview.label : null,
+        ghost: ghosts?.[b.data.edge.from] === "proposed" || ghosts?.[b.data.edge.to] === "proposed",
         onInsert: (kind: string) => onInsertOnEdgeRef.current?.(b.data.edge, kind),
         onDescribe: onDescribeInsertRef.current
           ? (text: string) => onDescribeInsertRef.current?.(b.data.edge, text)
@@ -2197,6 +2216,7 @@ function CanvasInner({
     highlight,
     statusOverlay,
     verdictsByScope,
+    hideVerdictStack,
     preview,
     direction,
     ghosts,
@@ -2377,6 +2397,8 @@ function CanvasInner({
   /** Fit the graph into the pane. Returns false when the guard refused
    * (zero-size pane, unmeasured boxes) — the caller retries on the next
    * trigger; a non-finite viewport is never applied. */
+  const fitToPaneRef = useRef(fitToPane);
+  fitToPaneRef.current = fitToPane;
   const safeFit = useCallback(() => {
     const pane = paneRef.current;
     if (!pane) return false;
@@ -2405,7 +2427,7 @@ function CanvasInner({
       paneWidth: rect.width,
       paneHeight: rect.height,
       viewportWidth: currentViewportWidth(),
-      stepCount,
+      stepCount: fitToPaneRef.current ? Number.MAX_SAFE_INTEGER : stepCount,
     });
     if (vp === null) return false;
     setViewport(vp, { duration: 0 });
@@ -2414,6 +2436,12 @@ function CanvasInner({
   }, [graphBoxes, setViewport]);
   const safeFitRef = useRef(safeFit);
   safeFitRef.current = safeFit;
+  useEffect(() => {
+    if (!fitToPane || !allMeasured) return;
+    // After the tray's own layout has settled the pane's height.
+    const frame = window.requestAnimationFrame(() => safeFitRef.current());
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitToPane, allMeasured]);
   const pendingWrapFocusRef = useRef(false);
 
   // Structural (first) fit + the pane's zero→real transition.
@@ -2595,7 +2623,7 @@ function CanvasInner({
     const defNode = base.nodes.find((n) => n.data.nodeId === focusNodeId);
     const box = defNode ? nodeBoxes[defNode.id] : null;
     const pane = paneRef.current?.getBoundingClientRect();
-    if (!focusNodeId || userMovedRef.current) return;
+    if (!focusNodeId || (userMovedRef.current && !focusAlways)) return;
     if (focusedRef.current === focusNodeId) return;
     if (!allMeasured) return;
     if (!box) return;
@@ -2611,7 +2639,17 @@ function CanvasInner({
       setViewport(vp, { duration: 0 });
       lastGoodRef.current = vp;
     }
-  }, [focusNodeId, allMeasured, nodeSetKey, base, nodeBoxes, paneReal, setViewport, viewportEl]);
+  }, [
+    focusNodeId,
+    focusAlways,
+    allMeasured,
+    nodeSetKey,
+    base,
+    nodeBoxes,
+    paneReal,
+    setViewport,
+    viewportEl,
+  ]);
 
   // Backspace/Delete removes the selected steps (design 1g: the ⌫ action).
   // One window handler is the canvas's only key-delete path — React Flow's
@@ -2684,6 +2722,8 @@ function CanvasInner({
   // Beside cards start below the editor toolbar (status group, Try it, Make
   // live: 16px from the pane top, 32px tall) so they never slide under it.
   const BESIDE_TOP_INSET_PX = 60;
+  /** Desktop: the add bar (bottom 22 + 46 tall) plus a little air stays uncovered. */
+  const BESIDE_BOTTOM_INSET_PX = 80;
   // 1a: one placement for every beside card — right, then left, then below.
   const wrapPlacement = antsRect
     ? placeBesideCard(
@@ -2692,6 +2732,7 @@ function CanvasInner({
         paneSize,
         WRAP_PANEL_GAP_PX,
         phone ? 8 : BESIDE_TOP_INSET_PX,
+        phone ? 8 : BESIDE_BOTTOM_INSET_PX,
       )
     : null;
   const wrapTop = wrapPlacement?.top ?? 0;
@@ -2767,6 +2808,7 @@ function CanvasInner({
         paneSize,
         WRAP_PANEL_GAP_PX,
         phone ? 8 : BESIDE_TOP_INSET_PX,
+        phone ? 8 : BESIDE_BOTTOM_INSET_PX,
       )
     : null;
 
@@ -2800,6 +2842,7 @@ function CanvasInner({
         paneSize,
         WRAP_PANEL_GAP_PX,
         phone ? 8 : BESIDE_TOP_INSET_PX,
+        phone ? 8 : BESIDE_BOTTOM_INSET_PX,
       )
     : null;
   const singleOverlayPlacement = singleSelectedRect
@@ -2809,8 +2852,57 @@ function CanvasInner({
         paneSize,
         WRAP_PANEL_GAP_PX,
         phone ? 8 : BESIDE_TOP_INSET_PX,
+        phone ? 8 : BESIDE_BOTTOM_INSET_PX,
       )
     : null;
+
+  // Phone (review 1, F1 F2 F31): a step, note or goal-frame card is a bottom
+  // sheet over the lower part of the pane, so the selection moves up into the
+  // strip above it — once per selection, and only when it is not already there.
+  const sheetTargetKey = !phone
+    ? ""
+    : editingScopeRect
+      ? `scope:${editingScopeId}`
+      : noteRect
+        ? `note:${noteForCard?.id}`
+        : singleSelectedRect
+          ? `step:${selectedId}`
+          : "";
+  const sheetTargetRect = editingScopeRect ?? noteRect ?? singleSelectedRect;
+  const sheetPanInputRef = useRef({ sheetTargetRect, paneSize, effectiveViewport });
+  sheetPanInputRef.current = { sheetTargetRect, paneSize, effectiveViewport };
+  const sheetPannedRef = useRef("");
+  useEffect(() => {
+    if (sheetTargetKey === "") {
+      sheetPannedRef.current = "";
+      return;
+    }
+    if (sheetPannedRef.current === sheetTargetKey) return;
+    sheetPannedRef.current = sheetTargetKey;
+    const timer = window.setTimeout(() => {
+      const now = sheetPanInputRef.current;
+      const r = now.sheetTargetRect;
+      if (!r) return;
+      const strip = now.paneSize.h * SHEET_STRIP_RATIO;
+      const clear =
+        r.x >= 8 &&
+        r.x + r.width <= now.paneSize.w - 8 &&
+        r.y >= SHEET_TOP_PX - 30 &&
+        r.y + Math.min(r.height, strip - SHEET_TOP_PX) <= strip;
+      if (clear) return;
+      const move = panAboveSheet(r, now.paneSize, SHEET_TOP_PX);
+      if (!move) return;
+      void setViewport(
+        {
+          x: now.effectiveViewport.x + move.dx,
+          y: now.effectiveViewport.y + move.dy,
+          zoom: now.effectiveViewport.zoom,
+        },
+        { duration: 160 },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [sheetTargetKey, setViewport]);
 
   return (
     <div
@@ -2856,6 +2948,16 @@ function CanvasInner({
           ".studio-canvas .react-flow__edge-insertable:hover .react-flow__edge-path{stroke:var(--color-ink)!important;stroke-width:2.5px!important}" +
           // 1b: the live selection box while dragging on empty canvas.
           ".studio-canvas .react-flow__selection{border:1px solid var(--color-accent);background:rgba(47,75,214,.05);border-radius:2px}" +
+          // Phone (review 1, F34): a bottom sheet or the insert menu is the
+          // surface in use; the add bar steps aside so it covers neither.
+          (phone
+            ? 'body:has([data-beside-sheet],[data-testid="insert-step-menu"]) .studio-canvas [data-testid="add-bar"]{visibility:hidden}'
+            : "") +
+          // 1b (review 1, F7): while the box is still being drawn it is the only
+          // mark; the enclosed steps turn ink on release.
+          (boxSelecting
+            ? '.studio-canvas .react-flow__node.selected [role="button"]{border-color:var(--color-fill-edge)!important;box-shadow:var(--shadow-node)!important}'
+            : "") +
           // The per-step "⋯" buttons of a multi-selection would sit on top of
           // the marching-ants box.
           (showWrapBox && activeSelection.length > 1
@@ -2917,7 +3019,8 @@ function CanvasInner({
           // store's default multiSelectionKeyCode is Control — without this a
           // Shift+click just replaces the selection). The Shift+drag selection
           // box comes from the default selectionKeyCode=Shift.
-          selectionMode={SelectionMode.Partial}
+          // Board 1b: a step joins the box selection when the box encloses it.
+          selectionMode={SelectionMode.Full}
           // Dragging a step moves it and nothing else: it is not selected by
           // the drag, so its settings card does not open over the canvas
           // mid-move. A click (under the 4px threshold) still selects.
@@ -3118,7 +3221,7 @@ function CanvasInner({
             onClose={closeMenu}
           />
         )}
-        {antsRect && showWrapBox ? (
+        {antsRect && showWrapBox && !boxSelecting ? (
           <MarchingAnts
             rect={antsRect}
             label={`${activeSelection.length} ${activeSelection.length === 1 ? "step" : "steps"} selected`}

@@ -261,6 +261,10 @@ export function screenGuardFind(input: ScreenGuardInput): ScreenGuardHit {
       // A selector that matches nothing leaves the scan over the full text.
     }
   }
+  // A backtick span is code even where markdown is not rendered: a chat
+  // preview prints the model's `/workspaces/conversation/…` path verbatim,
+  // often cut off before its closing backtick (emulator #775-#780).
+  text = text.replace(/`[^`\n]*(?:`|$)/gm, " ");
   for (const token of input.allowedTokens) {
     const re = new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
     text = text.replace(re, " ");

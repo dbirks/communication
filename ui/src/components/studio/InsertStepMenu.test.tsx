@@ -36,6 +36,31 @@ describe("InsertStepMenu", () => {
     expect(card.textContent).not.toContain("between");
   });
 
+  it("keeps the header on one line: nowrap label, truncated between-text, shrink-0 close", () => {
+    renderMenu();
+    const label = screen.getByTestId("beside-card-title");
+    expect(label.className).toContain("whitespace-nowrap");
+    expect(label.className).toContain("shrink-0");
+    const between = screen.getByTestId("beside-card-subtitle");
+    expect(between.className).toContain("truncate");
+    expect(between.getAttribute("title")).toBe("between Read and Write");
+    const close = screen.getByTestId("beside-card-close");
+    expect(close.className).toContain("shrink-0");
+  });
+
+  it("colours the four row icons by tone", () => {
+    renderMenu();
+    const toneFor = (kind: string) =>
+      screen
+        .getByTestId(`insert-step-${kind}`)
+        .querySelector("[data-icon-tone]")
+        ?.getAttribute("data-icon-tone");
+    expect(toneFor("agent.acp")).toBe("accent");
+    expect(toneFor("process.exec")).toBe("ink");
+    expect(toneFor("human.approval")).toBe("amber");
+    expect(toneFor("model.chat")).toBe("accent");
+  });
+
   it("lists the four step types in order", () => {
     renderMenu();
     const rows = screen.getAllByRole("menuitem");

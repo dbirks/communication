@@ -20,7 +20,8 @@ import {
   type ReactNode,
 } from "react";
 import { IconFocus2, IconMinus, IconPencil, IconPlus, IconX } from "@tabler/icons-react";
-import type { EditedStep, FieldChange, ProposalDiff, StepChange } from "./proposalDiff";
+import { kindWord } from "../../../lib/pipeline/definition";
+import type { AddedStep, EditedStep, FieldChange, ProposalDiff, StepChange } from "./proposalDiff";
 
 export interface ProposalReviewProps {
   diff: ProposalDiff;
@@ -39,7 +40,7 @@ export interface ProposalReviewProps {
 }
 
 type Row =
-  | { kind: "added"; step: StepChange }
+  | { kind: "added"; step: AddedStep }
   | { kind: "edited"; step: EditedStep }
   | { kind: "removed"; step: StepChange };
 
@@ -107,12 +108,13 @@ export function wordDiff(before: string, after: string): WordOp[] {
   return ops;
 }
 
-/** Compact display for any field value (arrays and objects as JSON). */
-function showValue(value: unknown): string {
-  if (value === undefined) return "";
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean" || value === null)
-    return String(value);
+/** Compact display for any field value, in the user's words: an array of
+ * scalars reads as a list, chat messages read as their text, an object reads
+ * as `key: value` pairs. Nothing prints raw JSON unless it has to. */
+const isScalar = (value: unknown) =>
+  typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+
+function showJson(value: unknown): string {
   try {
     return JSON.stringify(value);
   } catch {
@@ -120,27 +122,90 @@ function showValue(value: unknown): string {
   }
 }
 
+/** A chat message carries its words in `content`; that is what a reviewer reads. */
+function messageContents(values: unknown[]): string[] | null {
+  const out: string[] = [];
+  for (const el of values) {
+    if (el === null || typeof el !== "object" || Array.isArray(el)) return null;
+    const content = (el as { content?: unknown }).content;
+    if (typeof content !== "string") return null;
+    out.push(content);
+  }
+  return out.length > 0 ? out : null;
+}
+
+function showValue(value: unknown): string {
+  if (value === undefined || value === null) return "—";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "—";
+    if (value.every(isScalar)) return value.map((el) => String(el)).join(", ");
+    const messages = messageContents(value);
+    if (messages) return messages.join(" / ");
+    return value.map((el) => showValue(el)).join(", ");
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return "—";
+    return entries
+      .map(([key, nested]) => `${key}: ${isScalar(nested) ? String(nested) : showJson(nested)}`)
+      .join(" · ");
+  }
+  return String(value);
+}
+
 const needsWordDiff = (value: unknown) =>
   typeof value === "string" && (value.length > 40 || value.includes("\n"));
 
-/** "config.prompt" → "PROMPT", "dependsOn" → "DEPENDSON". */
-function fieldLabel(field: string): string {
+/** Engine keys → the words a reviewer uses. Applied to the key without its
+ * `config.` prefix. */
+const FIELD_WORDS: Record<string, string> = {
+  dependsOn: "Runs after",
+  executable: "Runs",
+  args: "Arguments",
+  prompt: "Prompt",
+  model: "Model",
+  messages: "Messages",
+  profile: "Agent",
+  timeoutSeconds: "Timeout (s)",
+  deadlineSeconds: "Deadline (s)",
+  maxIterations: "Rounds",
+  passWhen: "Done when",
+  scope: "Inside",
+  approvers: "Approvers",
+  summary: "Summary",
+};
+
+/** `config.dependsOn` → "Runs after", `retryPolicy.maxAttempts` → "Retry policy
+ * max attempts", anything else split into words and sentence-cased. */
+export function fieldLabel(field: string): string {
   const own = field.startsWith("config.") ? field.slice("config.".length) : field;
-  return own.toUpperCase();
+  const mapped: string | undefined = FIELD_WORDS[own];
+  if (mapped !== undefined) return mapped;
+  const words = own
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/\./g, " ")
+    .toLowerCase();
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
 function FieldDiff({ change }: { change: FieldChange }) {
-  const long = needsWordDiff(change.before) || needsWordDiff(change.after);
-  const bothStrings = typeof change.before === "string" && typeof change.after === "string";
+  const before = showValue(change.before);
+  const after = showValue(change.after);
+  const long =
+    change.before !== undefined &&
+    change.after !== undefined &&
+    (needsWordDiff(before) || needsWordDiff(after));
   return (
     <div className="flex min-w-0 flex-col gap-[2px]">
       <span className="font-mono text-[10.5px] font-semibold uppercase text-muted">
         {fieldLabel(change.field)}
       </span>
       <div className="min-w-0 break-words text-[12.5px] leading-[18px]">
-        {long && bothStrings ? (
+        {long ? (
           <span>
-            {wordDiff(change.before as string, change.after as string).map((op, i) => (
+            {wordDiff(before, after).map((op, i) => (
               <span
                 key={i}
                 data-diff={op.kind}
@@ -159,15 +224,28 @@ function FieldDiff({ change }: { change: FieldChange }) {
         ) : (
           <span>
             {change.before !== undefined ? (
-              <span className="line-through text-muted">{showValue(change.before)}</span>
+              <span className="line-through text-muted">{before}</span>
             ) : null}
             {change.before !== undefined && change.after !== undefined ? " → " : null}
-            {change.after !== undefined ? (
-              <span className="text-accent-text">{showValue(change.after)}</span>
-            ) : null}
+            {change.after !== undefined ? <span className="text-accent-text">{after}</span> : null}
           </span>
         )}
       </div>
+    </div>
+  );
+}
+
+/** One thing an added step carries: label and value, no diff marks (there is
+ * nothing to diff against). */
+function AddedField({ change }: { change: FieldChange }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-[2px]" data-testid="review-added-field">
+      <span className="font-mono text-[10.5px] font-semibold uppercase text-muted">
+        {fieldLabel(change.field)}
+      </span>
+      <span className="min-w-0 break-words text-[12.5px] leading-[18px] text-ink-2">
+        {showValue(change.after)}
+      </span>
     </div>
   );
 }
@@ -229,7 +307,7 @@ function StepRow({
           {step.id}
         </span>
         <span className="shrink-0 font-mono text-[11px] text-muted">
-          {meta} · {step.kind}
+          {meta} · {kindWord(step.kind)}
         </span>
         {row.kind !== "removed" ? (
           <button
@@ -257,6 +335,10 @@ function StepRow({
           ))}
         </div>
       ) : null}
+
+      {row.kind === "added"
+        ? row.step.fields.map((change) => <AddedField key={change.field} change={change} />)
+        : null}
     </div>
   );
 }
@@ -397,9 +479,14 @@ export function ProposalReview({
         </div>
       )}
 
-      <div className="shrink-0 border-t border-line-soft px-[14px] py-[8px] font-mono text-[10.5px] text-muted">
-        ↑↓ next change · ↵ show on canvas · esc close
-      </div>
+      {sheet ? null : (
+        <div
+          className="shrink-0 border-t border-line-soft px-[14px] py-[8px] font-mono text-[10.5px] text-muted"
+          data-testid="proposal-review-hints"
+        >
+          ↑↓ next change · ↵ show on canvas · esc close
+        </div>
+      )}
 
       {footer ? (
         <div

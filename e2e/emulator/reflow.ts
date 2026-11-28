@@ -247,6 +247,15 @@ export const REFLOW_ALLOWLIST: Record<string, ReflowAllowEntry> = {
       "the edge + word is a desktop hover/focus label; touch has no hover and the + carries the same words as its accessible name",
     reach: "edge-add-*",
   },
+  // Editor interactions 1a: on phone the beside card is a bottom sheet with
+  // no caret (BesideCard `sheet`; CONTRACT "Editor, beside card" phone). The
+  // caret points at the selection on desktop only; the sheet itself is the
+  // phone's form of the same card (emulator #773, editor wrap).
+  "beside-card-caret": {
+    reason:
+      "phone draws the beside card as a bottom sheet, which has no caret; the card's content renders in the sheet",
+    reach: "wrap-panel",
+  },
   // The catch-up piece page (8b, ui/src/pages/CatchUpItem.tsx): the shared
   // tour's stop rows are the left pane at `md` and up and the SAME list as
   // the 'This work's tour' SELECT below it — the documented phone reflow, one

@@ -35,17 +35,33 @@ export interface InsertStepMenuProps {
   sheet?: boolean;
 }
 
+type IconTone = "accent" | "ink" | "amber";
+
 interface StepRow {
   kind: string;
   label: string;
   Icon: TablerIcon;
+  tone: IconTone;
+  toneClass: string;
 }
 
 const STEP_ROWS: readonly StepRow[] = [
-  { kind: "agent.acp", label: "Agent", Icon: IconRobot },
-  { kind: "process.exec", label: "Command", Icon: IconTerminal2 },
-  { kind: "human.approval", label: "Approval", Icon: IconUserCheck },
-  { kind: "model.chat", label: "Judge", Icon: IconGavel },
+  { kind: "agent.acp", label: "Agent", Icon: IconRobot, tone: "accent", toneClass: "text-accent" },
+  {
+    kind: "process.exec",
+    label: "Command",
+    Icon: IconTerminal2,
+    tone: "ink",
+    toneClass: "text-ink",
+  },
+  {
+    kind: "human.approval",
+    label: "Approval",
+    Icon: IconUserCheck,
+    tone: "amber",
+    toneClass: "text-st-waiting-tag-fg",
+  },
+  { kind: "model.chat", label: "Judge", Icon: IconGavel, tone: "accent", toneClass: "text-accent" },
 ];
 
 export function InsertStepMenu({
@@ -128,7 +144,9 @@ export function InsertStepMenu({
               index === active ? "bg-accent-wash" : "bg-transparent"
             }`}
           >
-            <row.Icon size={16} stroke={1.5} aria-hidden />
+            <span data-icon-tone={row.tone} className={`inline-flex shrink-0 ${row.toneClass}`}>
+              <row.Icon size={16} stroke={1.5} aria-hidden />
+            </span>
             {row.label}
           </button>
         ))}

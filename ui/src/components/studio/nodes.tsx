@@ -366,7 +366,9 @@ export function StepNode(props: NodeProps<Node<StepNodeRender>>) {
           title={data.status.label}
           data-testid={`step-status-${data.id}`}
         >
-          {statusGlyph(data.status.state) || "·"} {data.status.label}
+          {statusGlyph(data.status.state) || "·"}{" "}
+          {/* README 1c: a step waiting its turn reads "queued" (review 1, F16). */}
+          {/^pending$/i.test(data.status.label) ? "queued" : data.status.label}
         </span>
       )}
 

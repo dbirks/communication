@@ -566,5 +566,7 @@
   "assistant-proposal-submit": "editor interactions 1d: the docked AssistantProposalBox is replaced by ghost proposals with the proposal bar (proposal-bar, proposal-bar-apply/-discard/-review) and the review view (proposal-review); ⌘K is the one entry point",
   "studio-assistant-dock": "editor interactions 1d: the docked AssistantProposalBox is replaced by ghost proposals with the proposal bar (proposal-bar, proposal-bar-apply/-discard/-review) and the review view (proposal-review); ⌘K is the one entry point",
   "studio-proposal-caption": "editor interactions 1d: the docked AssistantProposalBox is replaced by ghost proposals with the proposal bar (proposal-bar, proposal-bar-apply/-discard/-review) and the review view (proposal-review); ⌘K is the one entry point",
-  "tool-island": "editor interactions 1b: the tool island and its modes are gone; the add bar (add-bar, add-bar-*) replaces it"
+  "tool-island": "editor interactions 1b: the tool island and its modes are gone; the add bar (add-bar, add-bar-*) replaces it",
+  "edge-add-label-*": "editor interactions 1h (design review 1, F33): board 1h draws the line's + alone; the hover word printed over the next step's icon tile. The + button keeps its accessible name",
+  "goal-frame-ants": "editor interactions 1g/1c (design review 1, F12): the goal frame stays neutral while its loop runs; the animated blue outline is gone and the bound line carries the round (goal-frame data-running)"
 }
