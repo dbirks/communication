@@ -2450,7 +2450,10 @@ function CanvasInner({
       boxes,
       goalBoxes,
       paneWidth: rect.width,
-      paneHeight: rect.height,
+      // Under the run tray a goal frame's footer grows a state line ("●
+      // checking") past the node box the fit measures: keep room for it
+      // (review 4, F2).
+      paneHeight: fitToPaneRef.current ? rect.height - 28 : rect.height,
       viewportWidth: currentViewportWidth(),
       stepCount: fitToPaneRef.current ? Number.MAX_SAFE_INTEGER : stepCount,
     });

@@ -946,6 +946,7 @@ export function StudioPage() {
       return 240;
     }
   });
+  const loopScopeIds = useMemo(() => new Set(loopScopes.map((l) => l.id)), [loopScopes]);
   const runTray = useMemo(() => {
     if (!isViewingRun || !runProjection?.run) return null;
     const run = runProjection.run;
@@ -2426,7 +2427,16 @@ export function StudioPage() {
           meta={runTray.meta}
           rounds={runTray.rounds}
           log={runTray.log}
-          logStep={selectedId ?? null}
+          // README 1c: the log names a step. A clicked step wins; otherwise the
+          // step that is running, else the last step that logged (review 4, F3).
+          logStep={
+            selectedId ??
+            Object.entries(statusOverlay ?? {}).find(
+              ([id, v]) => /running|active/i.test(v.state) && !loopScopeIds.has(id),
+            )?.[0] ??
+            runTray.log.filter((l) => l.step).at(-1)?.step ??
+            null
+          }
           activeRound={trayRound ?? runTray.rounds.at(-1)?.round ?? null}
           tab={trayTab}
           onTab={setTrayTab}

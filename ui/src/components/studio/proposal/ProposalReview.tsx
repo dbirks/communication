@@ -294,12 +294,15 @@ function AddedField({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-[2px]" data-testid="review-added-field">
-      <span className="font-mono text-[10.5px] font-semibold uppercase text-muted">
-        {fieldLabel(change.field)}
-      </span>
-      <span className="min-w-0 break-words font-mono text-[12px] leading-[18px] text-ink-2">
-        {text}
-      </span>
+      {/* One line, label then value: "RUNS  pnpm test --run" (review 4, F9). */}
+      <div className="flex min-w-0 items-baseline gap-[8px]">
+        <span className="shrink-0 font-mono text-[10.5px] font-semibold uppercase text-muted">
+          {fieldLabel(change.field)}
+        </span>
+        <span className="min-w-0 break-words font-mono text-[12px] leading-[18px] text-ink-2">
+          {text}
+        </span>
+      </div>
       {unknown ? (
         <span
           data-testid="review-unknown-field"
