@@ -434,6 +434,9 @@ export function panToShowWrap(
 /** Phone: the top of the visible strip above a bottom sheet (under the
  * floating toolbar), and how much of the pane that strip is. */
 const SHEET_TOP_PX = 110;
+/** Phone: the floating editor toolbar's bottom edge plus the goal-frame tab
+ * that rides 11px above a frame's border. */
+const PHONE_TOOLBAR_CLEAR_PX = 84;
 const SHEET_STRIP_RATIO = 0.4;
 
 /** Phone: where the selection goes so the wrap bottom sheet does not cover it.
@@ -2480,6 +2483,18 @@ function CanvasInner({
         const pane = paneRef.current?.getBoundingClientRect();
         if (box && pane) {
           const vp = centerOnBox(box, pane.width, pane.height, 1);
+          // Keep the step's goal frame header (tab and goal) below the
+          // floating toolbar, while the step itself stays on screen
+          // (review 3, F8).
+          const frame = node?.parentId ? nodeBoxesRef.current[node.parentId] : null;
+          if (vp && frame) {
+            const frameTop = frame.y * vp.zoom + vp.y;
+            const shift = Math.min(
+              PHONE_TOOLBAR_CLEAR_PX - frameTop,
+              pane.height - 16 - ((box.y + box.height) * vp.zoom + vp.y),
+            );
+            if (shift > 0) vp.y += shift;
+          }
           if (vp) {
             setViewport(vp, { duration: 0 });
             lastGoodRef.current = vp;

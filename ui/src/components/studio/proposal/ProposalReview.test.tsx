@@ -223,14 +223,32 @@ describe("ProposalReview", () => {
     const row = screen.getByTestId("proposal-change-test");
     expect(row.textContent).toContain("new step · command");
     const fields = row.querySelectorAll('[data-testid="review-added-field"]');
-    expect(fields).toHaveLength(2);
+    // Review 3, F12: executable and arguments read as one command line.
+    expect(fields).toHaveLength(1);
     expect(fields[0].textContent).toContain("Runs");
-    expect(fields[0].textContent).toContain("pnpm");
-    expect(fields[1].textContent).toContain("Arguments");
-    expect(fields[1].textContent).toContain("test, --run");
+    expect(fields[0].textContent).toContain("pnpm test --run");
     // No diff marks on an added step's fields.
     expect(row.querySelector(".line-through")).toBeNull();
     expect(row.querySelector('[data-diff="add"]')).toBeNull();
+  });
+
+  it("flags a proposed field that is not a setting of the step's kind", () => {
+    renderReview({
+      added: [
+        addedStep("check_types", "process.exec", [
+          { field: "config.executable", before: undefined, after: "sh" },
+          { field: "config.command", before: undefined, after: ["pnpm", "tsc"] },
+        ]),
+      ],
+    });
+    const row = screen.getByTestId("proposal-change-check_types");
+    const fields = row.querySelectorAll('[data-testid="review-added-field"]');
+    expect(fields[0].textContent).toContain("sh");
+    expect(fields[1].textContent).toContain("Command");
+    expect(screen.getAllByTestId("review-unknown-field")).toHaveLength(1);
+    expect(screen.getByTestId("review-unknown-field").textContent).toContain(
+      "Not a setting of a command step",
+    );
   });
 
   it("reads message lists and objects in words", () => {

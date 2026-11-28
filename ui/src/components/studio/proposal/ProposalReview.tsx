@@ -235,17 +235,79 @@ function FieldDiff({ change }: { change: FieldChange }) {
   );
 }
 
+/** The settings each kind accepts (the pipeline schema's `config*` shapes).
+ * A proposed field outside them would be refused, so the review says so
+ * instead of listing it as if it ran (design review 3, F12). Kinds not
+ * listed here are shown without the check. */
+const KIND_SETTINGS: Record<string, readonly string[]> = {
+  "process.exec": [
+    "executable",
+    "args",
+    "cwd",
+    "env",
+    "secretRefs",
+    "workspace",
+    "outputExtraction",
+  ],
+};
+
+/** What an added step shows: a command step's executable and arguments read
+ * as ONE command line ("Runs  pnpm test --run"); every other field as itself. */
+function addedRows(
+  kind: string,
+  fields: FieldChange[],
+): { change: FieldChange; text: string; unknown: boolean }[] {
+  const known = KIND_SETTINGS[kind];
+  const own = (f: FieldChange) => (f.field.startsWith("config.") ? f.field.slice(7) : f.field);
+  const isSetting = (f: FieldChange) =>
+    !f.field.startsWith("config.") || !known || known.includes(own(f));
+  const rows: { change: FieldChange; text: string; unknown: boolean }[] = [];
+  if (kind === "process.exec") {
+    const exe = fields.find((f) => f.field === "config.executable");
+    const args = fields.find((f) => f.field === "config.args");
+    if (exe || args) {
+      const argList = Array.isArray(args?.after) ? args.after.map(String) : [];
+      const line = [exe ? showValue(exe.after) : "", ...argList].filter(Boolean).join(" ");
+      rows.push({ change: exe ?? (args as FieldChange), text: line, unknown: false });
+    }
+    for (const f of fields) {
+      if (f === exe || f === args) continue;
+      rows.push({ change: f, text: showValue(f.after), unknown: !isSetting(f) });
+    }
+    return rows;
+  }
+  return fields.map((f) => ({ change: f, text: showValue(f.after), unknown: !isSetting(f) }));
+}
+
 /** One thing an added step carries: label and value, no diff marks (there is
  * nothing to diff against). */
-function AddedField({ change }: { change: FieldChange }) {
+function AddedField({
+  change,
+  text,
+  unknown,
+  kind,
+}: {
+  change: FieldChange;
+  text: string;
+  unknown: boolean;
+  kind: string;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-[2px]" data-testid="review-added-field">
       <span className="font-mono text-[10.5px] font-semibold uppercase text-muted">
         {fieldLabel(change.field)}
       </span>
-      <span className="min-w-0 break-words text-[12.5px] leading-[18px] text-ink-2">
-        {showValue(change.after)}
+      <span className="min-w-0 break-words font-mono text-[12px] leading-[18px] text-ink-2">
+        {text}
       </span>
+      {unknown ? (
+        <span
+          data-testid="review-unknown-field"
+          className="text-[12px] leading-[17px] text-st-failed-tag-fg"
+        >
+          Not a setting of a {kindWord(kind)} step — Make live will refuse it.
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -337,7 +399,15 @@ function StepRow({
       ) : null}
 
       {row.kind === "added"
-        ? row.step.fields.map((change) => <AddedField key={change.field} change={change} />)
+        ? addedRows(row.step.kind, row.step.fields).map((r) => (
+            <AddedField
+              key={r.change.field}
+              change={r.change}
+              text={r.text}
+              unknown={r.unknown}
+              kind={row.step.kind}
+            />
+          ))
         : null}
     </div>
   );
