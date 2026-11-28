@@ -1386,7 +1386,7 @@ function CanvasInner({
   // E1 (touch): one finger pans; a long-press on EMPTY canvas starts a selection
   // box. The pan has already begun under the finger, so once the press fires the
   // canvas takes the following moves itself (window capture, before React Flow's
-  // pan handler), draws the box, and selects every step it touches on release.
+  // pan handler), draws the box, and selects every step it encloses on release.
   const [touchBox, setTouchBox] = useState<{
     x0: number;
     y0: number;
@@ -1442,7 +1442,8 @@ function CanvasInner({
         const ids: string[] = [];
         for (const el of Array.from(pane.querySelectorAll<HTMLElement>("[data-step-node-id]"))) {
           const r = el.getBoundingClientRect();
-          if (r.right >= left && r.left <= right && r.bottom >= top && r.top <= bottom) {
+          // Board 1b, as on desktop: a step joins when the box encloses it.
+          if (r.left >= left && r.right <= right && r.top >= top && r.bottom <= bottom) {
             const id = el.dataset.stepNodeId;
             if (id) ids.push(id);
           }
@@ -1453,14 +1454,24 @@ function CanvasInner({
       start = null;
       setTouchBox(null);
     };
+    // React Flow pans a touch canvas from TOUCH events, not pointer events:
+    // once the box is up, its touchmoves must not reach the pan as well, or
+    // the canvas slides under the box being drawn.
+    const touchMove = (event: TouchEvent) => {
+      if (!active) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    };
     pane.addEventListener("pointerdown", down);
     window.addEventListener("pointermove", move, { capture: true, passive: false });
+    window.addEventListener("touchmove", touchMove, { capture: true, passive: false });
     window.addEventListener("pointerup", up, true);
     window.addEventListener("pointercancel", up, true);
     return () => {
       clear();
       pane.removeEventListener("pointerdown", down);
       window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("touchmove", touchMove, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", up, true);
     };
@@ -2951,7 +2962,7 @@ function CanvasInner({
           // Phone (review 1, F34): a bottom sheet or the insert menu is the
           // surface in use; the add bar steps aside so it covers neither.
           (phone
-            ? 'body:has([data-beside-sheet],[data-testid="insert-step-menu"]) .studio-canvas [data-testid="add-bar"]{visibility:hidden}'
+            ? 'body:has([data-beside-sheet],[data-testid="insert-step-menu"]) .studio-canvas :is([data-testid="add-bar"],[data-testid="gesture-hint"]){visibility:hidden}'
             : "") +
           // 1b (review 1, F7): while the box is still being drawn it is the only
           // mark; the enclosed steps turn ink on release.
