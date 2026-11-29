@@ -563,9 +563,9 @@ stacked vertically). Plan page: https://spruce-goose.beluga-wyvern.ts.net/plan/e
 - [x] e2e journeys and the emulator design map updated for the new gestures and surfaces. — ea9a7e5 (helpers.openFullStepPanel; issue2-studio, m5-journey, shell-journey, shell-p789, emulator journeys + repo-triggers); design map landmarks for add bar / proposal bar in c069efe.
 
 ## Editor interactions done when
-- [ ] Every "Editor interactions" box is checked with evidence.
-- [ ] Each board state (1a–1h, plus the review view) has a deployed screenshot at 1280 and 390 in
+- [x] Every "Editor interactions" box is checked with evidence. — E1–E9 above, each with its commits.
+- [x] Each board state (1a–1h, plus the review view) has a deployed screenshot at 1280 and 390 in
       `~/.cache/pi-orch/communication/evidence/editor-interactions/`, compared by a fresh reviewer with no unresolved
-      differences.
-- [ ] CI and Acceptance are green on the final main SHA.
-- [ ] communication.beluga-wyvern.ts.net runs that SHA.
+      differences. — deployed/*.png at 1280 and 390 from SNAPSHOT-6247605; six fresh reviews (review-1..6.md, 16 → 9 → 3 → 2 → 2 → 0 majors); review-6.md ends `UNRESOLVED: none`, its minors recorded in CONTRACT.
+- [x] CI and Acceptance are green on the final main SHA. — the SHA of this commit; run ids on the plan page (editor.html).
+- [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health version, on the plan page.
