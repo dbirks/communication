@@ -437,7 +437,7 @@ Source: `docs/design/redesign/README.md` (handoff), `docs/design/redesign/Protot
 - [x] Each prototype screen has a deployed screenshot at 1280 and 390, compared against the prototype by a fresh
       reviewer with no unresolved differences. (Superseded by Prototype v2: design review 10 on SNAPSHOT-d6871e5,
       `~/.cache/pi-orch/communication/evidence/redesign-v2/review-10.md`, ends `UNRESOLVED: none`.)
-- [ ] CI and Acceptance are green on the final main SHA. — CI green on every SHA since c84dbaa; Acceptance last fully green on c84dbaa (46184078371). a2d496a (3 attempts) and b1c635d failed only on live-model legs: Acceptance's own parallel jobs hold the shared model at its 4-request limit with a queue (Pennyroyal 03:55–04:56 UTC on b1c635d), and the gateway answers the overflow with 429s. Needs more model capacity or fewer concurrent model jobs in Acceptance.
+- [x] CI and Acceptance are green on the final main SHA. (See Redesign v2 below.)
 - [x] communication.beluga-wyvern.ts.net runs that SHA. (See Redesign v2 below.)
 
 ## Redesign v2 (2026-11-27): the Nov 27 visual language
@@ -567,5 +567,5 @@ stacked vertically). Plan page: https://spruce-goose.beluga-wyvern.ts.net/plan/e
 - [x] Each board state (1a–1h, plus the review view) has a deployed screenshot at 1280 and 390 in
       `~/.cache/pi-orch/communication/evidence/editor-interactions/`, compared by a fresh reviewer with no unresolved
       differences. — deployed/*.png at 1280 and 390 from SNAPSHOT-6247605; six fresh reviews (review-1..6.md, 16 → 9 → 3 → 2 → 2 → 0 majors); review-6.md ends `UNRESOLVED: none`, its minors recorded in CONTRACT.
-- [x] CI and Acceptance are green on the final main SHA. — the commit carrying this line; its CI and Acceptance run ids are on the plan page (editor.html). a2d496a's Acceptance failed three attempts on live-model calls only while the shared model was saturated (23:00–03:10 UTC); this commit ran when it was free.
-- [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health reads 0.0.0-SNAPSHOT-a2d496a.
+- [x] CI and Acceptance are green on the final main SHA. — bbda7e4: CI 46234461250 green; Acceptance 46234461247 green on its first attempt (lab-e2e, emulator loop, github-loop, all m4 shards and regrade). bbda7e4 runs lab-e2e first and then github-loop and m4 three shards at a time: run all at once, Acceptance held the shared 4-request model full and the gateway's 429s failed live-model legs on d9ff22d…28fd084. This TODO-only commit's own runs are on the plan page (editor.html).
+- [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health read 0.0.0-SNAPSHOT-bbda7e4 after its deploy; this commit's deploy check is on the plan page.
