@@ -386,12 +386,18 @@ jobs:
     # include list is built by select — matrix is not readable in a job-level
     # if, so the filtering happens there, and an empty selection skips the
     # whole job rather than spawning a matrix of nothing.
-    needs: select
-    if: ${{ needs.select.outputs.m4 != '[]' && needs.select.outputs.m4 != '' }}
+    # After lab-e2e, three shards at a time: every model-backed job shares one
+    # model with a 4-request limit, and run all at once (lab + six shards +
+    # github-loop) they held it full with a queue for the whole run, so the
+    # gateway answered with 429s and live-model legs failed (2026-11-28/29:
+    # d9ff22d … 28fd084). !cancelled() keeps a skipped lab-e2e from skipping m4.
+    needs: [select, lab-e2e]
+    if: ${{ !cancelled() && needs.select.outputs.m4 != '[]' && needs.select.outputs.m4 != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         include: ${{ fromJSON(needs.select.outputs.m4) }}
     env:
@@ -794,8 +800,9 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────────
   github-loop:
     name: github-loop
-    needs: select
-    if: ${{ needs.select.outputs.github-loop == 'true' }}
+    # After lab-e2e, for the shared model's sake (see m4).
+    needs: [select, lab-e2e]
+    if: ${{ !cancelled() && needs.select.outputs.github-loop == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
