@@ -437,7 +437,7 @@ Source: `docs/design/redesign/README.md` (handoff), `docs/design/redesign/Protot
 - [x] Each prototype screen has a deployed screenshot at 1280 and 390, compared against the prototype by a fresh
       reviewer with no unresolved differences. (Superseded by Prototype v2: design review 10 on SNAPSHOT-d6871e5,
       `~/.cache/pi-orch/communication/evidence/redesign-v2/review-10.md`, ends `UNRESOLVED: none`.)
-- [x] CI and Acceptance are green on the final main SHA. (See Redesign v2 below.)
+- [ ] CI and Acceptance are green on the final main SHA. — CI green on every SHA since c84dbaa; Acceptance last fully green on c84dbaa (46184078371). a2d496a (3 attempts) and b1c635d failed only on live-model legs: Acceptance's own parallel jobs hold the shared model at its 4-request limit with a queue (Pennyroyal 03:55–04:56 UTC on b1c635d), and the gateway answers the overflow with 429s. Needs more model capacity or fewer concurrent model jobs in Acceptance.
 - [x] communication.beluga-wyvern.ts.net runs that SHA. (See Redesign v2 below.)
 
 ## Redesign v2 (2026-11-27): the Nov 27 visual language
