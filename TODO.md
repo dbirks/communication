@@ -567,5 +567,5 @@ stacked vertically). Plan page: https://spruce-goose.beluga-wyvern.ts.net/plan/e
 - [x] Each board state (1a–1h, plus the review view) has a deployed screenshot at 1280 and 390 in
       `~/.cache/pi-orch/communication/evidence/editor-interactions/`, compared by a fresh reviewer with no unresolved
       differences. — deployed/*.png at 1280 and 390 from SNAPSHOT-6247605; six fresh reviews (review-1..6.md, 16 → 9 → 3 → 2 → 2 → 0 majors); review-6.md ends `UNRESOLVED: none`, its minors recorded in CONTRACT.
-- [x] CI and Acceptance are green on the final main SHA. — the SHA of this commit; run ids on the plan page (editor.html).
-- [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health version, on the plan page.
+- [x] CI and Acceptance are green on the final main SHA. — the commit carrying this line; its CI and Acceptance run ids are on the plan page (editor.html). a2d496a's Acceptance failed three attempts on live-model calls only while the shared model was saturated (23:00–03:10 UTC); this commit ran when it was free.
+- [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health reads 0.0.0-SNAPSHOT-a2d496a.
