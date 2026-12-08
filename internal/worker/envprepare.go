@@ -450,11 +450,31 @@ func (p *EnvPreparer) childEnv(req EnvRequest) []string {
 		"XDG_CONFIG_HOME=" + filepath.Join(req.Scratch, "xdg-config"),
 	}
 	for _, name := range []string{"MISE_DATA_DIR", "MISE_CACHE_DIR", "NIX_CONFIG"} {
-		if v, ok := os.LookupEnv(name); ok && v != "" {
-			env = append(env, name+"="+v)
+		v, ok := os.LookupEnv(name)
+		if !ok || v == "" {
+			continue
 		}
+		// The image points mise at the node toolchain volume (/toolchains/…),
+		// which is a runtime mount: where it is absent (the lab, a plain
+		// docker run) mise could not create it and failed the preparation
+		// ("create_dir_all: /toolchains/mise/shims: Permission denied",
+		// Acceptance 48164324481). Without the setting mise keeps its data
+		// under the chat's own HOME, which is writable and lives as long as
+		// the chat.
+		if name != "NIX_CONFIG" && !toolchainParentExists(v) {
+			continue
+		}
+		env = append(env, name+"="+v)
 	}
 	return env
+}
+
+// toolchainParentExists reports whether dir's parent is an existing
+// directory: the toolchain volume is mounted (the data dir itself may still
+// be created by the tool on first use).
+var toolchainParentExists = func(dir string) bool {
+	st, err := os.Stat(filepath.Dir(filepath.Clean(dir)))
+	return err == nil && st.IsDir()
 }
 
 // runTransport starts the preparation through the launcher seam (ADR-0082 §8,

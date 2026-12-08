@@ -918,3 +918,37 @@ func TestCloneAlternates(t *testing.T) {
 		t.Errorf("a repository without alternates = %v", got)
 	}
 }
+
+// TestChildEnvDropsMiseDirsWithoutTheToolchainVolume: the image's
+// MISE_DATA_DIR/MISE_CACHE_DIR name the node toolchain volume; where it is not
+// mounted the preparation must not be told to use it (mise failed creating
+// /toolchains/mise/shims in the lab, Acceptance 48164324481), while NIX_CONFIG
+// is passed through either way.
+func TestChildEnvDropsMiseDirsWithoutTheToolchainVolume(t *testing.T) {
+	t.Setenv("MISE_DATA_DIR", "/toolchains/mise")
+	t.Setenv("MISE_CACHE_DIR", "/toolchains/mise-cache")
+	t.Setenv("NIX_CONFIG", "sandbox = false")
+	req := EnvRequest{Home: "/w/home", Scratch: "/w/scratch"}
+	old := toolchainParentExists
+	t.Cleanup(func() { toolchainParentExists = old })
+
+	toolchainParentExists = func(string) bool { return false }
+	env := strings.Join((&EnvPreparer{}).childEnv(req), "\n")
+	if strings.Contains(env, "MISE_DATA_DIR=") || strings.Contains(env, "MISE_CACHE_DIR=") {
+		t.Errorf("mise dirs passed without the toolchain volume:\n%s", env)
+	}
+	if !strings.Contains(env, "NIX_CONFIG=sandbox = false") {
+		t.Errorf("NIX_CONFIG dropped:\n%s", env)
+	}
+	if !strings.Contains(env, "HOME=/w/home") {
+		t.Errorf("HOME missing (mise's fallback data dir lives under it):\n%s", env)
+	}
+
+	toolchainParentExists = func(string) bool { return true }
+	env = strings.Join((&EnvPreparer{}).childEnv(req), "\n")
+	for _, want := range []string{"MISE_DATA_DIR=/toolchains/mise", "MISE_CACHE_DIR=/toolchains/mise-cache"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("with the volume mounted, %s missing:\n%s", want, env)
+		}
+	}
+}
