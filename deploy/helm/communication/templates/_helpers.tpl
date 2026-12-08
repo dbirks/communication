@@ -232,8 +232,16 @@ docs/research/2026-11-k8s-run-modes.md § 1, cmd/communication/worker.go:1185-11
   value: {{ .Values.worker.enforcement | quote }}
 - name: COMMUNICATION_SANDBOX_HOME
   value: "/sandbox-home"
+# With the pod launcher the per-launch nono profile must live on the claim:
+# a chat pod mounts the profile's directory from it read-only, and a profile
+# outside every claim reaches the pod as "profile file not found" (kind run
+# 48058634128).
 - name: COMMUNICATION_SANDBOX_POLICY_DIR
+{{- if eq .Values.worker.launcher "kubernetes" }}
+  value: "/data/sandbox-policy"
+{{- else }}
   value: "/sandbox-policy"
+{{- end }}
 - name: COMMUNICATION_SANDBOX_SELFTEST_DIR
   value: "/sandbox-selftest"
 # Required in `required` mode: the agent's HOME has no global git config
