@@ -1,0 +1,6 @@
+# Toolchain for working on this repository (ADR-0093): Go from go.mod, Node 24 and the
+# pnpm ui/package.json pins. Communication chats prepare this with MISE_SAFE=1.
+[tools]
+go = "1.27.4"
+node = "24"
+pnpm = "11.28.5"
