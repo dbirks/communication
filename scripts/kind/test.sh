@@ -919,6 +919,10 @@ chat_turn_phase() {
         record "chat: one pod named chat-<hex>" PASS "$pod_name uid ${pod_uid:0:8}"
     else
         record "chat: one pod named chat-<hex>" FAIL "wanted exactly ${expected_pod}, got ${pod_count} pod(s): $(printf '%s' "$pod_rows" | head -c 80)"
+        # Why the pod is gone: the session's end as the worker saw it.
+        log "chat pod missing after turn 1; worker log (session lines), then agent-namespace events:"
+        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=200 2>&1 | grep -iE 'session|pod|exit|closed|idle' | tail -40 | sed 's/^/    worker: /' >&2 || true
+        $KUBECTL -n "$AGENT_NS" get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/    agents-ns: /' >&2 || true
         return 1
     fi
 
