@@ -461,12 +461,21 @@ type fakeTransport struct {
 	stderr      string
 	waitErr     error
 	stdinClosed bool
+	waited      bool
 }
 
-func (t *fakeTransport) Stdin() io.WriteCloser  { return &fakeStdin{t: t} }
-func (t *fakeTransport) Stdout() io.Reader      { return strings.NewReader(t.stdout) }
-func (t *fakeTransport) Stderr() io.Reader      { return strings.NewReader(t.stderr) }
-func (t *fakeTransport) Wait() error            { return t.waitErr }
+func (t *fakeTransport) Stdin() io.WriteCloser { return &fakeStdin{t: t} }
+func (t *fakeTransport) Stdout() io.Reader     { return strings.NewReader(t.stdout) }
+
+// Stderr is a snapshot, like the pod transport's: empty until the process has
+// ended (production's preparation read it at launch and reported "no output").
+func (t *fakeTransport) Stderr() io.Reader {
+	if !t.waited {
+		return strings.NewReader("")
+	}
+	return strings.NewReader(t.stderr)
+}
+func (t *fakeTransport) Wait() error            { t.waited = true; return t.waitErr }
 func (t *fakeTransport) Signal(os.Signal) error { return nil }
 func (t *fakeTransport) Close() error           { return nil }
 

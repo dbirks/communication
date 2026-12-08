@@ -473,26 +473,21 @@ func (p *EnvPreparer) runTransport(ctx context.Context, plan acp.LaunchPlan) ([]
 		}
 	}()
 
-	// stderr is read concurrently with stdout: a preparation that fills both
-	// pipes must not deadlock, and the log lines get the same "env: "
-	// stripping and tail shaping envStripLines applies to the local path.
-	var lines []string
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		var buf bytes.Buffer
-		_, _ = io.Copy(&buf, t.Stderr())
-		lines = envStripLines(buf.String())
-	}()
-
+	// Transports keep stderr in a bounded buffer (never a pipe the child can
+	// fill and block on), so stdout is read alone here and stderr after Wait.
 	stdout, rerr := io.ReadAll(io.LimitReader(t.Stdout(), envTransportStdoutCap+1))
 	if rerr != nil || len(stdout) > envTransportStdoutCap {
 		_ = t.Signal(syscall.SIGKILL)
 	}
 	werr := t.Wait()
 	close(finished)
-	wg.Wait()
+	// Stderr after Wait: a transport's Stderr is a bounded snapshot of what
+	// the process wrote so far (the pod transport's is exactly that), so
+	// reading it at launch returned nothing — production's failed flake
+	// preparation reported "no output" (chat 01a255ee).
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, t.Stderr())
+	lines := envStripLines(buf.String())
 	_ = t.Close()
 
 	if len(stdout) > envTransportStdoutCap {
