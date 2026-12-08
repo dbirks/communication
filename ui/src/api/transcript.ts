@@ -125,6 +125,33 @@ export type TranscriptItem =
       requestedAt?: string;
     }
   | {
+      /**
+       * The turn's repository-declared environment, journalled by the worker
+       * (ADR-0093 point 6): a cold `conversation.environment.preparing` opens
+       * the row, `conversation.environment.prepared`/`failed` close it in
+       * place, and a cached hit (`prepared` with no preparing row) creates it
+       * already prepared. ONE item per turn — the three phases are the same
+       * fact at three moments, never three rows.
+       */
+      kind: "environment";
+      id: string;
+      turnId: string;
+      /** `occurred_at` of the frame that created the row (preparing, or the
+       * cached `prepared`); later phases update in place and never move it. */
+      at: string;
+      state: "preparing" | "prepared" | "failed";
+      /** Wire vocabulary: mise, tool-versions, devbox, devenv, flake. */
+      envKind: string;
+      file: string;
+      /** Tool → version, as the `prepared` frame's `versions` object. */
+      versions: Record<string, string>;
+      cached: boolean;
+      /** Wall time the worker measured, `null` when it reported none. */
+      durationMs: number | null;
+      logTail: string[];
+      error: string | null;
+    }
+  | {
       kind: "system";
       id: string;
       text: string;
@@ -196,6 +223,36 @@ function options(payload: Record<string, unknown>): PermissionOption[] {
 
 /** The `conversation.tool.*` statuses the journal treats as final. */
 const TOOL_TERMINAL = new Set(["completed", "failed"]);
+
+/** A `versions` object (tool → version) lifted off an environment frame; a
+ * member whose value is not a scalar stays out rather than being stringified. */
+function versionsOf(payload: Record<string, unknown>): Record<string, string> {
+  const raw = payload["versions"];
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [tool, version] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof version === "string" || typeof version === "number") {
+      out[tool] = String(version);
+    }
+  }
+  return out;
+}
+
+/** A `log_tail` string array; a non-array or an entry that is not a string is
+ * skipped rather than rendered as `undefined`. */
+function stringList(payload: Record<string, unknown>, key: string): string[] {
+  const raw = payload[key];
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((line): line is string => typeof line === "string");
+}
+
+function numberOrNull(payload: Record<string, unknown>, key: string): number | null {
+  const value = payload[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** The three environment phases, in wire order; the map value is the phase. */
+const ENVIRONMENT_PHASES = new Set(["preparing", "prepared", "failed"]);
 
 /**
  * The right slot of a tool row (the design's diffstat slot — timing only).
@@ -600,6 +657,10 @@ export function projectTranscript(
   const thoughtByTurn = new Map<string, Extract<TranscriptItem, { kind: "thought" }>>();
   const tools = new Map<string, Extract<TranscriptItem, { kind: "tool" }>>();
   const permissions = new Map<string, Extract<TranscriptItem, { kind: "permission" }>>();
+  /** The environment row per turn: `preparing` creates it, `prepared`/`failed`
+   * update it in place, and a cached `prepared` (no preparing row) creates it
+   * already prepared (ADR-0093 point 6). */
+  const environments = new Map<string, Extract<TranscriptItem, { kind: "environment" }>>();
   /**
    * The model-retry series seen per turn: a key exists for every turn that
    * streamed at least one `agent_retry` notice, and the value is the highest
@@ -819,6 +880,46 @@ export function projectTranscript(
             (decider ? ` — decided by ${deciderLabel(decider, nameOf)}` : ""),
           at,
         });
+        break;
+      }
+      case "conversation.environment.preparing":
+      case "conversation.environment.prepared":
+      case "conversation.environment.failed": {
+        const phase = event.type.slice("conversation.environment.".length);
+        if (!ENVIRONMENT_PHASES.has(phase)) break;
+        const state = phase as Extract<TranscriptItem, { kind: "environment" }>["state"];
+        const existing = turnId ? environments.get(turnId) : undefined;
+        if (existing) {
+          // Update in place: the row already on screen changes phase, never a
+          // second row for the same turn's environment.
+          existing.state = state;
+          existing.cached = bool(payload, "cached");
+          if (state === "prepared") {
+            existing.versions = versionsOf(payload);
+            existing.durationMs = numberOrNull(payload, "duration_ms");
+            existing.logTail = stringList(payload, "log_tail");
+          } else {
+            existing.error = str(payload, "error") || null;
+            existing.logTail = stringList(payload, "log_tail");
+          }
+          break;
+        }
+        const item: Extract<TranscriptItem, { kind: "environment" }> = {
+          kind: "environment",
+          id: event.event_id,
+          turnId,
+          at,
+          state,
+          envKind: str(payload, "kind"),
+          file: str(payload, "file"),
+          versions: state === "prepared" ? versionsOf(payload) : {},
+          cached: bool(payload, "cached"),
+          durationMs: state === "prepared" ? numberOrNull(payload, "duration_ms") : null,
+          logTail: stringList(payload, "log_tail"),
+          error: state === "failed" ? str(payload, "error") || null : null,
+        };
+        push(item);
+        if (turnId) environments.set(turnId, item);
         break;
       }
       default: {

@@ -1,0 +1,146 @@
+/**
+ * The environment card and prepared line (ADR-0093 point 6): the preparing
+ * card says what is being installed and that the first run takes minutes;
+ * the prepared state is ONE muted line with the versions and the worker's
+ * own timing; the failed card carries the error, a closed `Log` disclosure
+ * and the sentence that says the agent ran anyway.
+ */
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { EnvironmentCard, envKindLabel } from "./EnvironmentCard";
+import type { TranscriptItem } from "../../api/transcript";
+
+type EnvironmentItem = Extract<TranscriptItem, { kind: "environment" }>;
+
+afterEach(cleanup);
+
+function envItem(overrides: Partial<EnvironmentItem> = {}): EnvironmentItem {
+  return {
+    kind: "environment",
+    id: "env-item-1",
+    turnId: "turn-1",
+    at: "2026-11-20T10:00:00Z",
+    state: "prepared",
+    envKind: "flake",
+    file: "flake.nix",
+    versions: {},
+    cached: false,
+    durationMs: null,
+    logTail: [],
+    error: null,
+    ...overrides,
+  };
+}
+
+describe("envKindLabel", () => {
+  it("maps the wire vocabulary and keeps an unknown kind's own word", () => {
+    expect(envKindLabel("mise")).toBe("mise");
+    expect(envKindLabel("tool-versions")).toBe("mise (.tool-versions)");
+    expect(envKindLabel("devbox")).toBe("devbox");
+    expect(envKindLabel("devenv")).toBe("devenv");
+    expect(envKindLabel("flake")).toBe("Nix flake");
+    expect(envKindLabel("future-env")).toBe("future-env");
+  });
+});
+
+describe("EnvironmentCard: prepared", () => {
+  it("renders the versions line exactly, with the ready time", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          versions: { go: "1.27.4", node: "24.22.3", pnpm: "12.9.0" },
+          durationMs: 31000,
+        })}
+      />,
+    );
+    const line = screen.getByTestId("environment-line");
+    expect(line.textContent).toBe(
+      "Environment: Nix flake (flake.nix) · go 1.27.4 · node 24.22.3 · pnpm 12.9.0 · ready in 31 s",
+    );
+    // The tooltip carries the full version list, sorted by tool name.
+    expect(line.getAttribute("title")).toBe("go 1.27.4 · node 24.22.3 · pnpm 12.9.0");
+    expect(screen.queryByTestId("environment-card")).toBeNull();
+  });
+
+  it("ends a cached line ' · cached'", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          envKind: "mise",
+          file: "mise.toml",
+          versions: { go: "1.27.4" },
+          cached: true,
+          durationMs: 120,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("environment-line").textContent).toBe(
+      "Environment: mise (mise.toml) · go 1.27.4 · cached",
+    );
+  });
+
+  it("shows at most 6 tools then +N more", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          versions: {
+            go: "1",
+            node: "2",
+            pnpm: "3",
+            ruby: "4",
+            python: "5",
+            rust: "6",
+            java: "7",
+          },
+        })}
+      />,
+    );
+    const line = screen.getByTestId("environment-line");
+    expect(line.textContent).toContain(
+      "go 1 · java 7 · node 2 · pnpm 3 · python 5 · ruby 4 · +1 more",
+    );
+    expect(line.getAttribute("title")).toContain("java 7");
+  });
+});
+
+describe("EnvironmentCard: preparing", () => {
+  it("says what is being installed and that the first run takes minutes", () => {
+    render(<EnvironmentCard item={envItem({ state: "preparing" })} />);
+    const card = screen.getByTestId("environment-card");
+    expect(card.textContent).toContain("Preparing environment");
+    expect(card.textContent).toContain("Nix flake · flake.nix");
+    expect(card.textContent).toContain(
+      "First run for this file — installing tools. This can take a few minutes.",
+    );
+    // No log while preparing: the worker sends none yet.
+    expect(card.querySelector("pre")).toBeNull();
+  });
+});
+
+describe("EnvironmentCard: failed", () => {
+  it("shows the error, a closed Log disclosure with the tail, and the base-image line", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          state: "failed",
+          envKind: "devbox",
+          file: "devbox.json",
+          error: "devbox install exited 1",
+          logTail: ["downloading packages", "error: package php@8.3 not found"],
+        })}
+      />,
+    );
+    const card = screen.getByTestId("environment-card-failed");
+    expect(card.textContent).toContain("Environment could not be prepared");
+    expect(card.textContent).toContain("devbox · devbox.json");
+    expect(card.textContent).toContain("devbox install exited 1");
+    expect(card.textContent).toContain("The agent ran on the base image without these tools.");
+
+    const details = within(card).getByTestId("environment-card-failed-log");
+    expect(details.tagName).toBe("DETAILS");
+    expect((details as HTMLDetailsElement).open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Log");
+    const pre = details.querySelector("pre");
+    expect(pre?.textContent).toBe("downloading packages\nerror: package php@8.3 not found");
+  });
+});
