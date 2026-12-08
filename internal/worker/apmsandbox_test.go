@@ -347,10 +347,7 @@ func TestAPMSandboxRealResolveUnderNono(t *testing.T) {
 		t.Skip("COMMUNICATION_APM_REAL not set: the real apm resolve under nono is lab-gated")
 	}
 	ctx := context.Background()
-	bin, err := exec.LookPath("nono")
-	if err != nil {
-		t.Skipf("nono binary required for the real-sandbox resolve: %v", err)
-	}
+	bin := lookRealNono(t)
 	launcher := &nono.Launcher{Binary: bin, Home: procExecScratch(t, "apmsandbox-real-launcher")}
 	caps, err := launcher.Probe(ctx)
 	if err != nil {

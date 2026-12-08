@@ -27,10 +27,7 @@ import (
 // the boundary resolver wired (the § 4 step 3 seam in its wired shape).
 func realProcExec(t *testing.T) *procExecFixture {
 	t.Helper()
-	bin, err := exec.LookPath("nono")
-	if err != nil {
-		t.Skipf("nono binary required for the real-sandbox run: %v", err)
-	}
+	bin := lookRealNono(t)
 	launcher := &nono.Launcher{Binary: bin, Home: procExecScratch(t, "procexec-nono-launcher")}
 	caps, err := launcher.Probe(context.Background())
 	if err != nil {

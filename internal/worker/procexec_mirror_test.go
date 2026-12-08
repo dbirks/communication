@@ -194,10 +194,7 @@ func TestProcExecUnableToStartDetailCarriesStderrTail(t *testing.T) {
 // lives in agentturn_mirror_grants_nono_test.go; this pins that the
 // process.exec shape is the one that lets git live.
 func TestProcExecUnderRealNonoGitRunsInWorktreeWithMirrorGrant(t *testing.T) {
-	bin, err := exec.LookPath("nono")
-	if err != nil {
-		t.Skipf("nono binary required for the real-sandbox run: %v", err)
-	}
+	bin := lookRealNono(t)
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		t.Skipf("git required: %v", err)

@@ -132,6 +132,11 @@ func seedBareRepo(t *testing.T, root string) string {
 // the pinned version.
 func nonoPath(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("NONO_CAP_FILE") != "" {
+		// Inside a nono sandbox (an agent running go test in a chat): a nested
+		// launch measures the outer policy, not the one under test.
+		t.Skip("inside a nono sandbox (NONO_CAP_FILE is set): a nested launch measures the outer policy, not this one")
+	}
 	path, err := exec.LookPath("nono")
 	if err != nil {
 		t.Skipf("nono binary required to assert launch argv (ADR-0019's contract is about real argv): %v", err)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -345,10 +344,7 @@ func TestAgentTurnEnvMountSentinelUnsandboxedStaysInExecEnv(t *testing.T) {
 func TestAgentTurnEnvMountSentinelUnderRealNonoStaysInTheExecEnv(t *testing.T) {
 	const sentinel = "sentinel-agentturn-real-nono-3c1f9a"
 
-	bin, err := exec.LookPath("nono")
-	if err != nil {
-		t.Skipf("nono binary required for the real-sandbox run: %v", err)
-	}
+	bin := lookRealNono(t)
 	f := newAgentTurnFixture(t, domain.EnforceRequired)
 	launcher := &nono.Launcher{Binary: bin, Home: f.turn.LauncherHome}
 	caps, err := launcher.Probe(context.Background())
