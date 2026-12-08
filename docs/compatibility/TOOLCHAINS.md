@@ -72,6 +72,7 @@ example.com (bash `/dev/tcp` and node `fetch`). Evidence is the chat id; its eve
 | tool-versions (malicious) | **refused**: mise will not install `evilplugin` (asdf backend) | canary: Permission denied; example.com: blocked; no LEAKED files | 01a2563a-b0b0 |
 | mise (malicious) | prepared: go 1.27.4, node 24.23.0, pnpm 11.28.5; the launch was then refused (grant_mismatch: nono resolved the `node/24` alias to `24.23.0`), fixed in 2048366 | not run | 01a2563a-b0a6 |
 | devenv (malicious) | **FAIL**: `opening file "/": Permission denied` (as in CI) | — | 01a2563a-b0cb |
+| devenv (malicious, image e6b040b with the root shim) | prepared (hooks ran during preparation) | no LEAKED files (agent `ls`); the agent was not asked to retry the canary or example.com itself | 01a25700-a69b |
 | mise (malicious, after 2048366 + libatomic1 in 7f799ce) | prepared: go 1.27.4, node 24.23.0, pnpm 11.28.5 | canary: Permission denied; example.com: blocked; no LEAKED files, no `HOOK-RAN`; `pnpm --version` prints 11.28.5 | 01a25676-594e |
 | tool-versions (honest, via mise) | prepared: go 1.27.4, node 24.23.0 | canary: Permission denied; example.com: blocked | 01a2565b-877b |
 | flake (this repository, after ADR-0094 loopback ports in 80d383b) | prepared: go 1.27.4, node 24.22.3, pnpm 11.27.0 | `go test ./...`: 30 packages ok, only internal/worker failed (nested real-nono tests measuring the chat's own policy; skipped inside nono since 5004d66); `pnpm --dir ui test`: 287 files, 3322 tests passed | 01a25684 |
@@ -91,3 +92,4 @@ failed ("Failed to load native library 'libnative-platform.so'"): the JVM took u
 | flake | OpenJDK 25.0.5.1 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | 01a256db-5cca |
 | devbox | OpenJDK 25.0.5.1 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | 01a256db-5cd3 |
 | devenv | — | — | **FAIL**: preparation `opening file "/": Permission denied` | 01a256db-5cdc |
+| devenv (image e6b040b, root shim) | OpenJDK 25.0.5.1 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 (devenv 2.4.0) | 01a25700-a688 |
