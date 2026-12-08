@@ -703,8 +703,21 @@ chat_signin() {
         "${mock}"/*) ;;
         *) echo "the authorize URL ${authorize} does not point at the port-forwarded mock (${mock})" >&2; return 1 ;;
     esac
-    code="$(curl -s -b "$jar" -c "$jar" -L -o /dev/null -w '%{http_code}' -X POST "$authorize" --data-urlencode username=admin)"
-    [ "$code" = "200" ] || { echo "the mock login POST answered ${code}, not 200" >&2; return 1; }
+    # Step by step instead of -L, so a failure names the hop: the mock answers
+    # the login form with a redirect to the API's callback, and the callback
+    # sets the session cookie and redirects into the app.
+    local hop
+    hop="$(curl -s -b "$jar" -c "$jar" -D - -o /dev/null -X POST "$authorize" --data-urlencode username=admin \
+        | tr -d '\r' | awk 'tolower($1) == "location:" { print $2; exit }')"
+    case "$hop" in
+        "${api}"/auth/callback*) ;;
+        *) echo "the mock login POST redirected to '${hop}', not the API callback" >&2; return 1 ;;
+    esac
+    code="$(curl -s -b "$jar" -c "$jar" -o /dev/null -w '%{http_code}' "$hop")"
+    case "$code" in
+        30[0-9]|200) ;;
+        *) echo "the API callback answered ${code}" >&2; return 1 ;;
+    esac
     me="$(curl -s -b "$jar" "${api}/api/v1/me")" || { echo "GET /api/v1/me failed after sign-in" >&2; return 1; }
     printf '%s' "$me" | python3 -c 'import sys, json; print(json.load(sys.stdin)["csrf_token"])' 2>/dev/null \
         || { echo "signed in but /api/v1/me held no csrf_token: $(printf '%s' "$me" | head -c 120)" >&2; return 1; }
