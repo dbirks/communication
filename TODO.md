@@ -569,3 +569,63 @@ stacked vertically). Plan page: https://spruce-goose.beluga-wyvern.ts.net/plan/e
       differences. — deployed/*.png at 1280 and 390 from SNAPSHOT-6247605; six fresh reviews (review-1..6.md, 16 → 9 → 3 → 2 → 2 → 0 majors); review-6.md ends `UNRESOLVED: none`, its minors recorded in CONTRACT.
 - [x] CI and Acceptance are green on the final main SHA. — bbda7e4: CI 46234461250 green; Acceptance 46234461247 green on its first attempt (lab-e2e, emulator loop, github-loop, all m4 shards and regrade). bbda7e4 runs lab-e2e first and then github-loop and m4 three shards at a time: run all at once, Acceptance held the shared 4-request model full and the gateway's 429s failed live-model legs on d9ff22d…28fd084. This TODO-only commit's own runs are on the plan page (editor.html).
 - [x] communication.beluga-wyvern.ts.net runs that SHA. — /api/v1/system/health read 0.0.0-SNAPSHOT-bbda7e4 after its deploy; this commit's deploy check is on the plan page.
+
+## Dogfood (2026-12-08)
+Goal: do my own daily coding from a Communication chat, proven in production. Plan and design:
+https://spruce-goose.beluga-wyvern.ts.net/plan/dogfood.html; research in `~/.cache/pi-orch/communication/research/`.
+Already landed: chats get their own git clone (ADR-0091, 237b249 + f0060ab), proven live in production.
+
+### D1 Chat basics
+- [ ] Tool rows show the right status (no FAILED for commands that worked).
+- [ ] A follow-up can be queued while a turn runs, and is sent when the turn ends.
+- [ ] The profile's model reaches the harness (Opus vs Sonnet for Claude; pi model per profile).
+- [ ] Pending permission prompts badge every chat row (from the conversation summary, not a cached detail).
+- [ ] New chat has a repository picker.
+- [ ] Offline worker rows older than a day are hidden in Manage → Runners.
+- [ ] A chat clone copies only upstream branches, not other chats' branches.
+
+### D2 One pod per chat
+- [ ] ADR: chat-lifetime agent pods (lifecycle, idle timeout, per-chat volume, node pinning, what nono keeps).
+- [ ] A real chat turn runs through the kubernetes launcher in kind (CI test).
+- [ ] The pod lives for the chat with an idle timeout; a per-chat volume holds clone and HOME; a dead pod resumes
+      from the parked branch.
+- [ ] nono in the pod keeps egress and the read-only toolchain grant; redundant filesystem rules dropped.
+- [ ] Agent pods: no service-account token, drop ALL, RuntimeDefault seccomp (asserted by a test).
+- [ ] Production runs chat turns in pods (GitOps, home-k8s); kubectl shows a pod per chat.
+
+### D3 Environments
+- [ ] ADR: prepare-environment step (kinds, precedence, normalized result, Nix store per node, mise cache, grants).
+- [ ] Detection and precedence: mise.toml, .tool-versions (via mise), flake.nix devShell, devbox.json, devenv.nix.
+- [ ] mise kind (MISE_SAFE=1, node cache) and .tool-versions through mise.
+- [ ] Nix kinds: one store per node at /nix, single uid, no daemon, sandbox=false, substitute first, require-sigs,
+      GC root per chat, one serialized GC per node; flake, devbox and devenv.
+- [ ] Runs inside the chat's sandbox/pod before the agent, no secrets, egress allowlist.
+- [ ] Repository page override: auto / mise / asdf / flake / devbox / devenv / none.
+- [ ] Chat shows "Preparing environment" (kind, file, versions, cold/cached, log tail), nothing when cached, then an
+      environment line.
+- [ ] This repo has flake.nix and mise.toml; a chat runs go test and pnpm test.
+
+### D4 GitHub from a chat
+- [ ] Fine-grained token (from David) as a project secret for the Claude Code and Codex profiles; main protected by a
+      ruleset.
+- [ ] Project "Communication" for dbirks/communication with Claude Code as default agent.
+- [ ] A chat pushes a branch and opens a draft PR.
+
+### D5 Tests
+- [ ] Unit: detection, precedence, output parsing per kind.
+- [ ] Integration with real installs.
+- [ ] Malicious fixture per kind: hooks try to read a secret and reach a blocked host; both fail.
+- [ ] Lab/e2e journeys and the emulator pass for the new surfaces.
+- [ ] kind-cluster test for the pod path.
+- [ ] Nightly real install of all five kinds, Nix cached on Actions.
+- [ ] Fix the flaky 600-character plan summary in nightly Acceptance.
+- [ ] docs/compatibility/TOOLCHAINS.md with observed rows only.
+
+## Dogfood done when
+- [ ] Every Dogfood box is checked with evidence.
+- [ ] In production, a new chat in the Communication project starts its own pod (kubectl output), prepares the flake
+      environment, runs go test ./... and pnpm --dir ui test successfully, commits, pushes a branch and opens a draft PR;
+      screenshots at 1280 and 390 in `~/.cache/pi-orch/communication/evidence/dogfood/`.
+- [ ] A production chat for each of the five kinds prints its tool versions; each kind's malicious fixture is refused.
+- [ ] A fresh reviewer compares the screenshots with the plan page and finds no unresolved issues.
+- [ ] CI and Acceptance are green on the final main SHA, and communication.beluga-wyvern.ts.net runs that SHA.
