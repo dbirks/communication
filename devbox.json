@@ -1,3 +1,6 @@
 {
-  "packages": ["jdk25@latest", "gradle@9.9.3"]
+  "packages": [
+    "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#jdk25",
+    "github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#gradle_9"
+  ]
 }
