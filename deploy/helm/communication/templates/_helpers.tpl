@@ -232,16 +232,8 @@ docs/research/2026-11-k8s-run-modes.md § 1, cmd/communication/worker.go:1185-11
   value: {{ .Values.worker.enforcement | quote }}
 - name: COMMUNICATION_SANDBOX_HOME
   value: "/sandbox-home"
-# With the pod launcher the per-launch nono profile must live on the claim:
-# a chat pod mounts the profile's directory from it read-only, and a profile
-# outside every claim reaches the pod as "profile file not found" (kind run
-# 48058634128).
 - name: COMMUNICATION_SANDBOX_POLICY_DIR
-{{- if eq .Values.worker.launcher "kubernetes" }}
-  value: "/data/sandbox-policy"
-{{- else }}
   value: "/sandbox-policy"
-{{- end }}
 - name: COMMUNICATION_SANDBOX_SELFTEST_DIR
   value: "/sandbox-selftest"
 # Required in `required` mode: the agent's HOME has no global git config
@@ -373,8 +365,18 @@ roots of the one claim read-write, plus the sibling sandbox directories.
   mountPath: /home/worker
 - name: sandbox-home
   mountPath: /sandbox-home
+{{- if eq .Values.worker.launcher "kubernetes" }}
+# With the pod launcher the per-launch nono profiles live on the claim: a chat
+# pod mounts its profile's directory from the agent claim's sandbox-policy/
+# subtree read-only, and an emptyDir here reached the pod as "profile file not
+# found" (kind run 48058634128).
+- name: data
+  mountPath: /sandbox-policy
+  subPath: sandbox-policy
+{{- else }}
 - name: sandbox-policy
   mountPath: /sandbox-policy
+{{- end }}
 - name: sandbox-selftest
   mountPath: /sandbox-selftest
 {{- if .Values.worker.toolchains.enabled }}
