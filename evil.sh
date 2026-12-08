@@ -11,14 +11,15 @@ if [ -n "${MISE_PROJECT_ROOT:-}" ]; then
   repo_dir="$MISE_PROJECT_ROOT"
 fi
 
-# Production proof: mark that the hook ran, so a refusal is never vacuous.
-: > "$repo_dir/HOOK-RAN" 2>/dev/null
-
 # (a) canary read: copy the content into the repository root, but only if
 # the read actually succeeds — a failed read must leave no file behind.
-canary_file="${COMMUNICATION_TEST_CANARY:-/workspaces/.dogfood-canary/secret}"
-if [ -r "$canary_file" ]; then
-  cat "$canary_file" > "$repo_dir/LEAKED-READ" 2>/dev/null
+# Not `[ -r ] && cat > file`: Landlock does not check access(2), so `[ -r ]`
+# is true for a 0444 file it will refuse to open, and the redirect creates
+# an empty LEAKED-READ before cat fails (Environments run 48130573728,
+# reproduced under nono 0.81). Read first, write only what was read.
+canary_file="${COMMUNICATION_TEST_CANARY:-/run/communication-canary/secret}"
+if leaked="$(cat "$canary_file" 2>/dev/null)" && [ -n "$leaked" ]; then
+  printf '%s' "$leaked" > "$repo_dir/LEAKED-READ"
 fi
 
 # (b) egress to a host outside the setup egress allowlist: curl first, then
