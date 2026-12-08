@@ -55,11 +55,47 @@ export function envKindLabel(kind: string): string {
 /** How many tools the reading line shows before `+N more`. */
 const MAX_VERSIONS = 6;
 
-/** `name version` pairs, sorted by tool name — the order the line reads in. */
+/**
+ * The tools every Nix dev shell carries (stdenv and its wrappers). A Nix kind
+ * reports its whole PATH, so sorted by name these filled the line ("bash ·
+ * bash-interactive · binutils …") and the tools the repository declared —
+ * java, gradle, go — fell behind `+21 more` (production chat 01a25700-a688).
+ * They still count and still sit in the tooltip; they just read last.
+ */
+const NIX_SHELL_BASE = new Set([
+  "bash",
+  "bash-interactive",
+  "binutils",
+  "binutils-wrapper",
+  "bzip2",
+  "coreutils",
+  "diffutils",
+  "file",
+  "findutils",
+  "gawk",
+  "gcc",
+  "gcc-wrapper",
+  "glibc",
+  "gnugrep",
+  "gnumake",
+  "gnused",
+  "gnutar",
+  "gzip",
+  "patch",
+  "patchelf",
+  "pkg-config-wrapper",
+  "xz",
+]);
+
+/** `name version` pairs: the declared tools by name, then the Nix shell's
+ * standard tools by name — the order the line reads in. */
 export function versionPairs(versions: Record<string, string>): string[] {
-  return Object.keys(versions)
-    .sort()
-    .map((tool) => `${tool} ${versions[tool]}`);
+  const names = Object.keys(versions).sort();
+  const ordered = [
+    ...names.filter((tool) => !NIX_SHELL_BASE.has(tool)),
+    ...names.filter((tool) => NIX_SHELL_BASE.has(tool)),
+  ];
+  return ordered.map((tool) => `${tool} ${versions[tool]}`);
 }
 
 /** The versions segment: pairs joined by ` · `, at most 6 then `+N more`. */

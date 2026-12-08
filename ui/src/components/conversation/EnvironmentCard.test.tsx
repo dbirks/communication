@@ -7,7 +7,7 @@
  */
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentCard, envKindLabel } from "./EnvironmentCard";
+import { EnvironmentCard, envKindLabel, environmentVersionsText } from "./EnvironmentCard";
 import type { TranscriptItem } from "../../api/transcript";
 
 type EnvironmentItem = Extract<TranscriptItem, { kind: "environment" }>;
@@ -142,5 +142,28 @@ describe("EnvironmentCard: failed", () => {
     expect(details.querySelector("summary")?.textContent).toBe("Log");
     const pre = details.querySelector("pre");
     expect(pre?.textContent).toBe("downloading packages\nerror: package php@8.3 not found");
+  });
+});
+
+describe("environmentVersionsText: Nix shells", () => {
+  it("reads the declared tools before the shell's standard tools", () => {
+    // The production devenv JVM chat's versions (01a25700-a688), abridged.
+    const versions = {
+      bash: "5.3p20",
+      "bash-interactive": "5.3p20",
+      binutils: "2.46",
+      bzip2: "1.0.8",
+      cachix: "1.15.0",
+      coreutils: "9.12",
+      devenv: "2.4.0",
+      gcc: "16.2.0",
+      glibc: "2.44-57",
+      gradle: "9.9.3",
+      openjdk: "25.0.5.1+2",
+      xz: "5.8.4",
+    };
+    expect(environmentVersionsText(versions)).toBe(
+      "cachix 1.15.0 · devenv 2.4.0 · gradle 9.9.3 · openjdk 25.0.5.1+2 · bash 5.3p20 · bash-interactive 5.3p20 · +6 more",
+    );
   });
 });
