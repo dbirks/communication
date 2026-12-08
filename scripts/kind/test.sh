@@ -21,7 +21,10 @@
 #   KIND="sudo -n env PATH=$PATH kind" scripts/kind/test.sh   # this host: docker needs sudo
 #
 # Knobs: DOCKER and KIND may carry a sudo prefix ("sudo -n docker"); KUBECTL and
-# HELM must be a single command name. KEEP, SKIP_BUILD.
+# HELM must be a single command name. KEEP, SKIP_BUILD, ONLY_CHAT.
+# ONLY_CHAT=1 skips configurations 1 and 2 (single, split+local) but still
+# builds the images, installs configuration 3 and runs its spikes, then runs the
+# chat_turn phase (ADR-0092) — the short job the nightly kind workflow runs.
 # SRC=<dir> builds the images, the chart and the spike tests from another tree
 # (a clean worktree of HEAD plus the changes under test) instead of this one, so a
 # dirty checkout of somebody else's work is never what a verdict is drawn from.
@@ -67,6 +70,10 @@ KCFG="$STATE/kubeconfig"
 chmod 600 "$KCFG"
 export KUBECONFIG="$KCFG"
 PF_PID=""
+# The chat_turn phase's own port-forwards (API and mock IdP); cleaned up with
+# the rest.
+CHAT_PF_PID=""
+CHAT_OIDC_PF_PID=""
 CLUSTER_CREATED=0
 RESULTS=()
 
@@ -74,6 +81,8 @@ log() { printf 'kind-test: %s\n' "$*" >&2; }
 
 cleanup() {
     if [ -n "$PF_PID" ]; then kill "$PF_PID" 2>/dev/null || true; fi
+    if [ -n "$CHAT_PF_PID" ]; then kill "$CHAT_PF_PID" 2>/dev/null || true; fi
+    if [ -n "$CHAT_OIDC_PF_PID" ]; then kill "$CHAT_OIDC_PF_PID" 2>/dev/null || true; fi
     if [ "${KEEP:-0}" = "1" ]; then
         log "KEEP=1: leaving cluster $CLUSTER up (KUBECONFIG=$KCFG)"
     elif [ "$CLUSTER_CREATED" = "1" ]; then
@@ -309,6 +318,10 @@ doctor_in() {
 }
 
 # ---------------------------------------------------- configuration 1: single -
+# ONLY_CHAT=1 skips configurations 1 and 2 entirely (the images and
+# configuration 3 still install): the chat_turn phase only needs the
+# split+kubernetes release below.
+if [ "${ONLY_CHAT:-0}" != "1" ]; then
 log "installing mode=single (ci/single.yaml, devLogin)"
 check "helm install single" install_chart "$CHART/ci/single.yaml" --set devLogin=true
 check "single rollout" $KUBECTL -n "$NS" rollout status deployment/"$RELEASE" --timeout=300s
@@ -361,6 +374,7 @@ live_rbac() {
     [ "$n" = "0" ] || { echo "the live release rendered $n privilege objects" >&2; return 1; }
 }
 check "live split+local release has no RBAC" live_rbac
+fi # end of the ONLY_CHAT skip over configurations 1 and 2
 
 # ------------------------------------------- configuration 3: split+kubernetes -
 log "rendering mode=split with launcher=kubernetes"
@@ -620,5 +634,284 @@ no_attempt_objects() {
     printf 'no attempt pods or secrets left in %s' "$AGENT_NS"
 }
 check "no attempt objects left behind" no_attempt_objects
+
+# --------------------------------- chat turn through the kubernetes launcher ----
+#
+# ADR-0092 dogfood (TODO D2): prove that a chat prompt sent through the API runs
+# in its own agent pod. The worker (launcher kubernetes) creates the pod
+# chat-<conversation id without dashes> in the agent namespace; the real pi
+# harness (pi-acp) inside it answers from the llm-stub
+# (scripts/kind/llm-stub.yaml); the turn completes; and a second prompt reuses
+# the same pod (same name, same uid).
+#
+# Sign-in goes through the real OIDC redirect flow against the mock IdP
+# (scripts/kind/oidc.yaml), the shape the compose lab uses: /auth/login -> the
+# mock's authorize form (a POST with `username`) -> /auth/callback -> session
+# cookie. Mutations carry the X-CSRF-Token read from GET /api/v1/me
+# (e2e/tests/shell-helpers.ts apiCsrf) and an Origin the API accepts: the
+# release's publicUrl is set to the port-forwarded origin for this run.
+#
+# The pi API key is delivered as a FILE: worker.piKeySecret makes the chart
+# mount Secret communication-pi-key read-only and point
+# COMMUNICATION_PI_API_KEY_FILE at it (internal/agent/acp/launchers.go ApiKeyKV).
+
+PI_KEY_SECRET=communication-pi-key
+
+# make_pi_key_secret writes the dummy pi API key Secret: a value generated at
+# runtime, never a literal in the repo (the stub accepts any bearer token; the
+# file only has to exist and be non-empty for the worker's ApiKeyKV).
+make_pi_key_secret() {
+    local f="$STATE/pi-key-secret.yaml"
+    umask 077
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\ntype: Opaque\nstringData:\n  api-key: "%s"\n' \
+        "$PI_KEY_SECRET" "$NS" "$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$f"
+    $KUBECTL apply -f "$f" >/dev/null
+    rm -f "$f"
+}
+
+# cm_matches_source: the ConfigMap the stub runs from must be the same source as
+# scripts/kind/llm_stub.py, or the proof and the self-test prove different code.
+cm_matches_source() {
+    local embedded
+    embedded="$($KUBECTL -n "$NS" get configmap llm-stub -o 'jsonpath={.data.llm_stub\.py}')"
+    [ "$embedded" = "$(cat "$SRC/scripts/kind/llm_stub.py")" ] || {
+        echo "ConfigMap llm-stub does not hold the same source as scripts/kind/llm_stub.py" >&2
+        return 1
+    }
+    printf 'the ConfigMap and the script file are the same source'
+}
+
+# chat_signin runs the real OIDC redirect flow with curl and a cookie jar:
+# $1 API origin, $2 mock IdP origin, $3 cookie jar path. Prints the session's
+# CSRF token; non-zero when the flow did not end signed in.
+chat_signin() {
+    local api="$1" mock="$2" jar="$3" authorize code me
+    authorize="$(curl -s -D - -o /dev/null "${api}/auth/login" | tr -d '\r' \
+        | awk 'tolower($1) == "location:" { print $2; exit }')"
+    [ -n "$authorize" ] || { echo "/auth/login sent no redirect" >&2; return 1; }
+    # The browser-issuer rewrite must have sent the browser to the
+    # port-forwarded mock, never to the in-cluster issuer name.
+    case "$authorize" in
+        "${mock}"/*) ;;
+        *) echo "the authorize URL ${authorize} does not point at the port-forwarded mock (${mock})" >&2; return 1 ;;
+    esac
+    code="$(curl -s -b "$jar" -c "$jar" -L -o /dev/null -w '%{http_code}' -X POST "$authorize" --data-urlencode username=admin)"
+    [ "$code" = "200" ] || { echo "the mock login POST answered ${code}, not 200" >&2; return 1; }
+    me="$(curl -s -b "$jar" "${api}/api/v1/me")" || { echo "GET /api/v1/me failed after sign-in" >&2; return 1; }
+    printf '%s' "$me" | python3 -c 'import sys, json; print(json.load(sys.stdin)["csrf_token"])' 2>/dev/null \
+        || { echo "signed in but /api/v1/me held no csrf_token: $(printf '%s' "$me" | head -c 120)" >&2; return 1; }
+}
+
+# chat_json reads one value out of a JSON body: $1 body, $2 a Python expression
+# over the name d.
+chat_json() {
+    printf '%s' "$1" | python3 -c 'import sys, json
+d = json.load(sys.stdin)
+print(eval(sys.argv[1], {"d": d}))' "$2"
+}
+
+# The API helpers below read the session state chat_turn_phase sets.
+chat_api_get() { curl -s -b "$CHAT_JAR" "${CHAT_API}$1"; }
+chat_api_post() {
+    curl -s -b "$CHAT_JAR" -X POST "${CHAT_API}$1" \
+        -H 'Content-Type: application/json' \
+        -H "Origin: ${CHAT_API}" \
+        -H "X-CSRF-Token: ${CHAT_CSRF}" \
+        --data "$2"
+}
+
+# chat_poll_turn waits until the conversation holds no non-terminal turn
+# (GET /api/v1/conversations/{id}'s active_turn is the non-terminal turn or
+# null), or $2 seconds pass.
+chat_poll_turn() {
+    local cnv="$1" deadline=$(( $(date +%s) + $2 )) state
+    while :; do
+        state="$(chat_json "$(chat_api_get "/api/v1/conversations/$cnv")" '(d.get("active_turn") or {}).get("status", "none")')" || return 1
+        [ "$state" = "none" ] && return 0
+        [ "$(date +%s)" -lt "$deadline" ] || { echo "the turn was still ${state} after ${2}s" >&2; return 1; }
+        sleep 2
+    done
+}
+
+# chat_capture_events replays the conversation's transcript journal (the SSE
+# stream starts at the beginning of the journal when no cursor is given) into
+# $2 until a terminal turn event lands, then closes the stream.
+chat_capture_events() {
+    local cnv="$1" out="$2" cpid
+    curl -N -s -b "$CHAT_JAR" --max-time 90 "${CHAT_API}/api/v1/conversations/$cnv/events" >"$out" &
+    cpid=$!
+    for _ in $(seq 1 60); do
+        grep -Eq 'event: conversation\.turn\.(completed|failed|interrupted|cancelled)' "$out" 2>/dev/null && break
+        sleep 1
+    done
+    kill "$cpid" 2>/dev/null || true
+    wait "$cpid" 2>/dev/null || true
+}
+
+chat_turn_phase() {
+    log "chat_turn: the stub LLM, the mock IdP, and the runtime pi key Secret"
+    check "chat: llm-stub manifest apply" $KUBECTL apply -f "$SRC/scripts/kind/llm-stub.yaml"
+    check "chat: oidc mock manifest apply" $KUBECTL apply -f "$SRC/scripts/kind/oidc.yaml"
+    check "chat: llm-stub rollout" $KUBECTL -n "$NS" rollout status deployment/llm-stub --timeout=180s
+    check "chat: oidc mock rollout" $KUBECTL -n "$NS" rollout status deployment/oidc --timeout=180s
+    check "chat: llm-stub self-test" python3 -I "$SRC/scripts/kind/llm_stub.py" --self-test
+    check "chat: llm-stub ConfigMap matches scripts/kind/llm_stub.py" cm_matches_source
+    check "chat: pi api-key secret" make_pi_key_secret
+
+    # The chart mounts the key Secret as a file when worker.piKeySecret names
+    # it, and sets COMMUNICATION_PI_API_KEY_FILE itself.
+
+    # Upgrade the same release: the worker gets the pi provider config (the
+    # stub endpoint + model) and the key-file path; the API keeps the chart's
+    # OIDC values (they already name the mock: http://oidc:8080/default) and
+    # its publicUrl becomes the port-forwarded origin so the OIDC callback and
+    # the CSRF Origin both resolve on this host.
+    CHAT_API_PORT="$(free_port)" || { echo "no free host port in 9000-9999" >&2; return 1; }
+    CHAT_OIDC_PORT="$(free_port)" || { echo "no free host port in 9000-9999" >&2; return 1; }
+    # free_port only sees LISTENING sockets, and neither forward exists yet: a
+    # second call can hand back the first port.
+    while [ "$CHAT_OIDC_PORT" = "$CHAT_API_PORT" ]; do
+        CHAT_OIDC_PORT="$(free_port)" || { echo "no free host port in 9000-9999" >&2; return 1; }
+    done
+    CHAT_API="http://127.0.0.1:${CHAT_API_PORT}"
+    local extra_env
+    extra_env="$(printf '[{"name":"COMMUNICATION_PI_BASE_URL","value":"http://llm-stub.%s.svc:8099/v1"},{"name":"COMMUNICATION_PI_MODEL","value":"stub"}]' \
+        "$NS")"
+    check "chat: helm upgrade (pi provider config + OIDC mock)" install_chart "$CHART/ci/split-kubernetes.yaml" \
+        --set devLogin=true \
+        --set "worker.piKeySecret=${PI_KEY_SECRET}" \
+        --set "publicUrl=${CHAT_API}" \
+        --set-json "extraEnv=${extra_env}"
+    check "chat: serve rollout" $KUBECTL -n "$NS" rollout status deployment/"$RELEASE"-serve --timeout=300s
+    check "chat: worker rollout" $KUBECTL -n "$NS" rollout status deployment/"$RELEASE"-worker --timeout=300s
+    check "chat: worker registered the kubernetes launcher" launcher_line
+
+    $KUBECTL -n "$NS" port-forward "svc/$RELEASE" "${CHAT_API_PORT}:80" >"$STATE/pf-chat-api.log" 2>&1 &
+    CHAT_PF_PID=$!
+    $KUBECTL -n "$NS" port-forward svc/oidc "${CHAT_OIDC_PORT}:8080" >"$STATE/pf-chat-oidc.log" 2>&1 &
+    CHAT_OIDC_PF_PID=$!
+    sleep 3
+
+    CHAT_JAR="$STATE/chat-cookies.txt"
+    : >"$CHAT_JAR"
+    chmod 600 "$CHAT_JAR"
+    CHAT_CSRF="$(chat_signin "$CHAT_API" "http://127.0.0.1:${CHAT_OIDC_PORT}" "$CHAT_JAR" || true)"
+    if [ -z "$CHAT_CSRF" ]; then
+        record "chat: OIDC sign-in" FAIL "the redirect flow against the mock did not end signed in"
+        return 1
+    fi
+    record "chat: OIDC sign-in" PASS "session cookie + csrf token from the mock IdP"
+
+    # Project, pi profile (model stub), and the conversation born with its
+    # first prompt.
+    local resp project_id profile_id cnv_id expected_pod
+    resp="$(chat_api_post /api/v1/projects '{"name":"kind-chat-proof","description":"ADR-0092 chat-turn proof"}')"
+    project_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
+    if [ -z "$project_id" ]; then
+        record "chat: project create" FAIL "$(printf '%s' "$resp" | head -c 120)"
+        return 1
+    fi
+    record "chat: project create" PASS "$project_id"
+
+    resp="$(chat_api_post /api/v1/agent-profiles '{"name":"kind-chat-pi","launcher_id":"pi","model":"stub"}')"
+    profile_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
+    if [ -z "$profile_id" ]; then
+        record "chat: agent profile create" FAIL "$(printf '%s' "$resp" | head -c 120)"
+        return 1
+    fi
+    record "chat: agent profile create" PASS "launcher pi, model stub"
+
+    resp="$(chat_api_post "/api/v1/projects/${project_id}/conversations" "{\"agent_profile_id\":\"${profile_id}\",\"title\":\"kind chat turn\",\"prompt\":\"say hi\"}")"
+    cnv_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
+    if [ -z "$cnv_id" ]; then
+        record "chat: conversation create" FAIL "$(printf '%s' "$resp" | head -c 120)"
+        return 1
+    fi
+    expected_pod="chat-$(printf '%s' "$cnv_id" | tr -d '-')"
+    record "chat: conversation create" PASS "$cnv_id (prompt: say hi)"
+
+    # Turn 1: poll until terminal (300s), then read the journal back.
+    if ! chat_poll_turn "$cnv_id" 300; then
+        record "chat: first turn reached a terminal state" FAIL "still active after 300s, or the poll failed"
+        return 1
+    fi
+    record "chat: first turn reached a terminal state" PASS "active_turn cleared within 300s"
+    chat_capture_events "$cnv_id" "$STATE/chat-events-1.txt"
+    # Which terminal event the journal actually holds — the diagnosis when a
+    # turn ends failed/interrupted instead of completed.
+    grep -E 'event: conversation\.turn\.' "$STATE/chat-events-1.txt" 2>/dev/null | sort | uniq -c | sed 's/^/    turn-1 journal: /' >&2 || true
+    check "chat: turn 1 status completed" grep -Eq 'event: conversation\.turn\.completed' "$STATE/chat-events-1.txt"
+    check "chat: transcript holds kind-chat-ok" grep -q 'kind-chat-ok' "$STATE/chat-events-1.txt"
+
+    # The pod itself: exactly one, named for the conversation, and locked down
+    # the way ADR-0092 Decision 6 says.
+    local pod_rows pod_count pod_name pod_uid
+    pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
+    pod_count="$(printf '%s\n' "$pod_rows" | grep -c . || true)"
+    pod_name="${pod_rows%% *}"
+    pod_uid="${pod_rows#* }"
+    pod_uid="${pod_uid%%$'\n'*}"
+    if [ "$pod_count" = "1" ] && [ "$pod_name" = "$expected_pod" ]; then
+        record "chat: one pod named chat-<hex>" PASS "$pod_name uid ${pod_uid:0:8}"
+    else
+        record "chat: one pod named chat-<hex>" FAIL "wanted exactly ${expected_pod}, got ${pod_count} pod(s): $(printf '%s' "$pod_rows" | head -c 80)"
+        return 1
+    fi
+
+    local automount seccomp drops container_count
+    automount="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o jsonpath='{.spec.automountServiceAccountToken}')"
+    if [ "$automount" = "false" ]; then
+        record "chat: pod automountServiceAccountToken false" PASS "false"
+    else
+        record "chat: pod automountServiceAccountToken false" FAIL "got '${automount:-<empty>}'"
+    fi
+    seccomp="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o jsonpath='{.spec.securityContext.seccompProfile.type}')"
+    if [ "$seccomp" = "RuntimeDefault" ]; then
+        record "chat: pod seccomp RuntimeDefault" PASS "pod-level RuntimeDefault"
+    else
+        record "chat: pod seccomp RuntimeDefault" FAIL "got '${seccomp:-<empty>}'"
+    fi
+    drops="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o 'jsonpath={range .spec.containers[*]}{.securityContext.capabilities.drop[*]}{"\n"}{end}{range .spec.initContainers[*]}{.securityContext.capabilities.drop[*]}{"\n"}{end}')"
+    container_count="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o 'jsonpath={range .spec.containers[*]}x{end}{range .spec.initContainers[*]}x{end}' | wc -c | tr -d ' ')"
+    if [ "$container_count" -ge 1 ] && [ "$(printf '%s\n' "$drops" | grep -c '^ALL$' || true)" = "$container_count" ]; then
+        record "chat: every container drops ALL" PASS "$container_count container(s)"
+    else
+        record "chat: every container drops ALL" FAIL "drops: $(printf '%s' "$drops" | tr '\n' ' ')"
+    fi
+
+    # Turn 2: the same pod, same uid — the chat's live agent, not a new one.
+    resp="$(chat_api_post "/api/v1/conversations/$cnv_id/messages" '{"prompt":"say hi again"}')"
+    if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
+        record "chat: second prompt accepted" FAIL "$(printf '%s' "$resp" | head -c 120)"
+        return 1
+    fi
+    record "chat: second prompt accepted" PASS "202 with a queued turn"
+    if ! chat_poll_turn "$cnv_id" 300; then
+        record "chat: second turn reached a terminal state" FAIL "still active after 300s, or the poll failed"
+        return 1
+    fi
+    record "chat: second turn reached a terminal state" PASS "active_turn cleared within 300s"
+    chat_capture_events "$cnv_id" "$STATE/chat-events-2.txt"
+    local completed_count
+    completed_count="$(grep -c 'event: conversation\.turn\.completed' "$STATE/chat-events-2.txt" || true)"
+    if [ "$completed_count" -ge 2 ]; then
+        record "chat: both turns completed" PASS "$completed_count completed turn events"
+    else
+        record "chat: both turns completed" FAIL "only $completed_count completed turn event(s) in the journal"
+    fi
+
+    pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
+    if [ "$pod_rows" = "$pod_name $pod_uid" ] && [ "$(printf '%s\n' "$pod_rows" | grep -c . || true)" = "1" ]; then
+        record "chat: second turn reused the same pod" PASS "${pod_name} uid ${pod_uid:0:8} unchanged"
+    else
+        record "chat: second turn reused the same pod" FAIL "pod rows now: $(printf '%s' "$pod_rows" | head -c 100)"
+    fi
+
+    # Evidence, as the task asks: the agent namespace's own view of its pods.
+    log "chat_turn evidence: kubectl -n $AGENT_NS get pods -o wide"
+    $KUBECTL -n "$AGENT_NS" get pods -o wide 2>&1 | sed 's/^/    /' >&2
+}
+
+chat_turn_phase || record "chat turn proof (ADR-0092)" FAIL "the phase stopped early; the row above names the reason"
 
 print_table

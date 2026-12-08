@@ -1,0 +1,103 @@
+# scripts/kind/oidc.yaml — the mock identity provider the kind chat-turn proof
+# signs in through (ADR-0092, TODO Dogfood D2). Configured like compose.yml's
+# `oidc` service (ghcr.io/navikt/mock-oauth2-server:6.0.7, JSON_CONFIG_PATH):
+# interactive login, no committed credentials. The Service is named `oidc` on
+# port 8080 in the release namespace so the chart's existing values
+# (oidc.issuer: http://oidc:8080/default, oidc.clientId: communication-dev,
+# ci/split-kubernetes.yaml) resolve against it unchanged.
+#
+# Namespace note: `communication` is the kind script's release namespace (NS in
+# scripts/kind/test.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oidc-dev
+  namespace: communication
+data:
+  # The same config compose.yml mounts from api/oidc-dev.json: interactive
+  # login (a form POST with `username` authenticates), the default Netty
+  # server, no token callbacks. No client registrations: the mock accepts the
+  # public PKCE client the API uses (communication-dev) and any redirect URI,
+  # exactly as it does in the compose lab.
+  oidc-dev.json: |
+    {
+      "interactiveLogin": true,
+      "httpServer": "NettyWrapper",
+      "tokenCallbacks": []
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oidc
+  namespace: communication
+  labels:
+    app.kubernetes.io/name: oidc
+    app.kubernetes.io/part-of: communication
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oidc
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oidc
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      # The image ships as uid 65532 (checked against the 6.0.7 OCI config,
+      # 2026-12-08), so no runAsUser override: runAsNonRoot alone is the
+      # guarantee, and the image's own non-root user satisfies it.
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oidc
+          image: ghcr.io/navikt/mock-oauth2-server:6.0.7
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: JSON_CONFIG_PATH
+              value: /config/oidc-dev.json
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /default/.well-known/openid-configuration
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: oidc-config
+              mountPath: /config
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: oidc-config
+          configMap:
+            name: oidc-dev
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oidc
+  namespace: communication
+spec:
+  selector:
+    app.kubernetes.io/name: oidc
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

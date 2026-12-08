@@ -213,6 +213,10 @@ docs/research/2026-11-k8s-run-modes.md § 1, cmd/communication/worker.go:1185-11
       fieldPath: metadata.name
 - name: COMMUNICATION_WORKER_CAPACITY
   value: {{ .Values.worker.capacity | quote }}
+{{- if .Values.worker.piKeySecret }}
+- name: COMMUNICATION_PI_API_KEY_FILE
+  value: /run/communication/pi/api-key
+{{- end }}
 - name: COMMUNICATION_WORKSPACE_ROOT
   value: "/data/workspaces"
 - name: COMMUNICATION_REPOS_ROOT
@@ -294,6 +298,12 @@ worker): one claim plus the sibling sandbox directories.
   emptyDir: {}
 - name: sandbox-selftest
   emptyDir: {}
+{{- if .Values.worker.piKeySecret }}
+- name: pi-key
+  secret:
+    secretName: {{ .Values.worker.piKeySecret | quote }}
+    defaultMode: 0400
+{{- end }}
 {{ include "communication.volumesCommon" . }}
 {{- end -}}
 
@@ -325,6 +335,11 @@ roots of the one claim read-write, plus the sibling sandbox directories.
   mountPath: /sandbox-policy
 - name: sandbox-selftest
   mountPath: /sandbox-selftest
+{{- if .Values.worker.piKeySecret }}
+- name: pi-key
+  mountPath: /run/communication/pi
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{/*

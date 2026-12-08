@@ -65,6 +65,11 @@ worker:
   # makes RBAC and NetworkPolicy render (ADR-0082 Decision 6/7), so single mode
   # never ships pod-creation privileges.
   launcher: local
+  # A Secret holding key `api-key` for the pi launcher's OpenAI-compatible
+  # gateway. Mounted read-only at /run/communication/pi and named by
+  # COMMUNICATION_PI_API_KEY_FILE; the value never enters the environment of
+  # the worker (the launcher reads the file at each launch).
+  piKeySecret: ""
   agentNamespace: ""
   # The claim an attempt pod mounts its workspace roots from, when the launcher is
   # `kubernetes`. Empty means "this release's own claim", which is only correct

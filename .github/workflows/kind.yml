@@ -1,0 +1,89 @@
+# kind.yml — the cluster-only proof (ADR-0082 Decision 10, ADR-0092 dogfood).
+#
+# Runs scripts/kind/test.sh with ONLY_CHAT=1: build the images, install
+# configuration 3 (split + kubernetes launcher), run its spikes, then prove a
+# real chat turn runs in its own agent pod and a second prompt reuses it.
+# kind cannot run on the lab host (docker needs sudo there), so this is where
+# the cluster verdict is drawn.
+#
+# Pinned versions — looked up 2026-12-08 with
+# `gh api repos/kubernetes-sigs/kind/releases/latest` and
+# `gh api repos/helm/helm/releases/latest`; both downloads are checksum-verified
+# against the release's own sha256sum file:
+#   kind   v0.33.0   aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+#   helm   v4.3.3    6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+#   actions/checkout@v7.0.1        (ci.yml's pin)
+#   actions/upload-artifact@v7.0.2 (ci.yml's pin)
+#
+# Actions pins match ci.yml; .github/workflows/actions.lock carries this
+# workflow's entries (regenerate with `gh actions-lock`).
+name: kind
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - internal/sandbox/k8s/**
+      - scripts/kind/**
+      - deploy/helm/**
+      - worker/Dockerfile
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-${{ github.workflow }}-${{ github.ref }}
+  # A nightly proof must finish to be worth anything; never cancel it.
+  cancel-in-progress: false
+
+jobs:
+  chat-turn:
+    name: kind chat turn (ADR-0092)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # The script deletes the cluster at exit; KEEP=1 leaves it up so the
+      # failure step below can read `kubectl get pods -A -o wide` from it.
+      KEEP: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install kind v0.33.0 and helm v4.3.3 (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c
+          chmod +x kind
+          sudo install -m 0755 kind /usr/local/bin/kind
+          kind --version
+          curl -fsSL -o helm.tgz https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz
+          echo '6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656  helm.tgz' | sha256sum -c
+          tar -xzf helm.tgz linux-amd64/helm
+          sudo install -m 0755 linux-amd64/helm /usr/local/bin/helm
+          helm version --short
+
+      - name: Run the chat-turn proof (ONLY_CHAT=1 scripts/kind/test.sh)
+        run: |
+          set -o pipefail
+          ONLY_CHAT=1 scripts/kind/test.sh 2>&1 | tee kind-test.log
+
+      - name: Capture cluster pods (failure evidence)
+        if: failure()
+        run: |
+          kind get kubeconfig --name communication-kind > kind-kubeconfig
+          KUBECONFIG="$PWD/kind-kubeconfig" kubectl get pods -A -o wide | tee kind-pods.txt
+
+      - name: Upload kind-test artifacts (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: kind-test-artifacts
+          path: |
+            kind-test.log
+            kind-pods.txt
+          if-no-files-found: warn
