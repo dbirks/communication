@@ -798,7 +798,13 @@ chat_turn_phase() {
     local extra_env
     extra_env="$(printf '[{"name":"COMMUNICATION_PI_BASE_URL","value":"http://llm-stub.%s.svc:8099/v1"},{"name":"COMMUNICATION_PI_MODEL","value":"stub"}]' \
         "$NS")"
+    # The agent NetworkPolicy is default-deny for chat pods too; the chat pod
+    # reaches the stub LLM only, by its Service and pod address.
+    local stub_svc_ip stub_pod_ip
+    stub_svc_ip="$($KUBECTL -n "$NS" get svc llm-stub -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
+    stub_pod_ip="$($KUBECTL -n "$NS" get pods -l app.kubernetes.io/name=llm-stub -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
     check "chat: helm upgrade (pi provider config + OIDC mock)" install_chart "$CHART/ci/split-kubernetes.yaml" \
+        --set "networkPolicy.egressCIDRs={${stub_svc_ip}/32,${stub_pod_ip}/32}" \
         --set devLogin=true \
         --set "worker.piKeySecret=${PI_KEY_SECRET}" \
         --set "oidc.browserIssuer=http://127.0.0.1:${CHAT_OIDC_PORT}/default" \
@@ -871,6 +877,15 @@ chat_turn_phase() {
                 $KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o jsonpath='{range .spec.containers[*]}{.name}{" "}{end}{"| init: "}{range .spec.initContainers[*]}{.name}{" "}{end}{"\n"}' 2>&1 | sed 's/^/    probe-diag containers: /' >&2
                 timeout 100 $KUBECTL -n "$AGENT_NS" exec "$expected_pod" -- communication pod-verify 2>&1 | tail -8 | sed 's/^/    probe-diag exec: /' >&2
                 echo "    probe-diag exec exit: ${PIPESTATUS[0]}" >&2
+                # The worker's own exec of the same probe is still pending here
+                # (its verify waits 90 s). SIGQUIT makes the Go runtime print
+                # every goroutine's stack and exit; the restarted pod's
+                # --previous log then shows exactly where that exec is blocked.
+                sleep 30
+                $KUBECTL -n "$NS" exec deploy/"$RELEASE"-worker -c worker -- sh -c 'kill -QUIT 1' 2>&1 | sed 's/^/    probe-diag quit: /' >&2
+                sleep 10
+                $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker -c worker --previous 2>/dev/null \
+                    | grep -B2 -A28 -E 'remotecommand|websocket|spdy|verifyPod|streamToPod' | head -150 | sed 's/^/    probe-diag stack: /' >&2
                 break
             fi
             sleep 1

@@ -1,6 +1,6 @@
 {{- if include "communication.podLauncher" . }}
 {{/*
-Default-deny EGRESS for the attempt pods, plus the CIDR allows the operator
+Default-deny EGRESS for every agent pod (attempt, chat, environment), plus the CIDR allows the operator
 named (ADR-0082 Decision 7). kind's kube-network-policies is a pod/IP/CIDR
 engine — it cannot do FQDN rules — so this is the CIDR layer and nono's
 `network.allow_domain` CONNECT proxy stays the FQDN layer inside the pod
@@ -15,9 +15,12 @@ metadata:
   labels:
     {{- include "communication.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
 spec:
+  # Every pod the worker creates — attempt, chat (ADR-0092) and environment
+  # preparation (ADR-0093) — carries managed-by=communication-worker. Selecting
+  # only the attempt label left chat and environment pods with open egress.
   podSelector:
-    matchExpressions:
-      - {key: communication.dev/attempt, operator: Exists}
+    matchLabels:
+      app.kubernetes.io/managed-by: communication-worker
   policyTypes:
     - Egress
   egress:
