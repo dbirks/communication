@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"github.com/dbirks/communication/internal/agent/acp"
@@ -402,7 +403,7 @@ func (l *TurnLoop) journalEnvironment(ctx context.Context, c Claim, u *Unit) {
 	}
 	redact := l.unitRedact(c.ConversationID)
 	if u.EnvErr != nil {
-		errText, _ := redact(u.EnvErr.Error())
+		errText, _ := redact(stripANSI(u.EnvErr.Error()))
 		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
 			Type: events.TypeConversationEnvironmentFailed, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
 			Payload: events.EnvironmentFailedPayload{
@@ -446,7 +447,7 @@ func redactJournalLines(lines []string, redact func(string) (string, int)) []str
 	}
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		t, _ := redact(line)
+		t, _ := redact(stripANSI(line))
 		out = append(out, t)
 	}
 	return out
@@ -467,3 +468,11 @@ func eventGrants(p wsgit.LaunchPlan) []events.SandboxGrant {
 	}
 	return out
 }
+
+// ansiEscape matches terminal escape sequences (CSI colour and cursor codes,
+// OSC titles): tools like devenv colour their errors, and the chat shows the
+// journalled text as plain text.
+var ansiEscape = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))`)
+
+// stripANSI removes terminal escape sequences from a journal line.
+func stripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }

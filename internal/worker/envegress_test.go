@@ -82,3 +82,11 @@ func TestResolveUnderFollowsAliasesInsideRoots(t *testing.T) {
 		t.Fatalf("a path absent on this worker = %q, %v; want it kept as written", got, ok)
 	}
 }
+
+func TestStripANSI(t *testing.T) {
+	in := "\x1b[31m×\x1b[0m Failed; \x1b[31;1merror:\x1b[0m opening file \x1b[35;1m\"/\"\x1b[0m: Permission denied\x1b]0;title\x07"
+	want := "× Failed; error: opening file \"/\": Permission denied"
+	if got := stripANSI(in); got != want {
+		t.Fatalf("stripANSI = %q, want %q", got, want)
+	}
+}
