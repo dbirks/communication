@@ -802,19 +802,6 @@ func TestPodKeyFromPlanPrefersAttemptsThenFallsBackToConversation(t *testing.T) 
 		t.Errorf("PodKeyFromPlan = %+v, want conversation 01A25456-…", key)
 	}
 
-	// The conversation id in Args does not count: only Env names the pod.
-	argsOnly := testPlan()
-	kept = nil
-	for _, a := range argsOnly.Args {
-		if !strings.HasPrefix(a, EnvAttemptID+"=") {
-			kept = append(kept, a)
-		}
-	}
-	argsOnly.Args = append(kept, EnvConversationID+"=01a25456-0000-7000-8000-00000000abcd")
-	if _, err := PodKeyFromPlan(argsOnly); err == nil {
-		t.Error("a conversation id in Args must not name the pod")
-	}
-
 	// Neither identity: refusal naming both variables.
 	neither := testPlan()
 	kept = nil
@@ -1140,4 +1127,18 @@ func containsString(xs []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// TestPodKeyFromPlanFindsTheConversationInArgv: a nono-wrapped chat launch
+// binds the adapter env into argv, so the conversation id is found there.
+func TestPodKeyFromPlanFindsTheConversationInArgv(t *testing.T) {
+	plan := acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Env:  []string{"PATH=/usr/bin"},
+		Args: []string{"run", "-s", "--", "env", "COMMUNICATION_CONVERSATION_ID=01a25533-3c09-7da4-8ecd-40bea883a1da", "pi-acp"},
+	}
+	key, err := PodKeyFromPlan(plan)
+	if err != nil || key.Kind != PodKindConversation || key.ID != "01a25533-3c09-7da4-8ecd-40bea883a1da" {
+		t.Fatalf("PodKeyFromPlan = %+v, %v; want the conversation from argv", key, err)
+	}
 }

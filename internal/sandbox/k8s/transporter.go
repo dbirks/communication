@@ -894,7 +894,10 @@ func PodKeyFromPlan(plan acp.LaunchPlan) (PodKey, error) {
 	if id, err := AttemptIDFromPlan(plan); err == nil {
 		return PodKey{Kind: PodKindAttempt, ID: id}, nil
 	}
-	for _, kv := range plan.Env {
+	// Env, then argv: under nono the worker binds the adapter's environment
+	// into the launch argv (`env K=V …` after `--`), so a sandboxed chat
+	// launch carries the id there, exactly as COMMUNICATION_ATTEMPT_ID does.
+	for _, kv := range append(append([]string(nil), plan.Env...), plan.Args...) {
 		name, value, ok := strings.Cut(kv, "=")
 		if ok && name == EnvConversationID && strings.TrimSpace(value) != "" {
 			return PodKey{Kind: PodKindConversation, ID: strings.TrimSpace(value)}, nil
