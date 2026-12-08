@@ -178,4 +178,72 @@ describe("WorkersPanel", () => {
     fireEvent.click(screen.getByTestId("workers-error-retry"));
     expect(retried).toBe(1);
   });
+
+  it("hides workers offline for over a day and says so in one quiet line", () => {
+    const now = Date.now();
+    const hourAgo = new Date(now - 60 * 60 * 1000).toISOString();
+    const threeDaysAgo = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const workers = [
+      worker({ name: "communication-worker-live" }),
+      worker({ name: "communication-worker-off-1", status: "offline", last_heartbeat_at: hourAgo }),
+      worker({ name: "communication-worker-off-2", status: "offline", last_heartbeat_at: hourAgo }),
+      worker({
+        name: "communication-worker-dead-1",
+        status: "offline",
+        last_heartbeat_at: threeDaysAgo,
+      }),
+      worker({
+        name: "communication-worker-dead-2",
+        status: "offline",
+        last_heartbeat_at: threeDaysAgo,
+      }),
+      worker({
+        name: "communication-worker-dead-3",
+        status: "offline",
+        last_heartbeat_at: threeDaysAgo,
+      }),
+    ];
+
+    // The two recently-offline workers collapse under the toggle; the three
+    // stale ones are never listed and never counted in the meta's offline.
+    panel(workers, { now });
+    expect(screen.getAllByTestId(/^worker-row-/)).toHaveLength(1);
+    expect(screen.getByTestId("ops-workers").textContent).toContain("1 online · 2 offline");
+    expect(screen.getByTestId("workers-stale-note").textContent).toBe(
+      "3 workers offline for more than a day are not listed.",
+    );
+
+    // "Show" reveals the two recent rows and stops there; the stale ones stay
+    // hidden even with the list expanded.
+    fireEvent.click(screen.getByTestId("workers-offline-toggle"));
+    expect(screen.getAllByTestId(/^worker-row-/)).toHaveLength(3);
+  });
+
+  it("keeps the note and the (empty) table when every worker is stale", () => {
+    const now = Date.now();
+    const threeDaysAgo = new Date(now - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const workers = [
+      worker({
+        name: "communication-worker-dead-1",
+        status: "offline",
+        last_heartbeat_at: threeDaysAgo,
+      }),
+      worker({
+        name: "communication-worker-dead-2",
+        status: "offline",
+        last_heartbeat_at: threeDaysAgo,
+      }),
+    ];
+
+    panel(workers, { now });
+    // They have registered, so no empty-state sentence; the table shows its
+    // header with zero rows and the note explains the missing workers.
+    expect(screen.queryByTestId("workers-empty")).toBeNull();
+    expect(screen.getByTestId("workers-table")).toBeTruthy();
+    expect(screen.queryByTestId(/^worker-row-/)).toBeNull();
+    expect(screen.queryByTestId("workers-offline-line")).toBeNull();
+    expect(screen.getByTestId("workers-stale-note").textContent).toBe(
+      "2 workers offline for more than a day are not listed.",
+    );
+  });
 });

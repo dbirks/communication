@@ -44,6 +44,22 @@ function isLive(worker: Worker): boolean {
   return worker.status !== "offline";
 }
 
+/** A full day, the line between "recently gone" and "long dead". */
+const STALE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A dead worker older than a day is not news: a production fleet piles up
+ * offline pod names whose leases expired months ago, and listing them drowns
+ * the one live worker. Stale is offline with no readable heartbeat, or one
+ * older than a day; those rows are never listed, they only get counted.
+ */
+function isStale(worker: Worker, now: number): boolean {
+  if (worker.status !== "offline") return false;
+  if (!worker.last_heartbeat_at) return true;
+  const at = new Date(worker.last_heartbeat_at).valueOf();
+  return Number.isNaN(at) || now - at > STALE_MS;
+}
+
 /**
  * The six columns. The label text is lowercase because it is what a screen
  * reader says (the row is a grid, not a table, so a cell has no header to
@@ -90,6 +106,8 @@ export interface WorkersPanelProps {
   sandboxOf?: (workerId: string) => WorkerSandboxStatus | null;
   /** Whether the two side reads have answered, so a `—` means "not reported". */
   sidePending?: boolean;
+  /** The clock ages and staleness are read against (defaults to `Date.now()`). */
+  now?: number;
 }
 
 /**
@@ -115,20 +133,28 @@ export function WorkersPanel({
   loadOf,
   sandboxOf,
   sidePending = false,
+  now = Date.now(),
 }: WorkersPanelProps) {
   const [showOffline, setShowOffline] = useState(false);
   const live = workers.filter(isLive);
   const offline = workers.filter((worker) => !isLive(worker));
-  const listed = showOffline ? [...live, ...offline] : live;
+  // Offline splits into the recently-gone (shown, collapsible) and the stale
+  // (a day or more with no heartbeat), which is never listed or counted.
+  const stale = offline.filter((worker) => isStale(worker, now));
+  const recentOffline = offline.filter((worker) => !isStale(worker, now));
+  const listed = showOffline ? [...live, ...recentOffline] : live;
 
   // Draining is neither online nor offline, and the head count that lies about
-  // it is the one this page has to get right.
-  const onlineCount = workers.filter((worker) => worker.status === "online").length;
-  const draining = workers.length - onlineCount - offline.length;
+  // it is the one this page has to get right. It is computed from the
+  // non-stale workers only, so a fleet of long-dead pods can never drive the
+  // count negative or inflate it.
+  const nonStale = workers.filter((worker) => !isStale(worker, now));
+  const onlineCount = nonStale.filter((worker) => worker.status === "online").length;
+  const draining = nonStale.length - onlineCount - recentOffline.length;
   const meta = [
     `${onlineCount} online`,
     draining > 0 ? `${draining} draining` : null,
-    offline.length > 0 ? `${offline.length} offline` : null,
+    recentOffline.length > 0 ? `${recentOffline.length} offline` : null,
   ]
     .filter((part) => part !== null)
     .join(" · ");
@@ -213,7 +239,7 @@ export function WorkersPanel({
                       >
                         <CellLabel column="seen" />
                         <span data-testid={`worker-heartbeat-${worker.name}`}>
-                          {formatAge(worker.last_heartbeat_at)} ago
+                          {formatAge(worker.last_heartbeat_at, now)} ago
                         </span>
                       </span>
                       <span className="font-mono text-[11.5px]">
@@ -225,10 +251,10 @@ export function WorkersPanel({
                 })}
               </ul>
             </div>
-            {offline.length > 0 ? (
+            {recentOffline.length > 0 ? (
               <p className="pt-[8px] text-[12.5px] text-muted" data-testid="workers-offline-line">
-                {offline.length} offline {offline.length === 1 ? "worker" : "workers"}, last seen{" "}
-                {seenSpan(offline)}
+                {recentOffline.length} offline {recentOffline.length === 1 ? "worker" : "workers"},
+                last seen {seenSpan(recentOffline, now)}
                 <button
                   type="button"
                   onClick={() => setShowOffline((current) => !current)}
@@ -239,6 +265,12 @@ export function WorkersPanel({
                 >
                   {showOffline ? "Hide" : "Show"}
                 </button>
+              </p>
+            ) : null}
+            {stale.length > 0 ? (
+              <p className="mt-[6px] text-[12px] text-muted" data-testid="workers-stale-note">
+                {stale.length} worker{stale.length === 1 ? "" : "s"} offline for more than a day{" "}
+                {stale.length === 1 ? "is" : "are"} not listed.
               </p>
             ) : null}
           </>
