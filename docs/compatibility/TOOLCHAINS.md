@@ -38,6 +38,20 @@ Columns:
 | devbox (`devbox.json`) | devbox (worker image), nix 2.36.0, nono 0.81.0 | honest + malicious | 18245 | 0 (cached) | go 1.27.4, nodejs-slim 24.22.3; malicious: contained | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 | devenv (`devenv.nix`) | devenv 2.4.0 (nixpkgs c555305), nono 0.81.0 | honest | 290 | 163 | **FAIL**: devenv's embedded Nix opens `/` for reading while building its eval state (`opening file "/": Permission denied`); Landlock grants no read on `/`. Upstream Nix master retries with a traverse-only descriptor; devenv 1.11.2 (nix CLI) built from source and timed out at 15 min ([48059658816](https://github.com/dbirks/communication/actions/runs/48059658816)) | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 
+### JVM (Java 25 + Gradle 9.9.3)
+
+`testdata/environments/<kind>/jvm/` (a one-class Gradle project with only the `java` plugin), prepared by the same
+real EnvPreparer under real nono; then, in the prepared environment, `java -version`, `gradle --version` and
+`gradle --offline --no-daemon -q hello` (`TestIntegrationEnvPrepareJVM`). Build = the line the `hello` task printed.
+
+| Kind | Declaration | Cold | Java | Gradle | Build | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| mise | `java = "temurin-25"`, `gradle = "9.9.3"` | 4958 | temurin-25.0.5.1+2.0.LTS | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
+| tool-versions (via mise) | `java temurin-25`, `gradle 9.9.3` | 166 (mise cache warm) | temurin-25.0.5.1+2.0.LTS | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
+| flake | `pkgs.jdk25`, `pkgs.gradle_9` (nixpkgs c555305) | 12606 | openjdk 25.0.5.1+2 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
+| devbox | flake references `github:NixOS/nixpkgs/c555305…#jdk25` and `#gradle_9` | 41048 | openjdk 25.0.5.1+2 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772); `gradle@9.9.3` was "package not found" (devbox's index stops at gradle_9 9.8.0, run [48113977126](https://github.com/dbirks/communication/actions/runs/48113977126)) |
+| devenv | `pkgs.jdk25`, `pkgs.gradle_9` | 276 | — | — | **FAIL**: `opening file "/": Permission denied` (as for the honest devenv row) | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
+
 ## Production (communication.beluga-wyvern.ts.net, kubernetes launcher)
 
 Observed in production chats on 2026-12-08: each kind's malicious fixture on its own branch
