@@ -13,56 +13,16 @@
 // Before b65f511 the chat stream never subscribed to conversation.environment.*
 // and this line could not render in a browser at all; the unit tests fed the
 // fold directly and never noticed. This journey is the browser-level proof.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { test, expect, type Page } from "@playwright/test";
 import { AGENT_TURN_TIMEOUT_MS } from "./env.js";
 import { gotoApp, signIn } from "./helpers.js";
+import { makeMiseFixture } from "./envFixture.js";
 
 const ENABLED = process.env.COMMUNICATION_E2E_SHELL === "1";
 const STAMP = (process.env.E2E_SHELL_STAMP ?? Date.now().toString(36)).toLowerCase();
 const REPO_NAME = `env-mise-${STAMP}`;
-const FIXTURES = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../.harness/m4-fixtures",
-);
-const BARE = path.join(FIXTURES, `${REPO_NAME}.git`);
 const PROJECT_SLUG = "m4-exit";
 const PROFILE = "m4-implementer";
-
-/** A bare repo whose only declaration is a tool-less mise.toml. */
-function makeFixture(): void {
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, {
-      cwd,
-      env: {
-        ...process.env,
-        GIT_CONFIG_COUNT: "2",
-        GIT_CONFIG_KEY_0: "user.name",
-        GIT_CONFIG_VALUE_0: "communication-lab",
-        GIT_CONFIG_KEY_1: "user.email",
-        GIT_CONFIG_VALUE_1: "lab@communication.invalid",
-        GIT_TERMINAL_PROMPT: "0",
-      },
-      stdio: "pipe",
-    });
-  mkdirSync(FIXTURES, { recursive: true });
-  rmSync(BARE, { recursive: true, force: true });
-  const seed = mkdtempSync(path.join(tmpdir(), "env-mise-seed-"));
-  try {
-    git(seed, "init", "-q", "-b", "main");
-    writeFileSync(path.join(seed, "mise.toml"), '[env]\nDOGFOOD_E2E = "1"\n');
-    writeFileSync(path.join(seed, "README.md"), "Lab fixture: a mise.toml with no tools.\n");
-    git(seed, "add", "mise.toml", "README.md");
-    git(seed, "commit", "-q", "-m", "env fixture: tool-less mise.toml");
-    git(FIXTURES, "clone", "-q", "--bare", seed, BARE);
-  } finally {
-    rmSync(seed, { recursive: true, force: true });
-  }
-}
 
 async function api(page: Page) {
   const me = (await (await page.request.get("/api/v1/me")).json()) as { csrf_token: string };
@@ -70,7 +30,7 @@ async function api(page: Page) {
 }
 
 /** Registers the fixture in the M4 project and starts a chat on it. */
-async function startChat(page: Page): Promise<string> {
+async function startChat(page: Page, gitUrl: string): Promise<string> {
   const { headers } = await api(page);
   const projects = (await (await page.request.get("/api/v1/projects")).json()) as {
     items?: { id: string; slug: string }[];
@@ -82,7 +42,7 @@ async function startChat(page: Page): Promise<string> {
     headers,
     data: {
       name: REPO_NAME,
-      git_url: `file:///srv/m4/fixtures/${REPO_NAME}.git`,
+      git_url: gitUrl,
       default_branch: "main",
     },
   });
@@ -110,9 +70,9 @@ test.describe("dogfood: environment line in a chat", () => {
 
   test("a mise.toml repository's chat shows the prepared environment", async ({ page }) => {
     test.setTimeout(AGENT_TURN_TIMEOUT_MS + 120_000);
-    makeFixture();
+    const gitUrl = makeMiseFixture(REPO_NAME);
     await signIn(page, "alice");
-    const id = await startChat(page);
+    const id = await startChat(page, gitUrl);
     await gotoApp(page, `/chats/${id}`);
 
     const line = page.getByTestId("environment-line");
