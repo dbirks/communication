@@ -299,6 +299,7 @@ func m2Types() []struct {
 		{TypeConversationTurnInterrupted, "conversation.turn.interrupted", TurnInterruptedPayload{}},
 		{TypeConversationMailAsked, "conversation.mail.asked", MailAskedPayload{}},
 		{TypeConversationMailAnswered, "conversation.mail.answered", MailAnsweredPayload{}},
+		{TypeConversationEnvironmentPreparing, "conversation.environment.preparing", EnvironmentPreparingPayload{}},
 		{TypeConversationEnvironmentPrepared, "conversation.environment.prepared", EnvironmentPreparedPayload{}},
 		{TypeConversationEnvironmentFailed, "conversation.environment.failed", EnvironmentFailedPayload{}},
 		{TypeAgentSessionConnected, "agent.session.connected", SessionConnectedPayload{}},

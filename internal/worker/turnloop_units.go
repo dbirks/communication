@@ -9,6 +9,7 @@ import (
 
 	"github.com/dbirks/communication/internal/agent/acp"
 	"github.com/dbirks/communication/internal/domain"
+	"github.com/dbirks/communication/internal/environment"
 	"github.com/dbirks/communication/internal/events"
 	wsgit "github.com/dbirks/communication/internal/workspace/git"
 )
@@ -41,6 +42,16 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 	if repoReadOnly {
 		repoAccess = wsgit.AccessReadOnly
 	}
+	ctx = WithEnvStarted(ctx, func(kind, file string) {
+		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+			Type: events.TypeConversationEnvironmentPreparing, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+			Payload: events.EnvironmentPreparingPayload{
+				ConversationID: c.ConversationID, TurnID: c.TurnID, Kind: kind, File: file,
+			},
+		}); err != nil {
+			l.log.Warn("conversation.environment.preparing could not be journalled", slog.String("error", err.Error()))
+		}
+	})
 	unit, prepErr := svc.Prepare(ctx, UnitRequest{
 		OrganizationID: c.OrganizationID, ProjectID: c.ProjectID,
 		ConversationID: c.ConversationID, TurnID: c.TurnID, WorkerID: c.WorkerID,
@@ -399,9 +410,13 @@ func (l *TurnLoop) journalEnvironment(ctx context.Context, c Claim, u *Unit) {
 		}
 		return
 	}
-	if !u.EnvRan {
-		return // a cached hit and a none-kind repository journal nothing
+	if u.Env.Kind == "" || u.Env.Kind == environment.KindNone {
+		return // a none-kind repository journals nothing
 	}
+	// A cached hit is journalled too (cached: true, no log tail): the
+	// transcript's environment line comes from this row; only the
+	// "Preparing environment" card is skipped, because no preparing row
+	// was written for it.
 	if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
 		Type: events.TypeConversationEnvironmentPrepared, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
 		Payload: events.EnvironmentPreparedPayload{

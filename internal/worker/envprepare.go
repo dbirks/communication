@@ -195,6 +195,9 @@ func (p *EnvPreparer) Prepare(ctx context.Context, req EnvRequest) (environment.
 			slog.String("error", kerr.Error()))
 	}
 
+	if started, ok := ctx.Value(envStartedKey{}).(func(kind, file string)); ok && started != nil {
+		started(string(det.Kind), det.File)
+	}
 	res, outcome, err := p.runEnvPrepare(ctx, req, det)
 	if err != nil {
 		return res, outcome, err
@@ -513,6 +516,15 @@ func (p *EnvPreparer) storeCache(conversationID, key string, res environment.Res
 				slog.String("error", err.Error()))
 		}
 	}
+}
+
+type envStartedKey struct{}
+
+// WithEnvStarted carries a callback Prepare calls when a cold preparation is
+// about to run (never for a cached hit or a none-kind repository), so the
+// turn loop can journal conversation.environment.preparing first.
+func WithEnvStarted(ctx context.Context, fn func(kind, file string)) context.Context {
+	return context.WithValue(ctx, envStartedKey{}, fn)
 }
 
 // toolchainRoots are the directories a prepared environment may be granted

@@ -216,8 +216,9 @@ const (
 	// secrets are materialized. prepared is journaled only when a preparation
 	// actually ran (a cached hit journals nothing); failed names the file and
 	// the reason while the turn continues on the base image.
-	TypeConversationEnvironmentPrepared = "conversation.environment.prepared"
-	TypeConversationEnvironmentFailed   = "conversation.environment.failed"
+	TypeConversationEnvironmentPreparing = "conversation.environment.preparing"
+	TypeConversationEnvironmentPrepared  = "conversation.environment.prepared"
+	TypeConversationEnvironmentFailed    = "conversation.environment.failed"
 )
 
 // Mail states (ADR-0072). asked/rejected belong to
@@ -874,6 +875,16 @@ type EnvironmentPreparedPayload struct {
 // names what failed (redacted and bounded like every other journal text);
 // LogTail is the redacted tail of the preparation's log, so a reader can see
 // how far the install got before the refusal.
+// EnvironmentPreparingPayload is conversation.environment.preparing: a cold
+// preparation (no cached result) has started for this turn, so the UI can show
+// its "Preparing environment" card until prepared or failed lands.
+type EnvironmentPreparingPayload struct {
+	ConversationID string `json:"conversation_id"`
+	TurnID         string `json:"turn_id"`
+	Kind           string `json:"kind"`
+	File           string `json:"file"`
+}
+
 type EnvironmentFailedPayload struct {
 	ConversationID string   `json:"conversation_id"`
 	TurnID         string   `json:"turn_id"`
