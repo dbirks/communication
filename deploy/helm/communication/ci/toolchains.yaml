@@ -1,0 +1,39 @@
+# helm lint / helm template CI values: split mode with the toolchain volume
+# enabled (ADR-0093 §4-5) — renders the <fullname>-toolchains claim, the
+# nix-seed initContainer and the NIX_CONFIG env on the worker Deployment.
+mode: split
+image:
+  repository: ghcr.io/dbirks/communication-worker
+  tag: kind
+  pullPolicy: IfNotPresent
+serveImage:
+  repository: ghcr.io/dbirks/communication
+  tag: kind
+  pullPolicy: IfNotPresent
+serve:
+  replicas: 2
+database:
+  urlSecret:
+    name: communication-database-url
+    key: url
+oidc:
+  issuer: http://oidc:8080/default
+  clientId: communication-dev
+devLogin: true
+publicUrl: http://communication.local
+keyringSecret: communication-keyring
+worker:
+  enforcement: required
+  launcher: local
+  capacity: 2
+  toolchains:
+    enabled: true
+persistence:
+  size: 5Gi
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 2Gi

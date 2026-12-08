@@ -77,6 +77,23 @@ worker:
   # With its own agent namespace, name a claim that lives there.
   workspacePVC: ""
   capacity: 2
+  # ADR-0093 §4-5: per-node toolchain volume — the single-user Nix store (one
+  # store per node at /nix, uid 10001, no nix-daemon) plus mise data/cache.
+  # Disabled by default: nothing below renders differently until enabled.
+  toolchains:
+    enabled: false
+    size: 40Gi
+    # "" = cluster default storage class (local-path at home).
+    storageClass: ""
+    # Set to reuse a pre-provisioned claim instead of creating <fullname>-toolchains.
+    existingClaim: ""
+    # Pinned 2026-12-08 to the latest stable nixos/nix tag (2.36.0) by its
+    # multi-arch manifest-list digest. Looked up via the Docker Hub registry API
+    # (auth.docker.io token + `curl -sI .../v2/nixos/nix/manifests/2.36.0` with
+    # the manifest-list Accept header; Docker-Content-Digest header), cross-
+    # checked against the hub.docker.com tags API (2.36.0 and latest resolve to
+    # the same index digest, pushed 2026-11-19).
+    nixImage: docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
 
 persistence:
   size: 10Gi

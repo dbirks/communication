@@ -110,6 +110,9 @@ Values that would render a broken or over-privileged deployment.
 {{- if and (eq .Values.mode "split") (eq .Values.worker.launcher "kubernetes") (not .Values.worker.agentNamespace) -}}
 {{- fail "worker.agentNamespace is required when worker.launcher=kubernetes" -}}
 {{- end -}}
+{{- if and .Values.worker.toolchains.enabled (not .Values.worker.toolchains.nixImage) -}}
+{{- fail "worker.toolchains.nixImage is required when worker.toolchains.enabled" -}}
+{{- end -}}
 {{- if and (.Values.publicUrl) (not (hasPrefix "://" (printf "://%s" (.Values.publicUrl | trimPrefix "http://" | trimPrefix "https://")))) -}}
 {{- fail (printf "publicUrl must be an absolute URL, got %q" .Values.publicUrl) -}}
 {{- end -}}
@@ -235,6 +238,26 @@ docs/research/2026-11-k8s-run-modes.md § 1, cmd/communication/worker.go:1185-11
   value: "Communication Worker"
 - name: COMMUNICATION_AGENT_GIT_EMAIL
   value: "worker@communication.invalid"
+{{- if .Values.worker.toolchains.enabled }}
+# ADR-0093 §5: single-user Nix, no nix-daemon. One env value, newline
+# separated. PATH is deliberately NOT changed: the prepare step finds nix at
+# COMMUNICATION_NIX_BIN. sandbox stays off because the chat sandbox (nono)
+# already isolates the agent; substituters pinned with require-sigs.
+- name: NIX_CONFIG
+  value: |-
+    build-users-group =
+    sandbox = false
+    sandbox-fallback = false
+    substituters = https://cache.nixos.org
+    trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+    require-sigs = true
+    accept-flake-config = false
+    experimental-features = nix-command flakes
+- name: COMMUNICATION_NIX_BIN
+  value: /nix/var/nix/profiles/default/bin/nix
+- name: COMMUNICATION_TOOLCHAINS_PVC
+  value: {{ include "communication.toolchainClaim" . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -298,6 +321,13 @@ worker): one claim plus the sibling sandbox directories.
   emptyDir: {}
 - name: sandbox-selftest
   emptyDir: {}
+{{- if .Values.worker.toolchains.enabled }}
+# ADR-0093 §5: the node toolchain volume (Nix store + mise cache), shared by
+# the worker and the chat pods pinned to this node.
+- name: toolchains
+  persistentVolumeClaim:
+    claimName: {{ include "communication.toolchainClaim" . }}
+{{- end }}
 {{- if .Values.worker.piKeySecret }}
 - name: pi-key
   secret:
@@ -335,6 +365,15 @@ roots of the one claim read-write, plus the sibling sandbox directories.
   mountPath: /sandbox-policy
 - name: sandbox-selftest
   mountPath: /sandbox-selftest
+{{- if .Values.worker.toolchains.enabled }}
+# Both read-write: the worker runs the prepare step's installs (ADR-0093 §4-5).
+- name: toolchains
+  mountPath: /nix
+  subPath: nix
+- name: toolchains
+  mountPath: /toolchains
+  subPath: toolchains
+{{- end }}
 {{- if .Values.worker.piKeySecret }}
 - name: pi-key
   mountPath: /run/communication/pi
@@ -424,6 +463,18 @@ readiness until the schema is current).
         secretKeyRef:
           name: {{ .Values.database.urlSecret.name }}
           key: {{ .Values.database.urlSecret.key }}
+{{- end -}}
+
+{{/*
+The toolchain claim (ADR-0093 §5): this release's own <fullname>-toolchains,
+or the operator's pre-provisioned claim named by worker.toolchains.existingClaim.
+*/}}
+{{- define "communication.toolchainClaim" -}}
+{{- if .Values.worker.toolchains.existingClaim -}}
+{{ .Values.worker.toolchains.existingClaim }}
+{{- else -}}
+{{ printf "%s-toolchains" (include "communication.fullname" .) }}
+{{- end -}}
 {{- end -}}
 
 {{/*

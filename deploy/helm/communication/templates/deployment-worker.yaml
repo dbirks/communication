@@ -38,6 +38,53 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       initContainers:
         {{- include "communication.keyringInitContainer" . | nindent 8 }}
+        {{- if .Values.worker.toolchains.enabled }}
+        {{/*
+        ADR-0093 §5: seed the node toolchain volume once. Root is needed only
+        for the chown on the first seed (the PVC arrives root-owned or
+        empty, and the store must end up uid 10001 to match the main
+        container); the main container stays uid 10001 via podSecurityContext.
+        Everything else drops to drop-ALL with just CHOWN/DAC_OVERRIDE/FOWNER.
+        */}}
+        - name: nix-seed
+          image: {{ .Values.worker.toolchains.nixImage }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER]
+          command: ["sh", "-ec"]
+          args:
+            - |
+              # The marker is written last, so a seed cut short is redone.
+              if [ ! -e /seed/.communication-seeded ]; then
+                cp -a /nix/. /seed/
+                chown -R 10001:10001 /seed
+                touch /seed/.communication-seeded
+              fi
+              mkdir -p /seed/var/nix/gcroots/per-user/10001
+              chown 10001:10001 /seed/var/nix/gcroots/per-user/10001
+              mkdir -p /seed-toolchains/mise /seed-toolchains/mise-cache
+              chown 10001:10001 /seed-toolchains/mise /seed-toolchains/mise-cache
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: toolchains
+              mountPath: /seed
+              subPath: nix
+            - name: toolchains
+              mountPath: /seed-toolchains
+              subPath: toolchains
+        {{- end }}
       containers:
         - name: worker
           image: {{ include "communication.workerImage" . }}

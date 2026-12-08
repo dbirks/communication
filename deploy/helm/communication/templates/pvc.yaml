@@ -19,3 +19,26 @@ spec:
   {{- with .Values.persistence.storageClass }}
   storageClassName: {{ . | quote }}
   {{- end }}
+{{- if .Values.worker.toolchains.enabled }}
+---
+{{/*
+The toolchain claim (ADR-0093 §5): one store per node, shared by the worker and
+the chat pods pinned to it. RWO like the data claim; skipped when the operator
+brings their own claim via worker.toolchains.existingClaim.
+*/}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "communication.toolchainClaim" . }}
+  labels:
+    {{- include "communication.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.worker.toolchains.size | quote }}
+  {{- with .Values.worker.toolchains.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+{{- end }}
