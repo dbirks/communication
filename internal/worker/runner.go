@@ -121,9 +121,11 @@ func (l *TurnLoop) runTurn(ctx context.Context, c Claim) {
 
 	sess, err := l.sessionFor(base, c, rt)
 	if err != nil {
+		// The error may quote the agent's stderr; redact it like any journal text.
+		msg, _ := l.unitRedact(c.ConversationID)(err.Error())
 		l.log.Error("session unavailable",
-			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
-		l.finish(base, c, rt, TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(err.Error(), 512)}, false)
+			slog.String("turn_id", c.TurnID), slog.String("error", msg))
+		l.finish(base, c, rt, TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(msg, 1024)}, false)
 		return
 	}
 

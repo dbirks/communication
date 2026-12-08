@@ -6,6 +6,7 @@ package acp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -95,12 +96,21 @@ func (r *Runtime) StartWithOptions(ctx context.Context, spec domain.AgentLaunchS
 	defer hcancel()
 
 	if err := h.handshake(hctx, spec, opts); err != nil {
-		// Reap the process before reporting failure.
+		// Reap the process before reporting failure, then quote what it said
+		// on stderr: a harness that dies before answering initialize (a
+		// missing binary, an unreadable config in a chat pod) names the cause
+		// there and nowhere else.
 		_ = h.Close()
+		if tail := StderrTail(h, handshakeStderrBytes); tail != "" {
+			return nil, fmt.Errorf("%w; agent stderr: %s", err, tail)
+		}
 		return nil, err
 	}
 	return h, nil
 }
+
+// handshakeStderrBytes bounds the stderr tail quoted on a failed handshake.
+const handshakeStderrBytes = 2048
 
 // handshakeTimeout bounds the initialize + session/load + session/new (+
 // set_mode) sequence against a live but unresponsive peer. It runs on the
