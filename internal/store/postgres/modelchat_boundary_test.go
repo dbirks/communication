@@ -51,9 +51,28 @@ func mcTwoCommitRepo(t *testing.T, dir string) (base, head string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	if err := exec.Command("git", "init", "-q", dir).Run(); err != nil {
+	// Production run checkouts are linked worktrees of a bare mirror (a `.git`
+	// FILE); a plain `git init` directory is what ADR-0091 D7 refuses to read
+	// without its mirror. Build the commits in a source repo, mirror it, and
+	// check the head out as a worktree at dir.
+	src := dir + ".src"
+	mirror := dir + ".mirror.git"
+	if err := exec.Command("git", "init", "-q", src).Run(); err != nil {
 		t.Fatalf("git init: %v", err)
 	}
+	final := dir
+	dir = src
+	defer func() {
+		if t.Failed() {
+			return
+		}
+		if out, err := exec.Command("git", "clone", "-q", "--bare", src, mirror).CombinedOutput(); err != nil {
+			t.Fatalf("git clone --bare: %v\n%s", err, out)
+		}
+		if out, err := exec.Command("git", "--git-dir="+mirror, "worktree", "add", "-q", "--detach", final, head).CombinedOutput(); err != nil {
+			t.Fatalf("git worktree add: %v\n%s", err, out)
+		}
+	}()
 	write := func(file, body string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o644); err != nil {
