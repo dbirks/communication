@@ -1548,3 +1548,23 @@ func TestUncoveredGrantPathsLeavesImageSystemReadsToTheImage(t *testing.T) {
 		t.Errorf("/opt/tool is not uncovered: %v", got)
 	}
 }
+
+// SweepOrphans deletes the worker-created pods (by the managed-by label) and
+// leaves every other pod in the namespace alone.
+func TestSweepOrphansDeletesOnlyWorkerPods(t *testing.T) {
+	cfg := testConfig()
+	client := fake.NewSimpleClientset(
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "chat-a", Namespace: cfg.Namespace, Labels: map[string]string{LabelManagedBy: ManagedByValue}}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "env-b", Namespace: cfg.Namespace, Labels: map[string]string{LabelManagedBy: ManagedByValue}}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "someone-else", Namespace: cfg.Namespace}},
+	)
+	tr := &PodTransporter{Client: client, Config: cfg}
+	n, err := tr.SweepOrphans(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("SweepOrphans = %d, %v; want 2, nil", n, err)
+	}
+	left, _ := client.CoreV1().Pods(cfg.Namespace).List(context.Background(), metav1.ListOptions{})
+	if len(left.Items) != 1 || left.Items[0].Name != "someone-else" {
+		t.Errorf("pods left = %v", left.Items)
+	}
+}

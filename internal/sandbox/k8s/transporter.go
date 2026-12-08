@@ -1263,3 +1263,32 @@ func bounded(s string, max int) string {
 	}
 	return s[:max] + "…"
 }
+
+// SweepOrphans deletes every worker-created pod in the agent namespace
+// (ADR-0092 Decision 2): it runs once at worker startup, before any turn is
+// claimed, when this worker holds no live session, so any such pod belongs to
+// a worker that is gone (a rollout, a crash) and would otherwise hold its
+// claims and credentials until someone noticed. Secrets follow their pods by
+// ownerReference GC. v1 runs one worker per agent namespace; a second worker
+// sharing the namespace would need the pods labelled by owner first.
+func (t *PodTransporter) SweepOrphans(ctx context.Context) (int, error) {
+	cfg := t.Config.withDefaults()
+	pods, err := t.Client.CoreV1().Pods(cfg.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: LabelManagedBy + "=" + ManagedByValue,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("sandbox/k8s: list orphan pods: %w", err)
+	}
+	n := 0
+	for _, p := range pods.Items {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		if err := t.deletePod(ctx, cfg.Namespace, p.Name, 0); err != nil {
+			return n, err
+		}
+		n++
+		t.log().Info("orphan agent pod deleted at startup", slog.String("pod", p.Name))
+	}
+	return n, nil
+}

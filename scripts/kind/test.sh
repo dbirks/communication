@@ -732,6 +732,15 @@ d = json.load(sys.stdin)
 print(eval(sys.argv[1], {"d": d}))' "$2"
 }
 
+# chat_pod_field reads one value out of a captured pod JSON file ($1), or
+# prints nothing when the file is missing or unreadable.
+chat_pod_field() {
+    [ -s "$1" ] || return 0
+    python3 -c 'import sys, json
+d = json.load(open(sys.argv[1]))
+print(eval(sys.argv[2], {"d": d}))' "$1" "$2" 2>/dev/null || true
+}
+
 # The API helpers below read the session state chat_turn_phase sets.
 chat_api_get() { curl -s -b "$CHAT_JAR" "${CHAT_API}$1"; }
 chat_api_post() {
@@ -867,20 +876,18 @@ chat_turn_phase() {
     expected_pod="chat-$(printf '%s' "$cnv_id" | tr -d '-')"
     record "chat: conversation create" PASS "$cnv_id (prompt: say hi)"
 
-    # Diagnosis only: as soon as the chat pod runs, exec the same in-pod probe
-    # the worker runs, from outside, with a timeout. If this answers while the
-    # worker's own exec times out, the hang is in the worker's exec path; if it
-    # hangs too, it is the pod.
+    # Capture the chat pod's spec while it runs: a harness that exits after
+    # its turn (pi-acp does, in the lab and here) retires its pod with it, so
+    # the hardening checks read the spec captured live, not a pod that may be
+    # gone by the time the turn's journal is read.
     (
-        for _ in $(seq 1 120); do
+        for _ in $(seq 1 240); do
             phase="$($KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
             if [ "$phase" = "Running" ]; then
-                $KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o jsonpath='{range .spec.containers[*]}{.name}{" "}{end}{"| init: "}{range .spec.initContainers[*]}{.name}{" "}{end}{"\n"}' 2>&1 | sed 's/^/    probe-diag containers: /' >&2
-                timeout 100 $KUBECTL -n "$AGENT_NS" exec "$expected_pod" -- communication pod-verify 2>&1 | tail -8 | sed 's/^/    probe-diag exec: /' >&2
-                echo "    probe-diag exec exit: ${PIPESTATUS[0]}" >&2
+                $KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o json >"$STATE/chat-pod-1.json" 2>/dev/null || true
                 break
             fi
-            sleep 1
+            sleep 0.5
         done
     ) &
     probe_diag_pid=$!
@@ -907,47 +914,55 @@ chat_turn_phase() {
     check "chat: turn 1 status completed" grep -q 'conversation\.turn\.completed' "$STATE/chat-events-1.txt"
     check "chat: transcript holds kind-chat-ok" grep -q 'kind-chat-ok' "$STATE/chat-events-1.txt"
 
-    # The pod itself: exactly one, named for the conversation, and locked down
-    # the way ADR-0092 Decision 6 says.
-    local pod_rows pod_count pod_name pod_uid
-    pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
-    pod_count="$(printf '%s\n' "$pod_rows" | grep -c . || true)"
-    pod_name="${pod_rows%% *}"
-    pod_uid="${pod_rows#* }"
-    pod_uid="${pod_uid%%$'\n'*}"
-    if [ "$pod_count" = "1" ] && [ "$pod_name" = "$expected_pod" ]; then
-        record "chat: one pod named chat-<hex>" PASS "$pod_name uid ${pod_uid:0:8}"
+    # The pod itself, as captured while it ran: named for the conversation and
+    # locked down the way ADR-0092 Decision 6 says.
+    local pod_json="$STATE/chat-pod-1.json" pod_name pod_uid
+    pod_name="$(chat_pod_field "$pod_json" 'd["metadata"]["name"]')"
+    pod_uid="$(chat_pod_field "$pod_json" 'd["metadata"]["uid"]')"
+    if [ "$pod_name" = "$expected_pod" ]; then
+        record "chat: the turn ran in pod chat-<hex>" PASS "$pod_name uid ${pod_uid:0:8}"
     else
-        record "chat: one pod named chat-<hex>" FAIL "wanted exactly ${expected_pod}, got ${pod_count} pod(s): $(printf '%s' "$pod_rows" | head -c 80)"
-        # Why the pod is gone: the session's end as the worker saw it.
-        log "chat pod missing after turn 1; worker log (session lines), then agent-namespace events:"
-        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=200 2>&1 | grep -iE 'session|pod|exit|closed|idle|stderr' | tail -40 | sed 's/^/    worker: /' >&2 || true
-        $KUBECTL -n "$AGENT_NS" get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/    agents-ns: /' >&2 || true
+        record "chat: the turn ran in pod chat-<hex>" FAIL "wanted ${expected_pod}, captured '${pod_name:-<none>}'"
         return 1
     fi
-
-    local automount seccomp drops container_count
-    automount="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o jsonpath='{.spec.automountServiceAccountToken}')"
+    local automount seccomp drops_ok
+    automount="$(chat_pod_field "$pod_json" 'str(d["spec"].get("automountServiceAccountToken")).lower()')"
     if [ "$automount" = "false" ]; then
         record "chat: pod automountServiceAccountToken false" PASS "false"
     else
         record "chat: pod automountServiceAccountToken false" FAIL "got '${automount:-<empty>}'"
     fi
-    seccomp="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o jsonpath='{.spec.securityContext.seccompProfile.type}')"
+    seccomp="$(chat_pod_field "$pod_json" 'd["spec"].get("securityContext",{}).get("seccompProfile",{}).get("type","")')"
     if [ "$seccomp" = "RuntimeDefault" ]; then
         record "chat: pod seccomp RuntimeDefault" PASS "pod-level RuntimeDefault"
     else
         record "chat: pod seccomp RuntimeDefault" FAIL "got '${seccomp:-<empty>}'"
     fi
-    drops="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o 'jsonpath={range .spec.containers[*]}{.securityContext.capabilities.drop[*]}{"\n"}{end}{range .spec.initContainers[*]}{.securityContext.capabilities.drop[*]}{"\n"}{end}')"
-    container_count="$($KUBECTL -n "$AGENT_NS" get pod "$pod_name" -o 'jsonpath={range .spec.containers[*]}x{end}{range .spec.initContainers[*]}x{end}' | wc -c | tr -d ' ')"
-    if [ "$container_count" -ge 1 ] && [ "$(printf '%s\n' "$drops" | grep -c '^ALL$' || true)" = "$container_count" ]; then
-        record "chat: every container drops ALL" PASS "$container_count container(s)"
+    drops_ok="$(chat_pod_field "$pod_json" 'all(c.get("securityContext",{}).get("capabilities",{}).get("drop")==["ALL"] for c in d["spec"]["containers"]+d["spec"].get("initContainers",[]))')"
+    if [ "$drops_ok" = "True" ]; then
+        record "chat: every container drops ALL" PASS "containers and init containers"
     else
-        record "chat: every container drops ALL" FAIL "drops: $(printf '%s' "$drops" | tr '\n' ' ')"
+        record "chat: every container drops ALL" FAIL "a container keeps a capability"
     fi
 
-    # Turn 2: the same pod, same uid — the chat's live agent, not a new one.
+    # Between turns. A harness that keeps its process keeps its pod (the idle
+    # timeout retires it); one that exits after its turn retires the pod with
+    # the session, and the next turn starts a fresh pod on the same chat volume
+    # (ADR-0092 Decision 4). Which one happened is read from the cluster and
+    # the worker, not assumed.
+    local pod_rows persisted=0
+    pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
+    if [ "$pod_rows" = "$pod_name $pod_uid" ]; then
+        persisted=1
+        record "chat: pod outlives the turn" PASS "${pod_name} still running"
+    elif $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=400 2>/dev/null | grep -F '"agent pod session ended"' | grep -F "\"pod\":\"$pod_name\"" | grep -qF '"error":"<nil>"'; then
+        record "chat: pod retired with the harness" PASS "the harness exited 0 after its turn (pi-acp does); the pod went with the session"
+    else
+        record "chat: pod outlives the turn" FAIL "pod rows now: '$(printf '%s' "$pod_rows" | head -c 100)', and the worker logged no clean harness exit"
+        return 1
+    fi
+
+    # Turn 2 on the same chat.
     resp="$(chat_api_post "/api/v1/conversations/$cnv_id/messages" '{"prompt":"say hi again"}')"
     if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
         record "chat: second prompt accepted" FAIL "$(printf '%s' "$resp" | head -c 120)"
@@ -967,12 +982,19 @@ chat_turn_phase() {
     else
         record "chat: both turns completed" FAIL "only $completed_count completed turn event(s) in the journal"
     fi
-
-    pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
-    if [ "$pod_rows" = "$pod_name $pod_uid" ] && [ "$(printf '%s\n' "$pod_rows" | grep -c . || true)" = "1" ]; then
-        record "chat: second turn reused the same pod" PASS "${pod_name} uid ${pod_uid:0:8} unchanged"
+    local launches
+    launches="$($KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=800 2>/dev/null | grep -F '"conversation pod launch"' | grep -cF "\"conversation_id\":\"$cnv_id\"" || true)"
+    if [ "$persisted" = 1 ]; then
+        pod_rows="$($KUBECTL -n "$AGENT_NS" get pods -l "communication.dev/conversation=$cnv_id" -o 'jsonpath={range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' 2>/dev/null || true)"
+        if [ "$pod_rows" = "$pod_name $pod_uid" ] && [ "$launches" = "1" ]; then
+            record "chat: second turn reused the same pod" PASS "${pod_name} uid ${pod_uid:0:8} unchanged, one launch"
+        else
+            record "chat: second turn reused the same pod" FAIL "pod rows now: $(printf '%s' "$pod_rows" | head -c 100); launches $launches"
+        fi
+    elif [ "$launches" = "2" ]; then
+        record "chat: second turn started a fresh pod for the chat" PASS "2 conversation pod launches for $cnv_id, one per harness process"
     else
-        record "chat: second turn reused the same pod" FAIL "pod rows now: $(printf '%s' "$pod_rows" | head -c 100)"
+        record "chat: second turn started a fresh pod for the chat" FAIL "worker logged $launches conversation pod launch(es) for $cnv_id"
     fi
 
     # Evidence, as the task asks: the agent namespace's own view of its pods.

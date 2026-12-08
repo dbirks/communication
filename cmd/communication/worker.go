@@ -526,6 +526,19 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 2
 	}
 	opts.agentTransporter = transporter
+	// ADR-0092 Decision 2: before any turn is claimed this worker holds no live
+	// session, so every agent pod left in its namespace is an orphan of a
+	// worker that is gone. A failed sweep is logged, not fatal: the pods are
+	// leaks, not a correctness risk for the turns this worker is about to run.
+	if pt, ok := transporter.(*k8s.PodTransporter); ok && pt != nil {
+		sweepCtx, sweepCancel := context.WithTimeout(ctx, 30*time.Second)
+		if n, err := pt.SweepOrphans(sweepCtx); err != nil {
+			log.Warn("agent pod startup sweep failed", slog.String("error", err.Error()))
+		} else {
+			log.Info("agent pod startup sweep", slog.Int("deleted", n))
+		}
+		sweepCancel()
+	}
 
 	pool, err := openPool(ctx, opts.databaseURL, log)
 	if err != nil {

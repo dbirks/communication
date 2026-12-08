@@ -48,3 +48,19 @@ workspace volume, so a pod sees every other chat's files and the shared mirror's
 - kind (CI): a real pi chat turn runs in its own pod; a second turn reuses it; deleting the pod and sending a turn
   resumes the branch; idle timeout deletes it; the rendered spec has no token and drops all capabilities.
 - Production: `kubectl get pods -l communication.dev/conversation` shows one pod per active chat.
+
+## Implementation notes (2026-12-08)
+
+- **Pod lifetime is the live session's.** A chat pod lives as long as the ACP session the turn loop keeps for
+  the chat (idle timeout `COMMUNICATION_AGENT_POD_IDLE`, worker shutdown). Claude Code and Codex keep their
+  process between turns, so their chats keep one pod. pi-acp exits cleanly after every turn (observed in the
+  lab and in kind run 48066137759), so a pi chat gets a fresh pod per turn on the same chat volume; the turn
+  resumes from the clone and the parked branch exactly as after an eviction (Decision 4). Reusing a pod across
+  harness processes would need each launch's environment delivered to a running pod (today the pod's Secret is
+  copied once by the init container); that is not built.
+- **Startup sweep.** A starting worker deletes every pod labelled
+  `app.kubernetes.io/managed-by=communication-worker` in its agent namespace before it claims a turn. v1 runs one
+  worker per agent namespace; a second worker there would need pods labelled by owner first.
+- **Storage on Talos.** The agent namespace's PVs are `hostPath` PVs pointing at the worker's local-path
+  directories. A `local` PV is mounted by the kubelet inside its own container on Talos, where the path is an
+  empty stand-in (production chat 01a255c5 saw empty workspaces and no nono profile).
