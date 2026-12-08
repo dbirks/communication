@@ -61,9 +61,18 @@ const (
 	// reads the environment should read 0600 files it can trust).
 	InitEnv = "env"
 
-	VolumeAttempt   = "communication-attempt"
-	VolumeEnvSrc    = "communication-env-src"
-	VolumeWorkspace = "communication-workspace"
+	VolumeAttempt    = "communication-attempt"
+	VolumeEnvSrc     = "communication-env-src"
+	VolumeWorkspace  = "communication-workspace"
+	VolumeToolchains = "communication-toolchains"
+
+	// ToolchainNixPath and ToolchainDir are where the toolchain claim is
+	// mounted in the agent container (ADR-0093): the node's Nix store and the
+	// mise/devbox tree the prepared environment lives in. Each is mounted with
+	// the path's final element as subPath, so the claim's own layout names its
+	// own directories.
+	ToolchainNixPath = "/nix"
+	ToolchainDir     = "/toolchains"
 
 	// AttemptDir is the emptyDir the initContainer owns; EnvDir is the 0700
 	// directory it creates inside it and the in-pod wrapper reads from; and
@@ -157,6 +166,14 @@ type PodInput struct {
 	// path but only for the subtree the plan actually granted (ADR-0092
 	// Decision 3). Attempt pods never set it.
 	ClaimMounts []ClaimMount
+	// ToolchainClaim is COMMUNICATION_AGENT_TOOLCHAIN_PVC: the claim in the
+	// agent namespace bound to the worker node's toolchain volume (ADR-0093).
+	// When set, the pod serves /nix and /toolchains from it READ-ONLY — the
+	// agent's launch plan grants those read-only for its prepared environment,
+	// and uncoveredGrantPaths stops handing them an empty directory. Empty
+	// leaves the launcher's behaviour unchanged: no volume, no mounts, and a
+	// grant under either path still gets a pod-private emptyDir.
+	ToolchainClaim string
 	// LocalPaths are absolute paths that get a pod-private emptyDir at the same
 	// path: nono's HOME and the self-test scratch must NOT be shared with the
 	// worker (probe C-H1's refusal is per-state-root and sticky), and a grant
@@ -296,10 +313,22 @@ func (in PodInput) claimMountPaths() []string {
 func (in PodInput) volumeRoots() []string {
 	if in.ConversationID != "" {
 		// The claim roots are NOT mounted in a conversation pod, so they neither
-		// cover a path nor take part in the nesting check.
-		return append(append([]string{}, in.LocalPaths...), in.claimMountPaths()...)
+		// cover a path nor take part in the nesting check. The toolchain mounts
+		// are the pod's own in either shape, so they take part in both.
+		return append(append(append([]string{}, in.LocalPaths...), in.claimMountPaths()...), in.toolchainMountPaths()...)
 	}
-	return append(append([]string{}, in.ClaimPaths...), in.LocalPaths...)
+	return append(append(append([]string{}, in.ClaimPaths...), in.LocalPaths...), in.toolchainMountPaths()...)
+}
+
+// toolchainMountPaths is what the toolchain claim serves (ADR-0093): /nix and
+// /toolchains. Without a claim nothing is contributed — the paths are then
+// neither covered by a volume nor part of the nesting check, and a grant under
+// one of them falls through to a pod-private emptyDir as before.
+func (in PodInput) toolchainMountPaths() []string {
+	if in.ToolchainClaim == "" {
+		return nil
+	}
+	return []string{ToolchainNixPath, ToolchainDir}
 }
 
 // checkClaimMounts refuses a mount the kubelet could not honour: the mount path
@@ -552,6 +581,14 @@ func (in PodInput) volumes() []corev1.Volume {
 			},
 		})
 	}
+	if in.ToolchainClaim != "" {
+		vols = append(vols, corev1.Volume{
+			Name: VolumeToolchains,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: in.ToolchainClaim},
+			},
+		})
+	}
 	for _, p := range in.LocalPaths {
 		vols = append(vols, corev1.Volume{
 			Name: localVolumeName(p),
@@ -622,6 +659,17 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 				SubPath:   path.Base(p),
 			})
 		}
+	}
+	// The prepared environment (ADR-0093) is read-only input: it is prepared
+	// before the agent starts, and a session that could rewrite /nix or the
+	// mise tree could poison the next environment prepared on the node.
+	for _, p := range in.toolchainMountPaths() {
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      VolumeToolchains,
+			MountPath: p,
+			SubPath:   path.Base(p),
+			ReadOnly:  true,
+		})
 	}
 	for _, p := range in.LocalPaths {
 		mounts = append(mounts, corev1.VolumeMount{

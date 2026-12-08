@@ -348,6 +348,17 @@ func TestPodInputValidateRefusesTheUnshapable(t *testing.T) {
 			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
 			in.ClaimMounts = []ClaimMount{{SubPath: "workspaces/abc"}}
 		}, "claim mount paths"},
+		// ADR-0093: with the toolchain claim set, the read-only /nix and
+		// /toolchains take part in the nesting check — a local emptyDir or a
+		// claim root under either would hide part of the prepared environment.
+		{"local path under the toolchain mounts", func(in *PodInput) {
+			in.ToolchainClaim = "node-toolchains-agent-1"
+			in.LocalPaths = []string{"/sandbox-home", "/sandbox-selftest", "/nix/store"}
+		}, "sits inside mount"},
+		{"claim root under the toolchain mounts", func(in *PodInput) {
+			in.ToolchainClaim = "node-toolchains-agent-1"
+			in.ClaimPaths = []string{"/data/workspaces", "/data/repos", "/sandbox-policy", "/toolchains/mise"}
+		}, "sits inside mount"},
 	} {
 		in := sampleInput()
 		tc.mutate(&in)
@@ -377,6 +388,60 @@ func TestLocalVolumeNamesAreUniqueAndDNSLabels(t *testing.T) {
 			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
 				t.Errorf("volume name %q carries %q", n, r)
 			}
+		}
+	}
+}
+
+// ADR-0093: with a toolchain claim the pod serves the prepared environment's
+// two roots from it, read-only, at the same absolute paths the plan grants —
+// and without one the pod spec carries neither volume nor mount (unchanged).
+func TestBuildPodMountsTheToolchainClaimReadOnly(t *testing.T) {
+	in := sampleInput()
+	in.ToolchainClaim = "node-toolchains-agent-1"
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	vols := map[string]corev1.Volume{}
+	for _, v := range pod.Spec.Volumes {
+		vols[v.Name] = v
+	}
+	if v, ok := vols[VolumeToolchains]; !ok || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != "node-toolchains-agent-1" {
+		t.Fatalf("toolchain volume = %+v, want the PVC %q", vols[VolumeToolchains], "node-toolchains-agent-1")
+	}
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.MountPath] = m
+	}
+	for wantPath, wantSub := range map[string]string{ToolchainNixPath: "nix", ToolchainDir: "toolchains"} {
+		m, ok := mounts[wantPath]
+		if !ok {
+			t.Fatalf("agent container does not mount the toolchain claim at %s", wantPath)
+		}
+		if m.Name != VolumeToolchains {
+			t.Errorf("mount at %s is volume %q, want %s", wantPath, m.Name, VolumeToolchains)
+		}
+		if m.SubPath != wantSub {
+			t.Errorf("mount at %s has subPath %q, want %q (the claim holds each tree by its own name)", wantPath, m.SubPath, wantSub)
+		}
+		if !m.ReadOnly {
+			t.Errorf("mount at %s is writable: the prepared environment is read-only input", wantPath)
+		}
+	}
+
+	// Without the claim the pod spec is unchanged: no volume, no mounts.
+	pod, err = sampleInput().Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == VolumeToolchains {
+			t.Errorf("pod without a toolchain claim carries volume %s", VolumeToolchains)
+		}
+	}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeToolchains || m.MountPath == ToolchainNixPath || m.MountPath == ToolchainDir {
+			t.Errorf("pod without a toolchain claim mounts %s at %s", m.Name, m.MountPath)
 		}
 	}
 }

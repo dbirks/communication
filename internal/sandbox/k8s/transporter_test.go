@@ -1053,3 +1053,91 @@ func TestPodTransporterGrantsClaimSubtreesToAConversationPod(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0093: the prepared environment's two roots are covered by the toolchain
+// claim when one is configured, so a grant under either gets no pod-private
+// emptyDir (an empty directory where the worker verified a populated store is
+// the narrower-sandbox leak uncoveredGrantPaths exists to close). Without the
+// claim the behaviour is unchanged: both roots are uncovered.
+func TestUncoveredGrantPathsTreatsTheToolchainClaimAsCovered(t *testing.T) {
+	plan := testPlan()
+	plan.Args = append(plan.Args,
+		"--read", "/nix/store",
+		"--read", "/toolchains/mise/installs/go",
+	)
+	toolchainGrants := []string{"/nix/store", "/toolchains/mise/installs/go"}
+
+	unset := uncoveredGrantPaths(plan, testConfig())
+	for _, want := range toolchainGrants {
+		if !containsString(unset, want) {
+			t.Errorf("without a toolchain claim, %s is not uncovered: %v (an uncovered grant gets a pod-private emptyDir as before)", want, unset)
+		}
+	}
+
+	cfg := testConfig()
+	cfg.ToolchainClaim = "node-toolchains-agent-1"
+	covered := uncoveredGrantPaths(plan, cfg)
+	for _, got := range covered {
+		for _, root := range []string{ToolchainNixPath, ToolchainDir} {
+			if got == root || strings.HasPrefix(got, root+"/") {
+				t.Errorf("with a toolchain claim, %s is still uncovered: %v (the claim serves it read-only, so no emptyDir)", got, covered)
+			}
+		}
+	}
+}
+
+// Start serves the plan's toolchain grants from the claim: the created pod
+// carries the toolchain volume, the two read-only mounts, and no pod-private
+// emptyDir at the granted subtrees.
+func TestPodTransporterServesToolchainGrantsFromTheClaim(t *testing.T) {
+	fx := newTransportFixture(t)
+	cfg := testConfig()
+	cfg.ToolchainClaim = "node-toolchains-agent-1"
+	plan := testPlan()
+	plan.Args = append(plan.Args,
+		"--read", "/nix/store",
+		"--read", "/toolchains/mise/installs/go",
+	)
+	tr, err := fx.transporter(cfg).Start(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	pod, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		"att-9f2c4d6e-1a2b-4c", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("attempt pod: %v", err)
+	}
+	vols := map[string]corev1.Volume{}
+	for _, v := range pod.Spec.Volumes {
+		vols[v.Name] = v
+	}
+	if v, ok := vols[VolumeToolchains]; !ok || v.PersistentVolumeClaim == nil || v.PersistentVolumeClaim.ClaimName != "node-toolchains-agent-1" {
+		t.Errorf("toolchain volume = %+v, want the PVC %q", vols[VolumeToolchains], "node-toolchains-agent-1")
+	}
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.MountPath] = m
+	}
+	for wantPath, wantSub := range map[string]string{ToolchainNixPath: "nix", ToolchainDir: "toolchains"} {
+		m, ok := mounts[wantPath]
+		if !ok || m.Name != VolumeToolchains || m.SubPath != wantSub || !m.ReadOnly {
+			t.Errorf("toolchain mount at %s = %+v (ok=%t), want %s subPath %s read-only", wantPath, m, ok, VolumeToolchains, wantSub)
+		}
+	}
+	for _, p := range []string{"/nix/store", "/toolchains/mise/installs/go"} {
+		if m, ok := mounts[p]; ok {
+			t.Errorf("grant %s is served by a pod-private mount %+v: the claim already covers it, so it must get no emptyDir", p, m)
+		}
+	}
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

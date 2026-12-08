@@ -575,8 +575,19 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		log.Error("invalid execution-unit configuration", slog.String("error", unitErr.Error()))
 		return 2
 	}
+	// ADR-0092's idle timeout (COMMUNICATION_AGENT_POD_IDLE, a Go duration):
+	// how long a live chat session may sit between turns before the loop
+	// reaps it — under the kubernetes launcher that idle session is a pod
+	// held open. Empty takes the default; an unparseable or non-positive
+	// value is a startup error naming the variable.
+	sessionIdle, err := parseSessionIdle(os.Getenv("COMMUNICATION_AGENT_POD_IDLE"))
+	if err != nil {
+		stop()
+		log.Error("invalid chat session idle timeout", slog.String("error", err.Error()))
+		return 2
+	}
 	loop, err := worker.NewTurnLoop(
-		worker.TurnConfig{AskModeID: acpAskModeID},
+		worker.TurnConfig{AskModeID: acpAskModeID, SessionIdle: sessionIdle},
 		&postgres.TurnStore{Pool: pool},
 		&acp.Factory{
 			Runtime: &acp.Runtime{Logger: log, Transporter: opts.agentTransporter},
@@ -1572,6 +1583,7 @@ func agentPodConfig(opts workerOptions, getenv func(string) string) (k8s.Config,
 		Image:           strings.TrimSpace(getenv("COMMUNICATION_AGENT_POD_IMAGE")),
 		NodeName:        strings.TrimSpace(getenv("COMMUNICATION_AGENT_POD_NODE")),
 		Claim:           strings.TrimSpace(getenv("COMMUNICATION_AGENT_WORKSPACE_PVC")),
+		ToolchainClaim:  strings.TrimSpace(getenv("COMMUNICATION_AGENT_TOOLCHAIN_PVC")),
 		ClaimPaths:      []string{opts.workspaceRoot, opts.reposRoot, opts.policyDir},
 		LocalPaths:      []string{opts.sandboxLauncherHome},
 		SandboxHome:     opts.sandboxLauncherHome,

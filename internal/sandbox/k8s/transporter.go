@@ -64,6 +64,13 @@ type Config struct {
 	NodeName string
 	// Claim is COMMUNICATION_AGENT_WORKSPACE_PVC.
 	Claim string
+	// ToolchainClaim is COMMUNICATION_AGENT_TOOLCHAIN_PVC: the claim in the
+	// agent namespace bound to this worker's node's toolchain volume
+	// (ADR-0093) — the node's Nix store and the mise/devbox tree a prepared
+	// environment lives in. When set, the pod serves /nix and /toolchains
+	// from it read-only and uncoveredGrantPaths stops handing those paths a
+	// pod-private emptyDir; empty leaves the launcher's behaviour unchanged.
+	ToolchainClaim string
 	// ClaimPaths are this worker's roots that live on Claim (workspace root,
 	// repos root, policy dir). They are mounted at the same absolute paths.
 	ClaimPaths []string
@@ -327,6 +334,7 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		Image:           cfg.Image,
 		NodeName:        cfg.NodeName,
 		Claim:           cfg.Claim,
+		ToolchainClaim:  cfg.ToolchainClaim,
 		LocalPaths:      append(cfg.mountPaths(), uncoveredGrantPaths(plan, cfg)...),
 		SandboxHome:     cfg.SandboxHome,
 		SandboxSelfTest: cfg.SandboxSelfTest,
@@ -699,6 +707,14 @@ var grantFlags = map[string]bool{"--allow": true, "--read": true}
 func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 	covered := append(append([]string(nil), cfg.ClaimPaths...), cfg.mountPaths()...)
 	covered = append(covered, AttemptDir)
+	// With a toolchain claim set, /nix and /toolchains resolve in the pod: the
+	// claim serves them read-only (ADR-0093). Without it they would fall
+	// through to a pod-private emptyDir and the agent would see an EMPTY
+	// directory where the worker verified a populated store — the same
+	// narrower-sandbox leak the function exists to close.
+	if cfg.ToolchainClaim != "" {
+		covered = append(covered, ToolchainNixPath, ToolchainDir)
+	}
 	var out []string
 	seen := map[string]bool{}
 	var found []string

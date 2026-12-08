@@ -92,6 +92,7 @@ func connectKind(t *testing.T) *kindCluster {
 		Image:           getenv("COMMUNICATION_AGENT_POD_IMAGE"),
 		NodeName:        getenv("COMMUNICATION_AGENT_POD_NODE"),
 		Claim:           strings.TrimSpace(getenv("COMMUNICATION_AGENT_WORKSPACE_PVC")),
+		ToolchainClaim:  strings.TrimSpace(getenv("COMMUNICATION_AGENT_TOOLCHAIN_PVC")),
 		ClaimPaths:      claimPaths,
 		LocalPaths:      []string{"/sandbox-home"},
 		SandboxHome:     "/sandbox-home",
