@@ -890,3 +890,31 @@ func TestEnvPrepareArgsCarryHomeAndOverride(t *testing.T) {
 		t.Errorf("args without home/override = %q", got)
 	}
 }
+
+// A --shared clone's alternates (and the mirror's own, once) are found, made
+// absolute and kept only when they exist.
+func TestCloneAlternates(t *testing.T) {
+	root := t.TempDir()
+	mirrorObjects := filepath.Join(root, "mirror.git", "objects")
+	upstreamObjects := filepath.Join(root, "upstream.git", "objects")
+	for _, d := range []string{mirrorObjects + "/info", upstreamObjects, filepath.Join(root, "clone", ".git", "objects", "info")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "clone", ".git", "objects", "info", "alternates"), mirrorObjects+"\n# comment\n"+filepath.Join(root, "missing")+"\n")
+	write(filepath.Join(mirrorObjects, "info", "alternates"), "../../upstream.git/objects\n")
+	got := cloneAlternates(filepath.Join(root, "clone"))
+	want := []string{mirrorObjects, upstreamObjects}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("alternates = %v, want %v", got, want)
+	}
+	if got := cloneAlternates(filepath.Join(root, "nothing")); len(got) != 0 {
+		t.Errorf("a repository without alternates = %v", got)
+	}
+}

@@ -382,6 +382,15 @@ func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv 
 			grants = append(grants, wsgit.Grant{Role: wsgit.RoleScratch, Path: root})
 		}
 	}
+	// A chat clone is `git clone --shared` (ADR-0091): its objects live in the
+	// project mirror, named by objects/info/alternates. Nix fetches a flake in
+	// a git repository as git+file through libgit2, which follows the
+	// alternates, so the preparation reads them too — without the grant,
+	// production's flake preparation failed with "getting Git object ...:
+	// object not found" (chat 01a255ee).
+	for _, dir := range cloneAlternates(req.RepoDir) {
+		grants = append(grants, wsgit.Grant{Role: wsgit.RoleMirrorRead, Path: dir, AccessLevel: wsgit.AccessReadOnly})
+	}
 
 	spec := nono.LaunchSpec{
 		Profile: up.Profile(),
@@ -715,6 +724,49 @@ func toolchainRoots() []string {
 		roots = append(roots, d)
 	}
 	return roots
+}
+
+// maxAlternates bounds how many alternate object directories one clone may
+// name (and how deep the chain is followed).
+const maxAlternates = 8
+
+// cloneAlternates returns the absolute, existing object directories a
+// repository's objects/info/alternates names, following an alternate's own
+// alternates once more (a mirror may borrow too). A repository without the
+// file, or a .git that is not a directory, has none.
+func cloneAlternates(repoDir string) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(objectsDir string, depth int)
+	walk = func(objectsDir string, depth int) {
+		raw, err := os.ReadFile(filepath.Join(objectsDir, "info", "alternates"))
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			dir := strings.TrimSpace(line)
+			if dir == "" || strings.HasPrefix(dir, "#") {
+				continue
+			}
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(objectsDir, dir)
+			}
+			dir = filepath.Clean(dir)
+			if seen[dir] || len(out) >= maxAlternates {
+				continue
+			}
+			if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+				continue
+			}
+			seen[dir] = true
+			out = append(out, dir)
+			if depth < 1 {
+				walk(dir, depth+1)
+			}
+		}
+	}
+	walk(filepath.Join(repoDir, ".git", "objects"), 0)
+	return out
 }
 
 // toolchainGrants is the read-only grant set ADR-0093 adds to a unit's plan:
