@@ -1,0 +1,50 @@
+# ADR-0092 — One agent pod per chat, living for the chat
+
+- **Date:** 2026-12-08
+- **Status:** Accepted (owner goal "Dogfood", 2026-12-08: "a different container in Kubernetes for each one of the
+  agents")
+- **Owners:** David (owner), implementation orchestrator
+- **Related:** ADR-0082 (run modes; per-attempt pods over `pods/exec`), ADR-0091 (a chat's own clone), ADR-0035
+  (egress), ADR-0019 D6 (no unverified fallback), ADR-0093 (environments). Research:
+  `~/.cache/pi-orch/communication/research/{pod-code,pod-relax,pod-isolation,pods}.md`.
+
+## Context
+
+ADR-0082 built a `kubernetes` launcher: the worker creates one locked-down pod per agent attempt from the worker
+image, pinned to its node, and drives ACP over `pods/exec` stdio with nono inside the pod. It has never carried a
+real agent turn, it creates a pod per attempt (too slow and stateless for a chat), and it mounts the worker's whole
+workspace volume, so a pod sees every other chat's files and the shared mirror's write paths stay the boundary.
+
+## Decision
+
+1. **Chats get one pod per conversation.** The first turn of a chat creates the pod
+   (`communication.dev/conversation=<id>`); later turns exec into the same pod and reuse its live ACP session. Runs
+   keep ADR-0082's per-attempt pods.
+2. **Lifetime.** The pod is deleted after an idle timeout with no turn (default 30 min,
+   `COMMUNICATION_AGENT_POD_IDLE`), when the chat is archived, or when its worker shuts down. A worker that starts
+   deletes chat pods it does not own a live binding for (label selector), so nothing leaks.
+3. **Per-chat volume.** The pod mounts only its own conversation directory of the workspaces volume
+   (`subPath: conversation/<id>`, at the same absolute path the plan uses), and the project's mirror **read-only**
+   (alternates, ADR-0091). It never sees another chat's directory. Same node as the worker (`nodeName`; volumes are
+   RWO local-path).
+4. **Resume.** A pod that dies mid-chat (eviction, node restart, idle timeout) ends its turn as `interrupted`; the next
+   turn creates a new pod, re-clones and resumes the chat branch parked in the mirror (ADR-0091 D5). Uncommitted work
+   in the old clone is kept if the conversation directory survived, otherwise lost and said so in the chat.
+5. **What nono keeps inside the pod:** the egress allowlist (flannel enforces no NetworkPolicy, so nono's proxy stays
+   the network boundary), the read-only toolchain grants (ADR-0093), and read-write on the chat directory. The
+   per-path mirror commit grants and the "other chats" separation are dropped there: the pod boundary provides them.
+6. **Pod security:** `automountServiceAccountToken: false`, uid/gid 10001, `runAsNonRoot`, `drop: [ALL]`,
+   `allowPrivilegeEscalation: false`, `RuntimeDefault` seccomp, no hostPath except ADR-0093's node toolchain cache.
+   Credentials per chat in a Secret owned by the pod (ADR-0082 D5). Asserted by a unit test on the rendered spec.
+7. **Fail closed.** If the pod cannot be created or its sandbox verdict fails, the turn fails with the reason. There is
+   no fallback to a local child.
+
+## Consequences
+- Turn 1 of a chat pays pod creation (seconds) once; later turns are as fast as today.
+- Chat isolation becomes a pod boundary plus nono for egress. A runc container still shares the kernel; gVisor is
+  the next step before this is offered to other teams.
+
+## Verification
+- kind (CI): a real pi chat turn runs in its own pod; a second turn reuses it; deleting the pod and sending a turn
+  resumes the branch; idle timeout deletes it; the rendered spec has no token and drops all capabilities.
+- Production: `kubectl get pods -l communication.dev/conversation` shows one pod per active chat.

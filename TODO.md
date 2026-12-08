@@ -576,7 +576,10 @@ https://spruce-goose.beluga-wyvern.ts.net/plan/dogfood.html; research in `~/.cac
 Already landed: chats get their own git clone (ADR-0091, 237b249 + f0060ab), proven live in production.
 
 ### D1 Chat basics
-- [ ] Tool rows show the right status (no FAILED for commands that worked).
+- [x] Tool rows show the right status (no FAILED for commands that worked). — Not a bug: the row shows the harness's
+      own status. Production chat 01a25456 (all commands exit 0) shows `STATUS: COMPLETED`; the FAILED rows in chat
+      01a253b6 were real non-zero exits (`gh auth status` exits 1 when signed out, `checkout -b` failed, `ls` of a missing
+      file exits 2).
 - [ ] A follow-up can be queued while a turn runs, and is sent when the turn ends.
 - [ ] The profile's model reaches the harness (Opus vs Sonnet for Claude; pi model per profile).
 - [ ] Pending permission prompts badge every chat row (from the conversation summary, not a cached detail).
@@ -585,7 +588,7 @@ Already landed: chats get their own git clone (ADR-0091, 237b249 + f0060ab), pro
 - [ ] A chat clone copies only upstream branches, not other chats' branches.
 
 ### D2 One pod per chat
-- [ ] ADR: chat-lifetime agent pods (lifecycle, idle timeout, per-chat volume, node pinning, what nono keeps).
+- [x] ADR: chat-lifetime agent pods (lifecycle, idle timeout, per-chat volume, node pinning, what nono keeps). — ADR-0092.
 - [ ] A real chat turn runs through the kubernetes launcher in kind (CI test).
 - [ ] The pod lives for the chat with an idle timeout; a per-chat volume holds clone and HOME; a dead pod resumes
       from the parked branch.
@@ -594,7 +597,7 @@ Already landed: chats get their own git clone (ADR-0091, 237b249 + f0060ab), pro
 - [ ] Production runs chat turns in pods (GitOps, home-k8s); kubectl shows a pod per chat.
 
 ### D3 Environments
-- [ ] ADR: prepare-environment step (kinds, precedence, normalized result, Nix store per node, mise cache, grants).
+- [x] ADR: prepare-environment step (kinds, precedence, normalized result, Nix store per node, mise cache, grants). — ADR-0093.
 - [ ] Detection and precedence: mise.toml, .tool-versions (via mise), flake.nix devShell, devbox.json, devenv.nix.
 - [ ] mise kind (MISE_SAFE=1, node cache) and .tool-versions through mise.
 - [ ] Nix kinds: one store per node at /nix, single uid, no daemon, sandbox=false, substitute first, require-sigs,
