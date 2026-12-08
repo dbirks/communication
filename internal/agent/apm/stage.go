@@ -26,6 +26,7 @@
 package apm
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -299,7 +300,18 @@ func Stage(ctx context.Context, req StageRequest) (*StagedContext, error) {
 	cmd := exec.CommandContext(cctx, bin, args...) //nolint:gosec // argv only
 	cmd.Dir = req.Checkout
 	cmd.Env = apmChildEnv(req.Home)
+	// APM appends its own entries (apm_modules/) to the TRACKED .gitignore,
+	// which put a .gitignore diff in every chat's clone (production chat
+	// 01a2569e-f34f: "git status shows a .gitignore modification that was
+	// there when I started"). Snapshot it, and after the install put it back
+	// byte for byte; whatever APM added goes to .git/info/exclude instead.
+	gi := snapshotGitignore(req.Checkout)
 	out, runErr := cmd.CombinedOutput()
+	if added := gi.restore(); len(added) > 0 {
+		if err := excludeGenerated(req.Checkout, added); err != nil {
+			return nil, err
+		}
+	}
 	if runErr != nil {
 		return nil, fmt.Errorf("apm %s in %s: %w (%s)",
 			strings.Join(args, " "), req.Checkout, runErr, bounded(string(out), 400))
@@ -502,4 +514,64 @@ func firstToken(s string) string {
 		return ""
 	}
 	return strings.Fields(s)[0]
+}
+
+// gitignoreSnapshot is the checkout's top-level .gitignore as it was before
+// APM ran: its bytes, or that there was none. Only a regular file is ever
+// rewritten; a symlinked .gitignore is left alone.
+type gitignoreSnapshot struct {
+	path    string
+	content []byte
+	existed bool
+	skip    bool
+}
+
+func snapshotGitignore(checkout string) gitignoreSnapshot {
+	path := filepath.Join(checkout, ".gitignore")
+	fi, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return gitignoreSnapshot{path: path}
+	case err != nil || !fi.Mode().IsRegular():
+		return gitignoreSnapshot{path: path, skip: true}
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return gitignoreSnapshot{path: path, skip: true}
+	}
+	return gitignoreSnapshot{path: path, content: b, existed: true}
+}
+
+// restore puts the snapshot back and returns the non-empty, non-comment lines
+// the install added, for the git exclusion file. Best effort: a .gitignore
+// that is no longer a regular file is not touched.
+func (g gitignoreSnapshot) restore() []string {
+	if g.skip || g.path == "" {
+		return nil
+	}
+	fi, err := os.Lstat(g.path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	after, err := os.ReadFile(g.path)
+	if err != nil || bytes.Equal(after, g.content) {
+		return nil
+	}
+	before := map[string]bool{}
+	for _, l := range strings.Split(string(g.content), "\n") {
+		before[strings.TrimSpace(l)] = true
+	}
+	var added []string
+	for _, l := range strings.Split(string(after), "\n") {
+		l = strings.TrimSpace(l)
+		if l != "" && !strings.HasPrefix(l, "#") && !before[l] {
+			added = append(added, l)
+		}
+	}
+	if g.existed {
+		_ = os.WriteFile(g.path, g.content, fi.Mode().Perm())
+	} else {
+		_ = os.Remove(g.path)
+	}
+	return added
 }

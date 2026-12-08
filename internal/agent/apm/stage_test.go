@@ -377,3 +377,48 @@ func runGit(t *testing.T, bin, dir string, args ...string) {
 		t.Fatalf("git %v: %v (%s)", args, err, out)
 	}
 }
+
+// APM appends its entries to the TRACKED .gitignore; Stage must leave the
+// repository's .gitignore exactly as it was (or absent, if it was) and move
+// what APM added into .git/info/exclude (production chat 01a2569e-f34f saw a
+// .gitignore diff in a fresh clone).
+func TestStageKeepsTheTrackedGitignoreUnchanged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before *string
+	}{
+		{"tracked", ptr("node_modules/\n# mine\n")},
+		{"absent", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, home := newCheckout(t)
+			if tc.before != nil {
+				writeFile(t, filepath.Join(checkout, ".gitignore"), *tc.before)
+			}
+			bin, _ := writeFakeAPM(t, fakeLockBody)
+			script := readFile(t, bin)
+			script = strings.Replace(script, "echo '[+] fake-apm", "printf 'apm_modules/\\nextra-apm-cache/\\n' >> .gitignore\necho '[+] fake-apm", 1)
+			writeFile(t, bin, script)
+			if err := os.Chmod(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := Stage(t.Context(), stageRequest(checkout, home, bin, "mattpocock/skills#v1.3.1", digestOf(fakeLockBody))); err != nil {
+				t.Fatalf("Stage: %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(checkout, ".gitignore"))
+			switch {
+			case tc.before == nil && !errors.Is(err, os.ErrNotExist):
+				t.Errorf(".gitignore should not exist after staging, got %q (err %v)", got, err)
+			case tc.before != nil && string(got) != *tc.before:
+				t.Errorf(".gitignore = %q, want it unchanged %q", got, *tc.before)
+			}
+			excluded := readFile(t, filepath.Join(checkout, ".git", "info", "exclude"))
+			if !strings.Contains(excluded, "extra-apm-cache/\n") {
+				t.Errorf("APM's added .gitignore line was not moved to the exclusion file:\n%s", excluded)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
