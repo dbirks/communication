@@ -659,12 +659,18 @@ func TestVolumeIdentityRules(t *testing.T) {
 	// not the path exists, so the load-bearing assertion uses a *real*
 	// directory — one that would measure happily if the only guard were the
 	// existence check.
-	tempRoot, err := os.MkdirTemp("/tmp", t.Name()+"-temp-root-")
-	if err != nil {
+	bads := []string{"/tmp/x", "/var/tmp/x", "/dev/shm/x"}
+	if tempRoot, err := os.MkdirTemp("/tmp", t.Name()+"-temp-root-"); err == nil {
+		t.Cleanup(func() { _ = os.RemoveAll(tempRoot) })
+		bads = append([]string{tempRoot}, bads...)
+	} else if errors.Is(err, os.ErrPermission) {
+		// A sandboxed run (a Communication chat) has no writable /tmp; the
+		// missing-path refusals below still run, and CI keeps the real one.
+		t.Logf("no writable /tmp, so the existing-directory refusal is not exercised here: %v", err)
+	} else {
 		t.Fatalf("create a real temp-tree root for the refusal test: %v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(tempRoot) })
-	for _, bad := range []string{tempRoot, "/tmp/x", "/var/tmp/x", "/dev/shm/x"} {
+	for _, bad := range bads {
 		_, err := MeasureVolume(RootKindWorkspaces, bad)
 		if err == nil {
 			t.Errorf("want an error for a temp-tree storage root %q, got none", bad)
@@ -686,7 +692,7 @@ func TestVolumeIdentityRules(t *testing.T) {
 		}
 	}
 	// The same rule applies to the repos root.
-	if _, err := MeasureVolume(RootKindRepos, tempRoot); err == nil || !strings.Contains(err.Error(), "temp tree") {
+	if _, err := MeasureVolume(RootKindRepos, bads[0]); err == nil || !strings.Contains(err.Error(), "temp tree") {
 		t.Errorf("want a temp-tree refusal for a repos root, got %v", err)
 	}
 }

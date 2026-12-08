@@ -260,7 +260,7 @@ func TestNormalizeDenylist(t *testing.T) {
 		"OK_VAR":            "yes",
 	}
 	_, env := normalize(basePATH, vals)
-	want := map[string]string{"COMMUNICATION": "1", "OK_VAR": "yes"}
+	want := map[string]string{"COMMUNICATION": "1", "NIX_STORE": "/nix/store", "OK_VAR": "yes"}
 	if !reflect.DeepEqual(env, want) {
 		t.Fatalf("env = %v, want %v", env, want)
 	}
