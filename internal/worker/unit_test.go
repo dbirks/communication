@@ -596,7 +596,7 @@ func TestUnitVerifyBuildsArgvFromThePlan(t *testing.T) {
 	if strings.Index(joined, homeArg) > strings.Index(joined, "claude-agent-acp") {
 		t.Fatalf("HOME is applied after the adapter begins, so the adapter gets it as argv: %q", joined)
 	}
-	if strings.Count(joined, "HOME=")-strings.Count(joined, "XDG_") != 1 {
+	if strings.Count(joined, "HOME=")-strings.Count(joined, "XDG_")-strings.Count(joined, "GRADLE_USER_HOME=") != 1 {
 		t.Fatalf("HOME named more than once in one argv — the two-HOMEs confusion C-H1 is about: %q", joined)
 	}
 	if strings.Contains(joined, fx.svc.LauncherHome) {
