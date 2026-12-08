@@ -75,6 +75,11 @@ type UnitService struct {
 	// runs and still reports: an artifact is a record of work, and the absence of
 	// a store must not hide the work itself.
 	Artifacts ArtifactCapturer
+	// LoopbackPorts is ADR-0094's loopback grant for an allowlisted agent
+	// turn: set only when the agent runs in a network namespace of its own
+	// whose ephemeral port range is exactly this range (the kubernetes
+	// launcher's chat pods); zero grants nothing, which is the local launcher.
+	LoopbackPorts nono.PortRange
 	// EnvPrep prepares the repository's declared environment before the agent
 	// (ADR-0093): chat units with exactly one repository run it between the
 	// provider config and APM staging, before secrets are materialized, so the
@@ -1148,7 +1153,7 @@ func (s *UnitService) unitProfileFor(unitID string, envHosts []string) (*unitPro
 	if err != nil {
 		return nil, err
 	}
-	return openUnitProfile(s.PolicyDir, unitID, s.kind(), net, hosts)
+	return openUnitProfileLoopback(s.PolicyDir, unitID, s.kind(), net, hosts, s.LoopbackPorts)
 }
 
 // withEnvEgress adds a prepared environment's registry hosts to an agent-turn

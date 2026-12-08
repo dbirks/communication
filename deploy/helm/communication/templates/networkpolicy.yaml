@@ -21,8 +21,14 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/managed-by: communication-worker
+  # Ingress is listed with no rule, so it is default-deny: an agent pod takes
+  # no inbound traffic (the worker reaches it through pods/exec, which the
+  # kubelet serves, not the pod network). ADR-0094 lets a chat's tests listen on
+  # the pod's ports; this keeps such a listener unreachable from other pods
+  # wherever the CNI enforces NetworkPolicy.
   policyTypes:
     - Egress
+    - Ingress
   egress:
     # DNS has to work before any allow_domain proxy rule can, and it is the only
     # unconditional allow.

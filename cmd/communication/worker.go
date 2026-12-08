@@ -1470,6 +1470,12 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 			Bytes: artifactBytes,
 		},
 	}
+	if opts.agentTransporter != nil {
+		// ADR-0094: the kubernetes launcher's pods own their network namespace
+		// and pin its ephemeral range, so the chat's profile grants that range
+		// on loopback (local launches share the worker's namespace: no grant).
+		svc.LoopbackPorts = nono.PortRange{k8s.LoopbackPortFirst, k8s.LoopbackPortLast}
+	}
 	// APM is an interface field: a nil *APMStager assigned to it would make
 	// `svc.APM == nil` false and turn "no binary" into a panic-shaped refusal
 	// instead of the documented one, so it is set only when it exists.

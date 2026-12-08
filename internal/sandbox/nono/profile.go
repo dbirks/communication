@@ -114,6 +114,20 @@ type profileSource struct {
 type profileNetwork struct {
 	AllowDomain []string `json:"allow_domain,omitempty"`
 	DenyDomain  []string `json:"deny_domain,omitempty"`
+	// ListenPort and OpenPortRange are the loopback grant of ADR-0094: bind on
+	// port 0 (the kernel picks from the pod's ephemeral range) and connect +
+	// listen on that range. nono confines both to localhost (measured: a
+	// connect to the host's LAN address on a granted port is EACCES).
+	ListenPort    []int    `json:"listen_port,omitempty"`
+	OpenPortRange [][2]int `json:"open_port_range,omitempty"`
+}
+
+// PortRange is an inclusive TCP port range, first to last.
+type PortRange [2]int
+
+// Valid reports whether r is a non-empty range of unprivileged ports.
+func (r PortRange) Valid() bool {
+	return r[0] >= 1024 && r[0] <= r[1] && r[1] <= 65535
 }
 
 type profileMeta struct {
@@ -345,7 +359,7 @@ func resolveNetwork(kind string, net NetworkEnforcement, allow []string) (Networ
 	}
 }
 
-func profileBody(kind string, net NetworkEnforcement, allow []string) (profileSource, error) {
+func profileBody(kind string, net NetworkEnforcement, allow []string, loopback PortRange) (profileSource, error) {
 	net, hosts, err := resolveNetwork(kind, net, allow)
 	if err != nil {
 		return profileSource{}, err
@@ -375,18 +389,23 @@ func profileBody(kind string, net NetworkEnforcement, allow []string) (profileSo
 			WriteFile: append([]string(nil), deviceWrites...),
 			Allow:     append([]string(nil), profileAllows...),
 		},
-		Network: networkBody(net, hosts),
+		Network: networkBody(net, hosts, loopback),
 	}, nil
 }
 
 // networkBody renders the file's `network` member, or nil for the absent
 // (open / flag-only-denied) shape. hosts is the canonical list resolveNetwork
 // already validated, so the bytes and the tri-state claim are one computation.
-func networkBody(net NetworkEnforcement, hosts []string) *profileNetwork {
+func networkBody(net NetworkEnforcement, hosts []string, loopback PortRange) *profileNetwork {
 	if net != NetworkAllowlisted || len(hosts) == 0 {
 		return nil
 	}
-	return &profileNetwork{AllowDomain: append([]string(nil), hosts...)}
+	body := &profileNetwork{AllowDomain: append([]string(nil), hosts...)}
+	if loopback.Valid() {
+		body.ListenPort = []int{0}
+		body.OpenPortRange = [][2]int{loopback}
+	}
+	return body
 }
 
 // ProfileJSON renders the canonical bytes of a policy file. Exported because
@@ -402,7 +421,21 @@ func ProfileJSON(kind string) ([]byte, error) {
 // prints their digest, and two renderings that disagree would make that number
 // meaningless.
 func ProfileJSONNetwork(kind string, net NetworkEnforcement, allow []string) ([]byte, error) {
-	body, err := profileBody(kind, net, allow)
+	return profileJSON(kind, net, allow, PortRange{})
+}
+
+// ProfileJSONLoopback is ProfileJSONNetwork plus ADR-0094's loopback port
+// grant. The grant joins only an allowlisted agent-turn policy: an open policy
+// needs none and an egress-denied one must stay closed.
+func ProfileJSONLoopback(kind string, net NetworkEnforcement, allow []string, loopback PortRange) ([]byte, error) {
+	if kind != ProfileAgentTurn {
+		loopback = PortRange{}
+	}
+	return profileJSON(kind, net, allow, loopback)
+}
+
+func profileJSON(kind string, net NetworkEnforcement, allow []string, loopback PortRange) ([]byte, error) {
+	body, err := profileBody(kind, net, allow, loopback)
 	if err != nil {
 		return nil, err
 	}
@@ -453,14 +486,14 @@ func WriteProfile(dir, kind string) (*Profile, error) {
 // identifies the policy a unit ran under — which is precisely why the
 // DIRECTORY must be per-unit (OpenProfileSlot) and not a shared policy dir.
 func WriteProfileNetwork(dir, kind string, net NetworkEnforcement, allow []string) (*Profile, error) {
-	return writeProfileNetwork(dir, kind, net, allow)
+	return writeProfileNetwork(dir, kind, net, allow, PortRange{})
 }
 
 // writeProfileNetwork is the one materializer: the shared-name path and a unit's
 // private slot produce the same bytes, the same publish rule and the same
 // Profile, so a digest recorded for a slot launch identifies exactly the policy
 // a shared-dir launch of the same kind and axis would have produced.
-func writeProfileNetwork(dir, kind string, net NetworkEnforcement, allow []string) (*Profile, error) {
+func writeProfileNetwork(dir, kind string, net NetworkEnforcement, allow []string, loopback PortRange) (*Profile, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("sandbox: no directory to write profile %s into", kind)
 	}
@@ -468,7 +501,7 @@ func writeProfileNetwork(dir, kind string, net NetworkEnforcement, allow []strin
 	if err != nil {
 		return nil, err
 	}
-	data, err := ProfileJSONNetwork(kind, net, hosts)
+	data, err := ProfileJSONLoopback(kind, net, hosts, loopback)
 	if err != nil {
 		return nil, err
 	}
@@ -615,7 +648,17 @@ func (s *ProfileSlot) WriteNetwork(kind string, net NetworkEnforcement, allow []
 	if s == nil || s.dir == "" {
 		return nil, fmt.Errorf("sandbox: no profile slot to write %s into", kind)
 	}
-	return writeProfileNetwork(s.dir, kind, net, allow)
+	return writeProfileNetwork(s.dir, kind, net, allow, PortRange{})
+}
+
+// WriteNetworkLoopback is WriteNetwork plus ADR-0094's loopback port grant,
+// for a launch whose network namespace is the agent's own (a chat pod, whose
+// ephemeral port range is set to exactly this range).
+func (s *ProfileSlot) WriteNetworkLoopback(kind string, net NetworkEnforcement, allow []string, loopback PortRange) (*Profile, error) {
+	if s == nil || s.dir == "" {
+		return nil, fmt.Errorf("sandbox: no profile slot to write %s into", kind)
+	}
+	return writeProfileNetwork(s.dir, kind, net, allow, loopback)
 }
 
 // Close removes the slot and everything in it. It removes only a directory this

@@ -58,6 +58,12 @@ func (u *unitProfile) Profile() *nono.Profile {
 // proven is refused before this unit has launched its verification probe,
 // rather than after.
 func openUnitProfile(policyDir, unitID, kind string, net nono.NetworkEnforcement, allow []string) (*unitProfile, error) {
+	return openUnitProfileLoopback(policyDir, unitID, kind, net, allow, nono.PortRange{})
+}
+
+// openUnitProfileLoopback is openUnitProfile with ADR-0094's loopback port
+// grant (a zero range grants nothing).
+func openUnitProfileLoopback(policyDir, unitID, kind string, net nono.NetworkEnforcement, allow []string, loopback nono.PortRange) (*unitProfile, error) {
 	if policyDir == "" {
 		return nil, errors.New("worker: no policy directory is configured, so the " + kind + " profile cannot be materialized (ADR-0009 D4 requires -p <path>: with CLI flags alone, nono mixes its built-in default profile in, and that default is what writes /tmp)")
 	}
@@ -65,7 +71,7 @@ func openUnitProfile(policyDir, unitID, kind string, net nono.NetworkEnforcement
 	if err != nil {
 		return nil, err
 	}
-	prof, err := slot.WriteNetwork(kind, net, allow)
+	prof, err := slot.WriteNetworkLoopback(kind, net, allow, loopback)
 	if err != nil {
 		// Nothing was launched under it, so the slot is already dead.
 		_ = slot.Close()

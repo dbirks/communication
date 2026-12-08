@@ -697,6 +697,11 @@ func (in PodInput) Pod() (*corev1.Pod, error) {
 					// landlock + seccomp syscalls nono needs.
 					Type: corev1.SeccompProfileTypeRuntimeDefault,
 				},
+				// ADR-0094: the pod's ephemeral ports are exactly the range the
+				// agent's nono profile grants on loopback, so a test's
+				// listen(":0") lands on a port the sandbox lets it connect to.
+				// ip_local_port_range is a namespaced safe sysctl.
+				Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ip_local_port_range", Value: LoopbackPortRangeValue()}},
 			},
 			InitContainers: []corev1.Container{in.envInit()},
 			Containers: []corev1.Container{{
@@ -1000,6 +1005,19 @@ func coveredPath(p string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// LoopbackPortFirst and LoopbackPortLast bound an agent pod's ephemeral port
+// range (ADR-0094); the worker grants the same range on loopback in the chat's
+// nono profile.
+const (
+	LoopbackPortFirst = 40000
+	LoopbackPortLast  = 40999
+)
+
+// LoopbackPortRangeValue is the ip_local_port_range sysctl value.
+func LoopbackPortRangeValue() string {
+	return fmt.Sprintf("%d %d", LoopbackPortFirst, LoopbackPortLast)
 }
 
 func boolPtr(b bool) *bool    { return &b }
