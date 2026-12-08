@@ -119,10 +119,18 @@ func (h *handle) ProtocolVersion() int { return h.protocolVersion }
 
 // Stderr returns the last bytes the agent wrote to stderr (bounded ring).
 func (h *handle) Stderr() string {
-	if h.stderr == nil {
-		return ""
+	if h.stderr != nil {
+		return h.stderr.String()
 	}
-	return h.stderr.String()
+	// A transport without the local ring (a kubernetes pod exec) still
+	// offers its own bounded stderr snapshot through the Transport seam.
+	if h.transport != nil {
+		if r := h.transport.Stderr(); r != nil {
+			b, _ := io.ReadAll(io.LimitReader(r, 64*1024))
+			return string(b)
+		}
+	}
+	return ""
 }
 
 // Events returns the normalized event stream (buffered, capacity 1024).
