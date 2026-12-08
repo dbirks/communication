@@ -538,13 +538,18 @@ func (t *PodTransporter) verifyPod(ctx context.Context, cfg Config, pod string) 
 	ctx, cancel := context.WithTimeout(ctx, cfg.VerifyTimeout)
 	defer cancel()
 	var out bytes.Buffer
+	probeErr := newCapture(maxStderrBytes)
 	err := t.streamToPod(ctx, cfg.Namespace, pod, VerifyCommand, remotecommand.StreamOptions{
 		Stdout: &out,
-		Stderr: newCapture(maxStderrBytes),
+		Stderr: probeErr,
 		Tty:    false,
 	})
 	if err != nil {
-		return denial(acp.StagePodVerify, "exec_failed", fmt.Sprintf("the attempt pod's sandbox probe could not run: %s", bounded(err.Error(), 512)))
+		// The probe's own stderr says which step stalled (Landlock probe, the
+		// filesystem self-test or the TCP self-test); without it a timeout here
+		// reads the same whatever hung.
+		return denial(acp.StagePodVerify, "exec_failed", fmt.Sprintf("the attempt pod's sandbox probe could not run: %s; probe stderr: %s; stdout: %s",
+			bounded(err.Error(), 512), bounded(strings.TrimSpace(string(probeErr.snapshot())), 1024), bounded(strings.TrimSpace(out.String()), 512)))
 	}
 	verdict, perr := ParseVerdict(out.Bytes())
 	if perr != nil {

@@ -84,6 +84,13 @@ func podVerify(ctx context.Context, p podSandboxProber, scratch string, timeout 
 		v.Detail = "sandbox self-test scratch " + scratch + ": " + err.Error()
 		return v
 	}
+	start := time.Now()
+	step := func(name string) {
+		if stderr != nil {
+			fmt.Fprintf(stderr, "pod-verify: %s (t+%s)\n", name, time.Since(start).Round(time.Millisecond))
+		}
+	}
+	step("landlock probe")
 	caps, err := p.Probe(ctx)
 	if err != nil {
 		v.Detail = "sandbox probe: " + err.Error()
@@ -94,6 +101,7 @@ func podVerify(ctx context.Context, p podSandboxProber, scratch string, timeout 
 		v.Detail = "probe reports no Landlock filesystem support: " + strings.Join(caps.Notes, "; ")
 		return v
 	}
+	step("filesystem self-test")
 	observed, err := p.SelfTest(ctx, scratch, timeout)
 	if err != nil {
 		v.Detail = "sandbox enforcement self-test: " + err.Error()
@@ -103,6 +111,7 @@ func podVerify(ctx context.Context, p podSandboxProber, scratch string, timeout 
 		v.Detail = "sandbox enforcement self-test did not observe a live denial"
 		return v
 	}
+	step("tcp self-test")
 	tcp, err := p.TCPConnectSelfTest(ctx, scratch, timeout)
 	if err != nil {
 		v.Detail = "agent-turn TCP probe could not run: " + err.Error()
@@ -115,6 +124,7 @@ func podVerify(ctx context.Context, p podSandboxProber, scratch string, timeout 
 		v.Detail = "agent-turn TCP probe: classification=" + tcp.Classification + " errno=" + tcp.Errno + " detail=" + boundedOneLine(tcp.Detail)
 		return v
 	}
+	step("done")
 	v.Verified = true
 	v.Detail = fmt.Sprintf("nono %s; landlock abi v%d; filesystem denial observed; tcp ok", caps.Version, v.LandlockABI)
 	return v
