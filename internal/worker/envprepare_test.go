@@ -873,8 +873,8 @@ func TestEnvPrepareGcRootSandboxedLaunchCarriesFlag(t *testing.T) {
 // worker detected (a repository set to flake must not re-detect mise.toml) in
 // the chat's own home (nono's launcher home is not granted).
 func TestEnvPrepareArgsCarryHomeAndOverride(t *testing.T) {
-	got := strings.Join(envPrepareArgs(EnvRequest{RepoDir: "/w/repo", Home: "/w/home", Override: "flake"}), " ")
-	if want := "env-prepare --repo /w/repo --home /w/home --override flake"; got != want {
+	got := strings.Join(envPrepareArgs(EnvRequest{RepoDir: "/w/repo", Home: "/w/home", Scratch: "/w/scratch", Override: "flake"}), " ")
+	if want := "env-prepare --repo /w/repo --home /w/home --tmpdir /w/scratch --override flake"; got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}
 	if got := strings.Join(envPrepareArgs(EnvRequest{RepoDir: "/w/repo"}), " "); got != "env-prepare --repo /w/repo" {

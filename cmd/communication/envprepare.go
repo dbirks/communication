@@ -45,6 +45,11 @@ var miseEgressHosts = []string{
 	"go.dev",
 	"dl.google.com",
 	"registry.npmjs.org",
+	// mise verifies aqua-installed tools' attestations against the sigstore
+	// TUF root (environments run 48055274632: "tuf-repo-cdn.sigstore.dev ...
+	// tunnel error").
+	"tuf-repo-cdn.sigstore.dev",
+	"rekor.sigstore.dev",
 }
 
 // nixEgressHosts are the download hosts the nix-based kinds need.
@@ -216,34 +221,44 @@ func writeEnvResult(stdout io.Writer, res environment.Result) int {
 	return 0
 }
 
-// applyEnvPrepareHome takes `--home <abs dir>` out of args and makes it the
-// tools' HOME, dropping the XDG overrides so their state, data and cache
-// default under it. The worker passes the chat's own home: inside the sandbox
-// the process HOME is nono's launcher home, which is deliberately not granted
-// (probe C-H1), so mise, devenv and devbox failed creating ~/.local there
-// (environments run 48053728958, "Permission denied").
+// applyEnvPrepareHome takes `--home <abs dir>` and `--tmpdir <abs dir>` out
+// of args and makes them the tools' HOME and TMPDIR, dropping the XDG
+// overrides so their state, data and cache default under the home. The
+// worker passes the chat's own home and the unit's scratch: inside the
+// sandbox nono replaces both with its launcher's, which are deliberately not
+// granted (probe C-H1), so mise, devenv and devbox failed creating ~/.local
+// (environments run 48053728958) and devenv failed creating /tmp/devenv-*
+// (run 48055274632), both "Permission denied".
 func applyEnvPrepareHome(args []string) ([]string, error) {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		var home string
+		var flag, val string
 		switch {
-		case a == "--home":
+		case a == "--home" || a == "--tmpdir":
 			if i+1 >= len(args) {
-				return nil, fmt.Errorf("flag --home needs a value")
+				return nil, fmt.Errorf("flag %s needs a value", a)
 			}
+			flag, val = a, args[i+1]
 			i++
-			home = args[i]
 		case strings.HasPrefix(a, "--home="):
-			home = strings.TrimPrefix(a, "--home=")
+			flag, val = "--home", strings.TrimPrefix(a, "--home=")
+		case strings.HasPrefix(a, "--tmpdir="):
+			flag, val = "--tmpdir", strings.TrimPrefix(a, "--tmpdir=")
 		default:
 			out = append(out, a)
 			continue
 		}
-		if !filepath.IsAbs(home) || filepath.Clean(home) != home {
-			return nil, fmt.Errorf("--home must be an absolute, clean path, got %q", home)
+		if !filepath.IsAbs(val) || filepath.Clean(val) != val {
+			return nil, fmt.Errorf("%s must be an absolute, clean path, got %q", flag, val)
 		}
-		if err := os.Setenv("HOME", home); err != nil {
+		if flag == "--tmpdir" {
+			if err := os.Setenv("TMPDIR", val); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := os.Setenv("HOME", val); err != nil {
 			return nil, err
 		}
 		for _, x := range []string{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
@@ -521,17 +536,67 @@ func nixStoreVersions(pathEntries []string) map[string]string {
 		}
 		dir := filepath.Dir(e)
 		if !strings.HasPrefix(dir, "/nix/store/") {
+			// A profile's bin (devbox's .devbox/nix/profile/default/bin) is
+			// a directory of symlinks into the packages' store paths
+			// (environments run 48055274632 reported only the stdenv).
+			for _, sp := range profileStorePaths(e) {
+				addStoreVersion(versions, sp)
+			}
 			continue
 		}
-		name, version, ok := splitStoreName(filepath.Base(dir))
+		addStoreVersion(versions, filepath.Base(dir))
+	}
+	return versions
+}
+
+func addStoreVersion(versions map[string]string, storeName string) {
+	name, version, ok := splitStoreName(storeName)
+	if !ok {
+		return
+	}
+	if _, exists := versions[name]; !exists {
+		versions[name] = version
+	}
+}
+
+// nixStoreDir is where profile links must land; a var so a test can point it
+// at a temporary store.
+var nixStoreDir = "/nix/store"
+
+// maxProfileEntries bounds how many entries of one profile bin are resolved.
+const maxProfileEntries = 2000
+
+// profileStorePaths resolves each entry of a bin directory outside the store
+// and returns the store directory names ("<hash>-<name>-<version>") they
+// land in, in directory order, without duplicates. Best effort: unreadable
+// directories and dangling links are skipped.
+func profileStorePaths(binDir string) []string {
+	ents, err := os.ReadDir(binDir)
+	if err != nil {
+		return nil
+	}
+	if len(ents) > maxProfileEntries {
+		ents = ents[:maxProfileEntries]
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, ent := range ents {
+		target, err := filepath.EvalSymlinks(filepath.Join(binDir, ent.Name()))
+		if err != nil {
+			continue
+		}
+		rest, ok := strings.CutPrefix(target, nixStoreDir+"/")
 		if !ok {
 			continue
 		}
-		if _, exists := versions[name]; !exists {
-			versions[name] = version
+		storeName, _, _ := strings.Cut(rest, "/")
+		if storeName == "" || seen[storeName] {
+			continue
 		}
+		seen[storeName] = true
+		out = append(out, storeName)
 	}
-	return versions
+	return out
 }
 
 // splitStoreName splits a store directory name "<hash>-<name>-<version>" at

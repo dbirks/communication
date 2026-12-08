@@ -66,6 +66,8 @@ var defaultEnvEgressHosts = []string{
 	"go.dev",
 	"dl.google.com",
 	"registry.npmjs.org",
+	"tuf-repo-cdn.sigstore.dev",
+	"rekor.sigstore.dev",
 	"cache.nixos.org",
 	"api.github.com",
 	"codeload.github.com",
@@ -890,6 +892,9 @@ func envPrepareArgs(req EnvRequest) []string {
 	args := []string{"env-prepare", "--repo", req.RepoDir}
 	if req.Home != "" {
 		args = append(args, "--home", req.Home)
+	}
+	if req.Scratch != "" {
+		args = append(args, "--tmpdir", req.Scratch)
 	}
 	if o := strings.TrimSpace(req.Override); o != "" {
 		args = append(args, "--override", o)

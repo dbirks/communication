@@ -569,8 +569,9 @@ func TestScrubbedEnvKeepsTheSandboxProxy(t *testing.T) {
 // TestApplyEnvPrepareHome: --home becomes the tools' HOME and leaves argv.
 func TestApplyEnvPrepareHome(t *testing.T) {
 	t.Setenv("HOME", "/launcher-home")
+	t.Setenv("TMPDIR", "/tmp")
 	t.Setenv("XDG_STATE_HOME", "/launcher-home/.local/state")
-	rest, err := applyEnvPrepareHome([]string{"--repo", "/r", "--home", "/chat/home", "--override", "flake"})
+	rest, err := applyEnvPrepareHome([]string{"--repo", "/r", "--home", "/chat/home", "--tmpdir", "/unit/scratch", "--override", "flake"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,10 +581,54 @@ func TestApplyEnvPrepareHome(t *testing.T) {
 	if os.Getenv("HOME") != "/chat/home" {
 		t.Errorf("HOME = %q", os.Getenv("HOME"))
 	}
+	if os.Getenv("TMPDIR") != "/unit/scratch" {
+		t.Errorf("TMPDIR = %q", os.Getenv("TMPDIR"))
+	}
 	if _, ok := os.LookupEnv("XDG_STATE_HOME"); ok {
 		t.Errorf("XDG_STATE_HOME still set")
 	}
 	if _, err := applyEnvPrepareHome([]string{"--home", "relative"}); err == nil {
 		t.Errorf("a relative --home was accepted")
+	}
+	if _, err := applyEnvPrepareHome([]string{"--tmpdir", "tmp"}); err == nil {
+		t.Errorf("a relative --tmpdir was accepted")
+	}
+}
+
+
+// TestProfileBinVersions: a devbox-style profile bin of symlinks into the
+// store yields the packages' versions (environments run 48055274632).
+func TestProfileBinVersions(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "store")
+	old := nixStoreDir
+	nixStoreDir = store
+	t.Cleanup(func() { nixStoreDir = old })
+	for _, f := range []string{"abc-go-1.27.4/share/go/bin/go", "def-nodejs-24.22.3/bin/node", "def-nodejs-24.22.3/bin/npm"} {
+		p := filepath.Join(store, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := filepath.Join(root, "repo", ".devbox", "nix", "profile", "default", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"go":   "abc-go-1.27.4/share/go/bin/go",
+		"node": "def-nodejs-24.22.3/bin/node",
+		"npm":  "def-nodejs-24.22.3/bin/npm",
+	} {
+		if err := os.Symlink(filepath.Join(store, target), filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Symlink(filepath.Join(root, "missing"), filepath.Join(bin, "dangling"))
+	got := nixStoreVersions([]string{bin, "/usr/bin"})
+	if got["go"] != "1.27.4" || got["nodejs"] != "24.22.3" || len(got) != 2 {
+		t.Errorf("versions = %v", got)
 	}
 }
