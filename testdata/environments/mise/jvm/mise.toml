@@ -1,0 +1,5 @@
+# JVM fixture (ADR-0093 D5): Temurin 25 (current LTS) and Gradle 9.9.3, and
+# NOTHING else. No hooks, no env sources.
+[tools]
+java = "temurin-25"
+gradle = "9.9.3"

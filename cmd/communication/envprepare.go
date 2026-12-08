@@ -41,6 +41,10 @@ var miseEgressHosts = []string{
 	"objects.githubusercontent.com",
 	"release-assets.githubusercontent.com",
 	"mise-versions.jdx.dev",
+	// mise's core java backend reads its JDK index (vendor, version, URL,
+	// checksum) from here; the JDK itself comes from the vendor's GitHub
+	// releases (Temurin) through the github hosts above.
+	"mise-java.jdx.dev",
 	"nodejs.org",
 	"go.dev",
 	"dl.google.com",

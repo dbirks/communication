@@ -27,10 +27,26 @@ var toolEgressHosts = map[string][]string{
 	"cargo":   {"index.crates.io", "static.crates.io"},
 	"ruby":    {"rubygems.org", "index.rubygems.org"},
 	"bundler": {"rubygems.org", "index.rubygems.org"},
+	// The JVM row: Maven Central for dependencies, the Gradle plugin portal
+	// (which redirects artifact downloads to plugins-artifacts), and the
+	// Gradle wrapper's distribution hosts.
+	"java":   jvmHosts,
+	"gradle": jvmHosts,
+	"maven":  jvmHosts,
+	"kotlin": jvmHosts,
+}
+
+var jvmHosts = []string{
+	"repo.maven.apache.org",
+	"repo1.maven.org",
+	"plugins.gradle.org",
+	"plugins-artifacts.gradle.org",
+	"services.gradle.org",
+	"downloads.gradle.org",
 }
 
 // toolFamily folds a resolved tool name onto its table row: nixpkgs variants
-// ("nodejs-slim", "python3", "python3.12") share their family's registries.
+// ("nodejs-slim", "python3", "openjdk", "gradle-unwrapped") share their family's registries.
 func toolFamily(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch {
@@ -40,6 +56,13 @@ func toolFamily(name string) string {
 		return "python"
 	case strings.HasPrefix(name, "rust"):
 		return "rust"
+	case strings.HasPrefix(name, "openjdk"), strings.HasPrefix(name, "jdk"),
+		strings.HasPrefix(name, "temurin"), strings.HasPrefix(name, "zulu"),
+		strings.HasPrefix(name, "corretto"):
+		// nixpkgs "openjdk-25.0.1+8", devbox "jdk25", mise "java".
+		return "java"
+	case strings.HasPrefix(name, "gradle"):
+		return "gradle"
 	}
 	return name
 }

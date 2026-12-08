@@ -1,0 +1,11 @@
+// JVM fixture build (ADR-0093 D5): the java core plugin only, no repositories
+// and no dependencies, so `gradle build --offline` needs nothing from the
+// network once Gradle itself is installed.
+plugins {
+    id 'java'
+}
+
+tasks.register('hello', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'demo.Hello'
+}

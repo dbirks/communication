@@ -5,6 +5,11 @@ import (
 	"testing"
 )
 
+var jvmWant = []string{
+	"downloads.gradle.org", "plugins-artifacts.gradle.org", "plugins.gradle.org",
+	"repo.maven.apache.org", "repo1.maven.org", "services.gradle.org",
+}
+
 func TestAgentEgressHosts(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -16,6 +21,9 @@ func TestAgentEgressHosts(t *testing.T) {
 			[]string{"proxy.golang.org", "registry.npmjs.org", "sum.golang.org"}},
 		{"devbox nodejs-slim", map[string]string{"nodejs-slim": "24.22.3"}, []string{"registry.npmjs.org"}},
 		{"python3 variant", map[string]string{"python3": "3.12.1"}, []string{"files.pythonhosted.org", "pypi.org"}},
+		{"mise java+gradle", map[string]string{"java": "temurin-25.0.5+11", "gradle": "9.9.3"}, jvmWant},
+		{"nix openjdk+gradle", map[string]string{"openjdk": "25.0.1+8", "gradle": "9.9.3"}, jvmWant},
+		{"devbox jdk25 alone", map[string]string{"jdk25": "25.0.1"}, jvmWant},
 		{"unknown tools add nothing", map[string]string{"evil.example.com": "1", "jq": "1.7"}, nil},
 	}
 	for _, c := range cases {

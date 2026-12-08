@@ -1,0 +1,5 @@
+# Pin nixpkgs to the same commit the flake fixtures use, so the fixture
+# resolves the same store paths from cache.nixos.org.
+inputs:
+  nixpkgs:
+    url: github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c
