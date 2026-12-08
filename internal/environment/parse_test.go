@@ -312,3 +312,21 @@ func TestEnvNameAndCredentialPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeNeverTrustsAnAnswersGrantsOrEnv(t *testing.T) {
+	in := Result{
+		PathEntries:  []string{"/toolchains/mise/installs/go/1.27/bin", "relative/bin", "/a:/b", "/nix/store/x-go-1.27/bin"},
+		Env:          map[string]string{"GOFLAGS": "-mod=mod", "GITHUB_TOKEN": "x", "LD_PRELOAD": "/x.so", "PATH": "/evil", "bad-name": "1"},
+		ReadOnlyDirs: []string{"/data/workspaces", "/"},
+	}
+	out := Sanitize(in, "/toolchains")
+	if !reflect.DeepEqual(out.PathEntries, []string{"/toolchains/mise/installs/go/1.27/bin", "/nix/store/x-go-1.27/bin"}) {
+		t.Errorf("PathEntries = %v", out.PathEntries)
+	}
+	if !reflect.DeepEqual(out.Env, map[string]string{"GOFLAGS": "-mod=mod"}) {
+		t.Errorf("Env = %v", out.Env)
+	}
+	if !reflect.DeepEqual(out.ReadOnlyDirs, []string{"/toolchains/mise/installs/go/1.27", "/nix/store"}) {
+		t.Errorf("ReadOnlyDirs = %v, want recomputed toolchain dirs only", out.ReadOnlyDirs)
+	}
+}

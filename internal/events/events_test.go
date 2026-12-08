@@ -299,6 +299,8 @@ func m2Types() []struct {
 		{TypeConversationTurnInterrupted, "conversation.turn.interrupted", TurnInterruptedPayload{}},
 		{TypeConversationMailAsked, "conversation.mail.asked", MailAskedPayload{}},
 		{TypeConversationMailAnswered, "conversation.mail.answered", MailAnsweredPayload{}},
+		{TypeConversationEnvironmentPrepared, "conversation.environment.prepared", EnvironmentPreparedPayload{}},
+		{TypeConversationEnvironmentFailed, "conversation.environment.failed", EnvironmentFailedPayload{}},
 		{TypeAgentSessionConnected, "agent.session.connected", SessionConnectedPayload{}},
 		{TypeAgentSessionDisconnected, "agent.session.disconnected", SessionDisconnectedPayload{}},
 	}
@@ -402,6 +404,13 @@ func TestM2PayloadFieldNames(t *testing.T) {
 			"answer", "conversation_id", "from_conversation_id", "launcher_id", "link_id",
 			"reason", "repo", "state", "to_conversation_id",
 		},
+		"EnvironmentPreparedPayload": {
+			"cached", "conversation_id", "duration_ms", "file", "kind", "log_tail",
+			"turn_id", "versions",
+		},
+		"EnvironmentFailedPayload": {
+			"conversation_id", "error", "file", "kind", "log_tail", "turn_id",
+		},
 		"SessionConnectedPayload": {
 			"acp_session_id", "agent_capabilities", "binding_id", "conversation_id", "launcher_id",
 			"launcher_version", "protocol_version", "session_origin", "worker_id",
@@ -482,6 +491,15 @@ func TestM2PayloadFieldNames(t *testing.T) {
 		"MailAnsweredPayload": MailAnsweredPayload{
 			ConversationID: "c-1", LinkID: "l-1", FromConversationID: "c-1", ToConversationID: "c-2",
 			Repo: "api", State: MailStateAnswered, Answer: "handlers/search.go", Reason: "n/a", LauncherID: "codex",
+		},
+		"EnvironmentPreparedPayload": EnvironmentPreparedPayload{
+			ConversationID: "c-1", TurnID: "t-1", Kind: "mise", File: "mise.toml",
+			Versions: map[string]string{"node": "22.14.0"}, Cached: false, DurationMS: 42100,
+			LogTail: []string{"installed node 22.14.0"},
+		},
+		"EnvironmentFailedPayload": EnvironmentFailedPayload{
+			ConversationID: "c-1", TurnID: "t-1", Kind: "flake", File: "flake.nix",
+			Error: "nix print-dev-env exited 1", LogTail: []string{"error: build failed"},
 		},
 		"SessionConnectedPayload": SessionConnectedPayload{
 			ConversationID: "c-1", BindingID: "b-1", WorkerID: "w-1", ACPSessionID: "s-1", ProtocolVersion: 1,

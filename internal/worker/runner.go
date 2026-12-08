@@ -211,6 +211,12 @@ func (l *TurnLoop) runTurn(ctx context.Context, c Claim) {
 	}
 
 	l.finish(base, c, rt, outcome, errors.Is(promptErr, context.Canceled) || rt.lostLease.Load())
+	// ADR-0092: the turn just used this session — refresh its idle stamp
+	// (after the terminal state write) so the reap timer counts only the
+	// time the session sits unused.
+	if !rt.lostLease.Load() {
+		sess.lastUsed.Store(l.nowFn().UnixNano())
+	}
 
 	if len(rejected) > 0 && !rt.lostLease.Load() {
 		l.mailNotice(base, c.ConversationID, MailRejectionPrompt(rejected), c.SubmittedBy)

@@ -34,6 +34,11 @@ const (
 	// is ten and the operator can move it with COMMUNICATION_WORKER_PERMISSION_TTL.
 	DefaultPermissionTTL  = 10 * time.Minute
 	DefaultPermissionPoll = 500 * time.Millisecond
+	// DefaultSessionIdle is how long a live agent session may sit between
+	// turns before the loop reaps it (ADR-0092 idle timeout): under the
+	// kubernetes launcher an idle session is a pod held open, so an unused
+	// conversation is reclaimed and its next turn starts a new session.
+	DefaultSessionIdle = 30 * time.Minute
 	// DefaultMaxChunkBytes bounds one conversation.message.agent row; a
 	// longer flush is split into ordered chunks.
 	DefaultMaxChunkBytes = 8 * 1024
@@ -58,6 +63,12 @@ type TurnConfig struct {
 	PermissionPoll  time.Duration
 	MaxChunkBytes   int
 	MaxPreviewBytes int
+
+	// SessionIdle bounds how long a live agent session may sit between
+	// turns before reapIdle closes it (ADR-0092); the next turn on the
+	// conversation simply starts a new session through sessionFor. The
+	// zero value takes DefaultSessionIdle.
+	SessionIdle time.Duration
 
 	// AskModeID maps a launcher id to the session mode that makes it send
 	// permission requests (the launcher registry's knowledge, injected so
@@ -144,6 +155,9 @@ func (c TurnConfig) withDefaults() TurnConfig {
 	if c.PermissionPoll <= 0 {
 		c.PermissionPoll = DefaultPermissionPoll
 	}
+	if c.SessionIdle <= 0 {
+		c.SessionIdle = DefaultSessionIdle
+	}
 	if c.MaxChunkBytes <= 0 {
 		c.MaxChunkBytes = DefaultMaxChunkBytes
 	}
@@ -178,6 +192,9 @@ type TurnLoop struct {
 	liveUnits map[string]*Unit
 
 	clock Clock
+	// nowFn is the wall clock for the idle-session reap (ADR-0092);
+	// tests inject a deterministic source via WithTurnNow.
+	nowFn func() time.Time
 	log   *slog.Logger
 
 	// wake is optional journal-traffic notification (LISTEN); nil falls
@@ -242,6 +259,18 @@ func WithTurnClock(c Clock) TurnOption {
 	}
 }
 
+// WithTurnNow replaces the wall clock used by the idle-session reap
+// (ADR-0092); tests advance it to drive the idle timeout deterministically.
+// It is a separate source from the Clock (which only offers After) and from
+// runner.go's now() (whose tests pin TTLs, not times).
+func WithTurnNow(f func() time.Time) TurnOption {
+	return func(l *TurnLoop) {
+		if f != nil {
+			l.nowFn = f
+		}
+	}
+}
+
 // WithTurnLogger replaces the loop logger; nil keeps slog.Default.
 func WithTurnLogger(l *slog.Logger) TurnOption {
 	return func(t *TurnLoop) {
@@ -293,6 +322,7 @@ func NewTurnLoop(cfg TurnConfig, store TurnStore, spawn domain.AgentSessionFacto
 		spawn:  spawn,
 		work:   work,
 		clock:  realClock{},
+		nowFn:  time.Now,
 		log:    slog.Default(),
 		idFn:   workerID,
 		live:   map[string]*liveSession{},
@@ -377,7 +407,9 @@ func (l *TurnLoop) Start(ctx context.Context) error {
 			continue
 		}
 
-		// Idle: wait for the next claim tick, a wake-up, or shutdown.
+		// Idle: reclaim live sessions that have sat past SessionIdle
+		// (ADR-0092), then wait for the next claim tick, a wake-up or shutdown.
+		l.reapIdle(ctx)
 		timer := l.clock.After(l.cfg.ClaimInterval)
 		select {
 		case <-ctx.Done():
@@ -454,6 +486,39 @@ func (l *TurnLoop) stopping() bool {
 // Completed turns this loop finished (integration tests poll it).
 func (l *TurnLoop) turnsCompleted() int64 { return l.turnsDone.Load() }
 
+// reapIdle closes live sessions that have sat unused for longer than
+// SessionIdle (ADR-0092 idle timeout): under the kubernetes launcher an
+// idle session is a pod held open, so the worker reclaims it and the next
+// turn on the conversation simply starts a new session through sessionFor.
+// It runs from the claim loop's idle branch, when no turn of this loop is
+// in flight; the in-flight turn's session is excluded anyway, for safety.
+func (l *TurnLoop) reapIdle(ctx context.Context) {
+	if l.cfg.SessionIdle <= 0 {
+		return
+	}
+	now := l.nowFn().UnixNano()
+	l.mu.Lock()
+	var victims []*liveSession
+	for id, s := range l.live {
+		last := s.lastUsed.Load()
+		if last == 0 || now-last < int64(l.cfg.SessionIdle) {
+			continue
+		}
+		if rt := l.cur.Load(); rt != nil && rt.sessionLoad() == s {
+			continue
+		}
+		delete(l.live, id)
+		victims = append(victims, s)
+	}
+	l.mu.Unlock()
+	for _, s := range victims {
+		l.log.Info("live session closed after idle",
+			slog.String("conversation_id", s.conversationID),
+			slog.Duration("idle", time.Duration(now-s.lastUsed.Load())))
+		l.closeSession(ctx, s, "idle")
+	}
+}
+
 // liveSession is one agent instance kept alive across turns for a
 // conversation (ADR-0016: one live instance per conversation; the live map
 // is this worker's view, acp_session_bindings is the cluster's).
@@ -469,6 +534,10 @@ type liveSession struct {
 	// decision, and a live instance carries all three from its launch.
 	profileID string
 
+	// lastUsed is the unix-nano stamp (TurnLoop.nowFn) of the session's
+	// creation or last finished turn; reapIdle closes sessions that sat
+	// past TurnConfig.SessionIdle (ADR-0092).
+	lastUsed atomic.Int64
 	// dead is set once the event stream closed (process gone).
 	dead atomic.Bool
 	// done is closed when the dispatcher exits.
@@ -777,6 +846,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		bindingID:      bindingID,
 		done:           make(chan struct{}),
 	}
+	// The idle clock starts at birth (ADR-0092): a session that is launched
+	// but whose turn then fails is still a process someone must reclaim.
+	ls.lastUsed.Store(l.nowFn().UnixNano())
 	l.mu.Lock()
 	if existing := l.live[c.ConversationID]; existing != nil && !existing.dead.Load() {
 		l.mu.Unlock()

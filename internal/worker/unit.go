@@ -14,6 +14,7 @@ import (
 	"github.com/dbirks/communication/internal/agent/acp"
 	"github.com/dbirks/communication/internal/agent/apm"
 	"github.com/dbirks/communication/internal/domain"
+	"github.com/dbirks/communication/internal/environment"
 	"github.com/dbirks/communication/internal/events"
 	"github.com/dbirks/communication/internal/sandbox/nono"
 	wsgit "github.com/dbirks/communication/internal/workspace/git"
@@ -74,6 +75,12 @@ type UnitService struct {
 	// runs and still reports: an artifact is a record of work, and the absence of
 	// a store must not hide the work itself.
 	Artifacts ArtifactCapturer
+	// EnvPrep prepares the repository's declared environment before the agent
+	// (ADR-0093): chat units with exactly one repository run it between the
+	// provider config and APM staging, before secrets are materialized, so the
+	// preparation's hooks never see a credential. Nil means no preparation:
+	// the agent runs on the base image, which is a configuration, not a defect.
+	EnvPrep *EnvPreparer
 	// Profiles resolves the axes a unit runs under.
 	Profiles ProfileSource
 	// LauncherAuth resolves a launcher's declared credential directories. A
@@ -296,6 +303,23 @@ type Unit struct {
 	// reader must be able to tell it from the profile's own axes.
 	RepoAccess string
 
+	// Env is the repository's declared environment prepared before this unit
+	// (ADR-0093); the zero value is the base image. Its PathEntries and Env
+	// join the agent's launch env (adapterEnv) and its ReadOnlyDirs join the
+	// plan as read-only grants (rebuildPlan).
+	Env environment.Result
+	// EnvErr records a preparation failure without failing the turn: the unit
+	// continues on the base image and the turn loop journals
+	// conversation.environment.failed from it.
+	EnvErr error
+	// EnvRan is true only when a preparation process actually ran (a cache
+	// hit and a none-kind repository leave it false); only then is
+	// conversation.environment.prepared journalled.
+	EnvRan bool
+	// EnvLog is the preparation's log tail ("env: "-stripped), redacted like
+	// any other journal text before it is journalled.
+	EnvLog []string
+
 	// secretFiles lists materialized files for the cleanup assertion.
 	secretFiles []string
 	// workspaceVolume is the identity the claim was made against, kept for
@@ -497,6 +521,13 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 			return unit, err
 		}
 	}
+
+	// ADR-0093: prepare the repository's declared environment before the
+	// agent and before secrets — the preparation's hooks run with no more
+	// power than the agent itself and with no credential present. A failure
+	// never fails the turn: it is recorded and the agent launches on the base
+	// image.
+	s.prepareEnv(ctx, unit)
 
 	if err := unit.stageAPM(ctx, req); err != nil {
 		return unit, err
@@ -761,7 +792,10 @@ func (u *Unit) adapterEnv(launcher acp.Launcher) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return env, nil
+	// ADR-0093: the prepared environment joins the launch — its PATH entries
+	// are prepended and its variables are added only where the worker has not
+	// already set the name (the worker's values win).
+	return applyEnvResult(env, u.Env), nil
 }
 
 // hopsHome reports whether the launcher will apply the agent's HOME itself.
@@ -841,8 +875,42 @@ func (u *Unit) rebuildPlan() error {
 	if err != nil {
 		return fmt.Errorf("worker: resolve the sandbox grant set for workspace %s: %w", u.WorkspaceID, err)
 	}
+	// ADR-0093: the prepared environment's toolchain directories are read-only
+	// grants on the agent's launch. The role is the plan's existing read-only
+	// role, narrowed explicitly (see toolchainGrants for why there is no
+	// dedicated role of its own).
+	plan.Grants = append(plan.Grants, toolchainGrants(u.Env)...)
 	u.Plan = plan
 	return nil
+}
+
+// prepareEnv runs ADR-0093's environment preparation for a chat unit: only
+// chat units, and only when the unit has exactly one repository — with more
+// repositories there is no single cwd whose declaration wins, and the unit
+// keeps the base-image semantics (KindNone: no run, no event, no cache).
+func (s *UnitService) prepareEnv(ctx context.Context, u *Unit) {
+	if s.EnvPrep == nil || u.ConversationID == "" || len(u.Repos) != 1 {
+		return
+	}
+	res, outcome, err := s.EnvPrep.Prepare(ctx, EnvRequest{
+		ConversationID: u.ConversationID,
+		RepoDir:        u.Repos[0].CheckoutPath,
+		Home:           u.Layout.Home,
+		Scratch:        u.Layout.Scratch,
+	})
+	u.Env = res
+	if err != nil {
+		// A preparation failure does not fail the turn (ADR-0093): record it
+		// and continue on the base image. The turn loop journals
+		// conversation.environment.failed from u.EnvErr.
+		u.EnvErr = err
+		u.logger.Warn("environment preparation failed; the agent launches on the base image",
+			slog.String("workspace_id", u.WorkspaceID),
+			slog.String("error", err.Error()))
+		return
+	}
+	u.EnvRan = outcome.Ran
+	u.EnvLog = outcome.LogTail
 }
 
 // stageAPM is contract § 4.2 step 2, per repository.

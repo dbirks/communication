@@ -210,6 +210,14 @@ const (
 	// deadline passes first.
 	TypeConversationMailAsked    = "conversation.mail.asked"
 	TypeConversationMailAnswered = "conversation.mail.answered"
+
+	// Repository environment preparation (ADR-0093): the chat's declared
+	// toolchain environment is prepared before the agent starts and before
+	// secrets are materialized. prepared is journaled only when a preparation
+	// actually ran (a cached hit journals nothing); failed names the file and
+	// the reason while the turn continues on the base image.
+	TypeConversationEnvironmentPrepared = "conversation.environment.prepared"
+	TypeConversationEnvironmentFailed   = "conversation.environment.failed"
 )
 
 // Mail states (ADR-0072). asked/rejected belong to
@@ -839,6 +847,40 @@ type MailAnsweredPayload struct {
 	Answer             string `json:"answer,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 	LauncherID         string `json:"launcher_id,omitempty"`
+}
+
+// EnvironmentPreparedPayload is conversation.environment.prepared (ADR-0093):
+// the repository's declared toolchain environment was prepared before the
+// agent started. Kind is the detected kind (mise, tool-versions, devbox,
+// devenv or flake), File is the winning declaration file repository-relative,
+// Versions maps each tool to the version that resolved, Cached says whether a
+// warm cache answered it (a cached hit normally journals nothing at all —
+// the row exists for the turn that ran cold or re-prepared), DurationMS is
+// the preparation wall time, and LogTail is the bounded, redacted tail of the
+// preparation's log.
+type EnvironmentPreparedPayload struct {
+	ConversationID string            `json:"conversation_id"`
+	TurnID         string            `json:"turn_id"`
+	Kind           string            `json:"kind"`
+	File           string            `json:"file"`
+	Versions       map[string]string `json:"versions"`
+	Cached         bool              `json:"cached"`
+	DurationMS     int64             `json:"duration_ms"`
+	LogTail        []string          `json:"log_tail"`
+}
+
+// EnvironmentFailedPayload is conversation.environment.failed (ADR-0093):
+// the preparation failed and the turn continues on the base image. Error
+// names what failed (redacted and bounded like every other journal text);
+// LogTail is the redacted tail of the preparation's log, so a reader can see
+// how far the install got before the refusal.
+type EnvironmentFailedPayload struct {
+	ConversationID string   `json:"conversation_id"`
+	TurnID         string   `json:"turn_id"`
+	Kind           string   `json:"kind"`
+	File           string   `json:"file"`
+	Error          string   `json:"error"`
+	LogTail        []string `json:"log_tail"`
 }
 
 // SessionConnectedPayload is agent.session.connected.

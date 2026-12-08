@@ -1366,6 +1366,22 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 	unitStore := &postgres.WorkspaceStore{Pool: pool}
 	secretStore := &postgres.SecretStore{Pool: pool, Keys: keyring}
 	unitsSecrets := &postgres.UnitSecrets{Secrets: secretStore, Workspaces: unitStore}
+	// ADR-0093: the environment preparer runs the worker's own env-prepare
+	// subcommand inside the chat's sandbox before the agent starts. Its cache
+	// directory is worker state — a sibling of the policy directory's parent,
+	// the same place the worker keeps its other private state, and never
+	// inside a workspace or under any grant.
+	envPrep := &worker.EnvPreparer{
+		Sandbox:      nano,
+		LauncherHome: opts.sandboxLauncherHome,
+		PolicyDir:    opts.policyDir,
+		SandboxPath:  nonoPath(),
+		Enforcement:  opts.sandboxEnforcement,
+		// Inside the policy root: worker-only (never granted to an agent) and
+		// writable by the worker's uid, unlike its parent (/ in the chart).
+		CacheDir: filepath.Join(opts.policyDir, "env-cache"),
+		Timeout:  worker.DefaultEnvPrepareTimeout,
+	}
 	svc := &worker.UnitService{
 		Store:             unitStore,
 		Workspaces:        workMgr,
@@ -1380,6 +1396,7 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 		Logger:            log,
 		Secrets:           unitsSecrets,
 		MirrorCredentials: unitsSecrets,
+		EnvPrep:           envPrep,
 		Artifacts: &postgres.UnitArtifacts{
 			Pool:  pool,
 			Bytes: artifactBytes,
@@ -1812,4 +1829,23 @@ func newAttemptExecutors(chain attemptChain, procExec, agentTurn, artifactPublis
 		execs[worker.NodeKindModelChat] = chain.wrap(modelChat)
 	}
 	return execs
+}
+
+// parseSessionIdle resolves COMMUNICATION_AGENT_POD_IDLE (ADR-0092): empty
+// (unset) takes worker.DefaultSessionIdle; anything else must be a positive
+// Go duration, and every error names the variable so a failing worker's log
+// says which knob to fix.
+func parseSessionIdle(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return worker.DefaultSessionIdle, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("COMMUNICATION_AGENT_POD_IDLE %q is not a duration: %w", raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("COMMUNICATION_AGENT_POD_IDLE %s must be positive", d)
+	}
+	return d, nil
 }

@@ -217,6 +217,37 @@ func normalize(basePath string, vals map[string]string) ([]string, map[string]st
 	return pathEntries, env
 }
 
+// Sanitize re-applies every rule the parsers apply to a Result that crossed a
+// trust boundary (the env-prepare child ran repository code, and a cache file
+// can be edited): PATH entries must be absolute, clean and colon-free; env
+// names must be valid and not denied, values NUL-free; read-only grants are
+// recomputed from the PATH entries under roots and never taken as given.
+func Sanitize(res Result, roots ...string) Result {
+	var path []string
+	seen := map[string]bool{}
+	for _, e := range res.PathEntries {
+		if e == "" || !filepath.IsAbs(e) || strings.ContainsAny(e, ":\x00\n") {
+			continue
+		}
+		e = filepath.Clean(e)
+		if !seen[e] {
+			seen[e] = true
+			path = append(path, e)
+		}
+	}
+	env := map[string]string{}
+	for k, v := range res.Env {
+		if k == "PATH" || !envNameRE.MatchString(k) || envDenied(k) || strings.ContainsRune(v, 0) {
+			continue
+		}
+		env[k] = v
+	}
+	res.PathEntries = path
+	res.Env = env
+	res.ReadOnlyDirs = ToolchainDirs(path, roots...)
+	return res
+}
+
 // envDenied reports whether a name must never reach the agent.
 func envDenied(name string) bool {
 	return envDenylist[name] || strings.HasPrefix(name, "COMMUNICATION_") || strings.HasPrefix(name, "GIT_CONFIG_") ||

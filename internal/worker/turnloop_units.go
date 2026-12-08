@@ -347,6 +347,11 @@ func (l *TurnLoop) launchPlanFor(ctx context.Context, c Claim, u *Unit, launcher
 	if u == nil {
 		return ctx, nil // no repositories: no workspace, therefore no sandbox
 	}
+	// ADR-0093: the environment events describe a fact that happened during
+	// unit prepare, before the sandbox chain runs — journal them here, next to
+	// the sandbox.verified journaling, so a turn that is later refused still
+	// carries the record of what its environment preparation did.
+	l.journalEnvironment(ctx, c, u)
 	plan, err := u.Verify(ctx, launcher)
 	if err != nil {
 		var d *DenialError
@@ -365,6 +370,65 @@ func (l *TurnLoop) launchPlanFor(ctx context.Context, c Claim, u *Unit, launcher
 		}
 	}
 	return acp.WithLaunchPlan(ctx, plan), nil
+}
+
+// journalEnvironment writes ADR-0093's environment events from the unit's
+// recorded preparation: conversation.environment.prepared only when a
+// preparation actually ran (a cached hit journals nothing), and
+// conversation.environment.failed when the preparation failed — which never
+// failed the turn, so both are facts about a turn that went on. Log tails and
+// the error are redacted the way every other journal text is (the unit's
+// materialized-secret redactor, via unitRedact).
+func (l *TurnLoop) journalEnvironment(ctx context.Context, c Claim, u *Unit) {
+	if u == nil {
+		return
+	}
+	redact := l.unitRedact(c.ConversationID)
+	if u.EnvErr != nil {
+		errText, _ := redact(u.EnvErr.Error())
+		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+			Type: events.TypeConversationEnvironmentFailed, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+			Payload: events.EnvironmentFailedPayload{
+				ConversationID: c.ConversationID, TurnID: c.TurnID,
+				Kind: string(u.Env.Kind), File: u.Env.File,
+				Error:   errText,
+				LogTail: redactJournalLines(u.EnvLog, redact),
+			},
+		}); err != nil {
+			l.log.Warn("conversation.environment.failed could not be journalled", slog.String("error", err.Error()))
+		}
+		return
+	}
+	if !u.EnvRan {
+		return // a cached hit and a none-kind repository journal nothing
+	}
+	if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+		Type: events.TypeConversationEnvironmentPrepared, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+		Payload: events.EnvironmentPreparedPayload{
+			ConversationID: c.ConversationID, TurnID: c.TurnID,
+			Kind: string(u.Env.Kind), File: u.Env.File,
+			Versions:   u.Env.Versions,
+			Cached:     u.Env.Cached,
+			DurationMS: u.Env.DurationMS,
+			LogTail:    redactJournalLines(u.EnvLog, redact),
+		},
+	}); err != nil {
+		l.log.Warn("conversation.environment.prepared could not be journalled", slog.String("error", err.Error()))
+	}
+}
+
+// redactJournalLines applies the journal redactor to each log line, the way
+// the notice emitter redacts every piece of journal text.
+func redactJournalLines(lines []string, redact func(string) (string, int)) []string {
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		t, _ := redact(line)
+		out = append(out, t)
+	}
+	return out
 }
 
 // eventGrants is the grant set in the shape the journal carries: role + access,
