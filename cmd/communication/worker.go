@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1589,10 +1590,57 @@ func agentPodConfig(opts workerOptions, getenv func(string) string) (k8s.Config,
 		SandboxHome:     opts.sandboxLauncherHome,
 		SandboxSelfTest: opts.sandboxSelfTest,
 	}
+	if raw := strings.TrimSpace(getenv("COMMUNICATION_AGENT_CLAIMS")); raw != "" {
+		// Production keeps each root on its own PVC: the shared-claim layout above
+		// is replaced, with the roots (and therefore the claim paths) the operator
+		// names. A malformed entry is a startup refusal, not a partial layout.
+		claims, err := parseRootClaims(raw)
+		if err != nil {
+			return k8s.Config{}, err
+		}
+		cfg.RootClaims = claims
+		roots := make([]string, 0, len(claims))
+		for r := range claims {
+			roots = append(roots, r)
+		}
+		sort.Strings(roots)
+		cfg.ClaimPaths = roots
+	}
 	if err := cfg.Validate(); err != nil {
 		return k8s.Config{}, err
 	}
 	return cfg, nil
+}
+
+// parseRootClaims reads COMMUNICATION_AGENT_CLAIMS: a comma-separated list of
+// `<abs root>=<pvc>` pairs mapping each of this worker's claim roots to the
+// PVC that holds it in the agent namespace. Every entry must be a clean
+// absolute root and a non-empty PVC name; a malformed entry refuses the start
+// rather than guess, because a per-root layout the worker cannot parse is one
+// it cannot serve, and serving a subset of it would start pods that hang on
+// a missing volume.
+func parseRootClaims(raw string) (map[string]string, error) {
+	claims := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			return nil, fmt.Errorf("COMMUNICATION_AGENT_CLAIMS has an empty entry: the variable is a comma-separated list of <abs root>=<pvc> pairs, got %q", raw)
+		}
+		root, pvc, ok := strings.Cut(pair, "=")
+		root = strings.TrimSpace(root)
+		pvc = strings.TrimSpace(pvc)
+		if !ok || root == "" || pvc == "" {
+			return nil, fmt.Errorf("COMMUNICATION_AGENT_CLAIMS entry %q is malformed: every entry must be <abs root>=<pvc>", pair)
+		}
+		if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+			return nil, fmt.Errorf("COMMUNICATION_AGENT_CLAIMS entry %q has root %q, which is not a clean absolute path", pair, root)
+		}
+		claims[root] = pvc
+	}
+	if len(claims) == 0 {
+		return nil, fmt.Errorf("COMMUNICATION_AGENT_CLAIMS names no root: the variable is a comma-separated list of <abs root>=<pvc> pairs, got %q", raw)
+	}
+	return claims, nil
 }
 
 // pathIsUnderRoot reports whether candidate sits strictly below root. Both

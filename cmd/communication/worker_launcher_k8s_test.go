@@ -144,3 +144,81 @@ func TestAgentTurnRuntimeCarriesTheSelectedTransporter(t *testing.T) {
 		t.Errorf("agent.acp Runtime.Transporter = %v, want the resolved launcher", podFactory.Runtime.Transporter)
 	}
 }
+
+// COMMUNICATION_AGENT_CLAIMS is the production shape: each claim root on its
+// own PVC. The parser accepts a comma-separated list of <abs root>=<pvc> pairs
+// and refuses a malformed entry by naming the variable, because a per-root
+// layout the worker cannot parse is one it cannot serve.
+func TestAgentPodConfigParsesPerRootClaims(t *testing.T) {
+	opts, err := workerOptionsFromEnv(env(map[string]string{
+		"COMMUNICATION_DATABASE_URL":        "postgres://communication@postgres:5432/communication",
+		"COMMUNICATION_SANDBOX_ENFORCEMENT": "disabled",
+	}))
+	if err != nil {
+		t.Fatalf("options: %v", err)
+	}
+	base := map[string]string{
+		"COMMUNICATION_WORKER_LAUNCHER": "kubernetes",
+		"COMMUNICATION_AGENT_NAMESPACE": "communication-agents",
+		"COMMUNICATION_AGENT_POD_IMAGE": "ghcr.io/dbirks/communication-worker:0.9.0",
+		"COMMUNICATION_AGENT_POD_NODE":  "talos-agent-1",
+	}
+	withEnv := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range base {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+
+	cfg, err := agentPodConfig(opts, env(withEnv(map[string]string{
+		"COMMUNICATION_AGENT_CLAIMS": "/workspaces=ws-pvc,/repos=repos-pvc",
+	})))
+	if err != nil {
+		t.Fatalf("agentPodConfig: %v", err)
+	}
+	want := map[string]string{"/workspaces": "ws-pvc", "/repos": "repos-pvc"}
+	if !reflect.DeepEqual(cfg.RootClaims, want) {
+		t.Errorf("root claims = %v, want %v", cfg.RootClaims, want)
+	}
+	if cfg.Claim != "" {
+		t.Errorf("claim = %q, want empty when per-root claims are set", cfg.Claim)
+	}
+	// The claim paths become the map's keys, sorted so the layout is stable.
+	if !reflect.DeepEqual(cfg.ClaimPaths, []string{"/repos", "/workspaces"}) {
+		t.Errorf("claim paths = %v, want the per-root claim keys sorted", cfg.ClaimPaths)
+	}
+
+	for name, raw := range map[string]string{
+		"relative root": "workspaces=ws",
+		"no separator":  "/x",
+		"empty pvc":     "/workspaces=",
+		"empty entry":   "/workspaces=ws-pvc,",
+	} {
+		_, err := agentPodConfig(opts, env(withEnv(map[string]string{"COMMUNICATION_AGENT_CLAIMS": raw})))
+		if err == nil {
+			t.Errorf("%s: agentPodConfig accepted %q", name, raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), "COMMUNICATION_AGENT_CLAIMS") {
+			t.Errorf("%s: error %q does not name COMMUNICATION_AGENT_CLAIMS", name, err)
+		}
+	}
+
+	// Both layouts at once is a refusal that names both variables.
+	_, err = agentPodConfig(opts, env(withEnv(map[string]string{
+		"COMMUNICATION_AGENT_CLAIMS":        "/workspaces=ws-pvc",
+		"COMMUNICATION_AGENT_WORKSPACE_PVC": "communication-workspaces",
+	})))
+	if err == nil {
+		t.Fatal("both a shared claim and per-root claims were accepted")
+	}
+	for _, wantName := range []string{"COMMUNICATION_AGENT_WORKSPACE_PVC", "COMMUNICATION_AGENT_CLAIMS"} {
+		if !strings.Contains(err.Error(), wantName) {
+			t.Errorf("error %q does not name %s", err, wantName)
+		}
+	}
+}

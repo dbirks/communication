@@ -164,8 +164,19 @@ type PodInput struct {
 	// ClaimMounts is the conversation pod's view of Claim: one entry per grant
 	// the plan carries under a claim root, each mounted at the SAME absolute
 	// path but only for the subtree the plan actually granted (ADR-0092
-	// Decision 3). Attempt pods never set it.
+	// Decision 3). Attempt pods never set it. When RootClaims is set, each
+	// mount's SubPath is the path relative to its own root ("" when the mount
+	// IS a root), not the single-claim layout.
 	ClaimMounts []ClaimMount
+	// RootClaims, when set, replaces Claim with the production shape: each of
+	// this worker's claim roots lives on its OWN PVC in the agent namespace
+	// (COMMUNICATION_AGENT_CLAIMS), so /workspaces and /repos are separate
+	// volumes. Claim must be empty (Validate refuses both). Each root gets one
+	// pod volume named communication-claim-<n> (n by sorted root) from its
+	// PVC, and every mount under that root uses that volume with the path
+	// relative to the root — no subPath when the mount IS the root, which is
+	// how an attempt pod mounts each root whole.
+	RootClaims map[string]string
 	// ToolchainClaim is COMMUNICATION_AGENT_TOOLCHAIN_PVC: the claim in the
 	// agent namespace bound to the worker node's toolchain volume (ADR-0093).
 	// When set, the pod serves /nix and /toolchains from it READ-ONLY — the
@@ -224,6 +235,12 @@ func (in PodInput) Validate() error {
 	if err := checkPathList("workspace paths", in.ClaimPaths); err != nil {
 		return err
 	}
+	if err := checkClaimMap(in.RootClaims); err != nil {
+		return err
+	}
+	if in.Claim != "" && len(in.RootClaims) > 0 {
+		return fmt.Errorf("sandbox/k8s: the shared claim %q and per-root claims %v are both set: a pod serves its roots from one layout or the other, never both", in.Claim, sortedKeys(in.RootClaims))
+	}
 	if err := checkPathList("local paths", in.LocalPaths); err != nil {
 		return err
 	}
@@ -256,15 +273,26 @@ func (in PodInput) Validate() error {
 		if in.Claim != "" && len(in.ClaimMounts) == 0 {
 			return fmt.Errorf("sandbox/k8s: conversation pod for %q has no grant on the workspace claim: it mounts only the directories its own plan granted, never a claim root whole", in.ConversationID)
 		}
-		if in.Claim == "" && len(in.ClaimMounts) > 0 {
-			return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC is required for the claim mounts %v", in.claimMountPaths())
+		if in.Claim == "" && len(in.RootClaims) == 0 && len(in.ClaimMounts) > 0 {
+			return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC (or COMMUNICATION_AGENT_CLAIMS) is required for the claim mounts %v", in.claimMountPaths())
 		}
 	}
 	if in.Claim != "" && len(in.ClaimPaths) == 0 && len(in.ClaimMounts) == 0 {
 		return fmt.Errorf("sandbox/k8s: claim %q names no path to mount", in.Claim)
 	}
-	if in.Claim == "" && len(in.ClaimPaths) > 0 {
+	if len(in.RootClaims) > 0 && len(in.ClaimPaths) == 0 && len(in.ClaimMounts) == 0 {
+		return fmt.Errorf("sandbox/k8s: the per-root claims name no path to mount")
+	}
+	if in.Claim == "" && len(in.RootClaims) == 0 && len(in.ClaimPaths) > 0 {
 		return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC is required for the paths %v", in.ClaimPaths)
+	}
+	if len(in.RootClaims) > 0 {
+		roots := in.sortedClaimRoots()
+		for _, p := range in.ClaimPaths {
+			if !coveredPath(p, roots) {
+				return fmt.Errorf("sandbox/k8s: claim path %q is not under any per-root claim root %v: the pod has no volume that serves it", p, roots)
+			}
+		}
 	}
 	if len(in.EnvNames) == 0 {
 		return fmt.Errorf("sandbox/k8s: pod for %q carries no launch environment: the plan's env is delivered whole through the per-pod Secret, so an empty name list means nothing was parsed", in.ownerID())
@@ -295,6 +323,98 @@ type ClaimMount struct {
 	Path     string
 	SubPath  string
 	ReadOnly bool
+}
+
+// checkClaimMap is the shape check of RootClaims: every root is a clean
+// absolute path (it becomes a mount path) and every PVC name a non-empty
+// DNS-1123 label (it is written into the pod spec as claimName).
+func checkClaimMap(claims map[string]string) error {
+	for _, root := range sortedKeys(claims) {
+		pvc := claims[root]
+		if !path.IsAbs(root) || path.Clean(root) != root || !safePath.MatchString(root) {
+			return fmt.Errorf("sandbox/k8s: per-root claim root %q is not a clean absolute path of [A-Za-z0-9._/-]: a pod spec is built from it", root)
+		}
+		if pvc == "" {
+			return fmt.Errorf("sandbox/k8s: per-root claim root %q names no PVC", root)
+		}
+		if errs := validation.IsDNS1123Label(pvc); len(errs) > 0 {
+			return fmt.Errorf("sandbox/k8s: per-root claim PVC %q for root %s is not a DNS-1123 label: %s", pvc, root, strings.Join(errs, ", "))
+		}
+	}
+	return nil
+}
+
+// sortedKeys is the keys of a map in sorted order, for deterministic names.
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// sortedClaimRoots is the RootClaims roots in sorted order: the order the
+// per-root volume numbers are assigned in, so the built pod spec is
+// deterministic and two pods for the same layout number their volumes alike.
+func (in PodInput) sortedClaimRoots() []string {
+	if len(in.RootClaims) == 0 {
+		return nil
+	}
+	return sortedKeys(in.RootClaims)
+}
+
+// claimVolumeNameAndSubPath resolves, for a mount at p, the per-root pod volume
+// that serves it and the subPath inside that volume: the deepest RootClaims
+// root covering p names the volume (communication-claim-<n>, n by sorted root
+// starting at 1), and the subPath is p relative to that root — "" when the
+// mount IS the root, which mounts the whole claim.
+func (in PodInput) claimVolumeNameAndSubPath(p string) (string, string, bool) {
+	roots := in.sortedClaimRoots()
+	root, ok := coveringRoot(p, roots)
+	if !ok {
+		return "", "", false
+	}
+	for i, r := range roots {
+		if r == root {
+			return fmt.Sprintf("communication-claim-%d", i+1), relativeClaimPath(root, p), true
+		}
+	}
+	return "", "", false // unreachable: root came from roots
+}
+
+// relativeClaimPath is p relative to the root that serves it: the root itself
+// is "" (the whole claim), a descendant is the remainder. Unlike claimSubPath
+// it carries no path.Base prefix: a per-root PVC holds exactly that root's
+// tree, with the root at the PVC's own directory.
+func relativeClaimPath(root, p string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
+}
+
+// claimVolumeRoots is the set of per-root claims this pod actually mounts:
+// the covering roots of the claim paths for an attempt pod, of the claim
+// mounts for a conversation pod. A root nobody mounts gets no volume — a chat
+// pod should not hold the bind of a claim it never reads.
+func (in PodInput) claimVolumeRoots() map[string]bool {
+	used := map[string]bool{}
+	if len(in.RootClaims) == 0 {
+		return used
+	}
+	roots := in.sortedClaimRoots()
+	if in.ConversationID != "" {
+		for _, m := range in.ClaimMounts {
+			if root, ok := coveringRoot(m.Path, roots); ok {
+				used[root] = true
+			}
+		}
+		return used
+	}
+	for _, p := range in.ClaimPaths {
+		if root, ok := coveringRoot(p, roots); ok {
+			used[root] = true
+		}
+	}
+	return used
 }
 
 // claimMountPaths is the mount-path list of ClaimMounts.
@@ -342,6 +462,20 @@ func (in PodInput) checkClaimMounts() error {
 	for _, m := range in.ClaimMounts {
 		if m.Path == "" {
 			return fmt.Errorf("sandbox/k8s: a claim mount has no path")
+		}
+		if len(in.RootClaims) > 0 {
+			// Per-root claims compute the subPath themselves, so the check is an
+			// equality: the subPath must be exactly the path the mount's own PVC
+			// serves it at ("" when the mount IS a root). A wrong subPath would
+			// let one chat mount another chat's directory from the same volume.
+			wantName, wantSub, ok := in.claimVolumeNameAndSubPath(m.Path)
+			if !ok {
+				return fmt.Errorf("sandbox/k8s: claim mount %q is not under any per-root claim root: the pod has no volume that serves it", m.Path)
+			}
+			if m.SubPath != wantSub {
+				return fmt.Errorf("sandbox/k8s: claim mount %q has subPath %q, but %s serves it at %q: a wrong subPath would let one chat read another's directory", m.Path, m.SubPath, wantName, wantSub)
+			}
+			continue
 		}
 		if m.SubPath == "" || path.IsAbs(m.SubPath) || path.Clean(m.SubPath) != m.SubPath || m.SubPath == "." {
 			return fmt.Errorf("sandbox/k8s: claim mount %q has subPath %q, which is not a clean relative path inside the claim", m.Path, m.SubPath)
@@ -581,6 +715,22 @@ func (in PodInput) volumes() []corev1.Volume {
 			},
 		})
 	}
+	if len(in.RootClaims) > 0 {
+		// One volume per root the pod actually mounts, named by position in the
+		// sorted roots so the number is stable across every pod of this layout.
+		used := in.claimVolumeRoots()
+		for i, r := range in.sortedClaimRoots() {
+			if !used[r] {
+				continue
+			}
+			vols = append(vols, corev1.Volume{
+				Name: fmt.Sprintf("communication-claim-%d", i+1),
+				VolumeSource: corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: in.RootClaims[r]},
+				},
+			})
+		}
+	}
 	if in.ToolchainClaim != "" {
 		vols = append(vols, corev1.Volume{
 			Name: VolumeToolchains,
@@ -644,8 +794,14 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 	}}
 	if in.ConversationID != "" {
 		for _, m := range in.ClaimMounts {
+			name := VolumeWorkspace
+			if len(in.RootClaims) > 0 {
+				// The root is a Validate-time invariant (checkClaimMounts), so
+				// the lookup cannot miss here.
+				name, _, _ = in.claimVolumeNameAndSubPath(m.Path)
+			}
 			mounts = append(mounts, corev1.VolumeMount{
-				Name:      VolumeWorkspace,
+				Name:      name,
 				MountPath: m.Path,
 				SubPath:   m.SubPath,
 				ReadOnly:  m.ReadOnly,
@@ -653,6 +809,17 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 		}
 	} else {
 		for _, p := range in.ClaimPaths {
+			if len(in.RootClaims) > 0 {
+				// Each root whole from its OWN claim: no subPath when the mount
+				// IS the root, the relative path when it is under one.
+				name, sub, _ := in.claimVolumeNameAndSubPath(p)
+				mounts = append(mounts, corev1.VolumeMount{
+					Name:      name,
+					MountPath: p,
+					SubPath:   sub,
+				})
+				continue
+			}
 			mounts = append(mounts, corev1.VolumeMount{
 				Name:      VolumeWorkspace,
 				MountPath: p,

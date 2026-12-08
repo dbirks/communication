@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"path"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -443,5 +444,181 @@ func TestBuildPodMountsTheToolchainClaimReadOnly(t *testing.T) {
 		if m.Name == VolumeToolchains || m.MountPath == ToolchainNixPath || m.MountPath == ToolchainDir {
 			t.Errorf("pod without a toolchain claim mounts %s at %s", m.Name, m.MountPath)
 		}
+	}
+}
+
+// Per-root claims (the production shape: /workspaces and /repos on separate
+// PVCs). An attempt pod mounts each root WHOLE from its own claim, with no
+// subPath — each PVC holds exactly that root's tree, so there is no
+// base-element prefix to add.
+func TestBuildPodServesPerRootClaimsWholeForAnAttempt(t *testing.T) {
+	in := sampleInput()
+	in.Claim = ""
+	in.RootClaims = map[string]string{
+		"/workspaces": "ws-pvc",
+		"/repos":      "repos-pvc",
+	}
+	in.ClaimPaths = []string{"/workspaces", "/repos"}
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+
+	// Volume numbers are by SORTED root: /repos before /workspaces.
+	wantVols := map[string]string{
+		"communication-claim-1": "repos-pvc",
+		"communication-claim-2": "ws-pvc",
+	}
+	seenVols := map[string]string{}
+	for _, v := range pod.Spec.Volumes {
+		if v.PersistentVolumeClaim == nil {
+			continue
+		}
+		seenVols[v.Name] = v.PersistentVolumeClaim.ClaimName
+	}
+	if !reflect.DeepEqual(seenVols, wantVols) {
+		t.Errorf("PVC volumes = %v, want %v", seenVols, wantVols)
+	}
+
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.Name] = m
+	}
+	if _, ok := mounts[VolumeWorkspace]; ok {
+		t.Error("a per-root-claim pod carries the shared-claim volume")
+	}
+	ws := mounts["communication-claim-2"]
+	if ws.MountPath != "/workspaces" || ws.SubPath != "" || ws.ReadOnly {
+		t.Errorf("workspaces mount = %+v, want /workspaces whole from its own PVC, writable", ws)
+	}
+	re := mounts["communication-claim-1"]
+	if re.MountPath != "/repos" || re.SubPath != "" || re.ReadOnly {
+		t.Errorf("repos mount = %+v, want /repos whole from its own PVC, writable", re)
+	}
+}
+
+// A conversation pod under per-root claims serves each grant subtree from the
+// claim of the root it sits in, with the subPath relative to that root (no
+// base-element prefix) — and only the volumes its mounts actually use.
+func TestConversationPodServesPerRootClaimSubtrees(t *testing.T) {
+	in := sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	in.Claim = ""
+	in.RootClaims = map[string]string{
+		"/workspaces": "ws-pvc",
+		"/repos":      "repos-pvc",
+	}
+	in.ClaimPaths = nil
+	in.ClaimMounts = []ClaimMount{
+		{Path: "/workspaces/C1", SubPath: "C1"},
+		{Path: "/repos/m.git", SubPath: "m.git", ReadOnly: true},
+	}
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+
+	seenVols := map[string]string{}
+	for _, v := range pod.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil {
+			seenVols[v.Name] = v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	wantVols := map[string]string{
+		"communication-claim-1": "repos-pvc",
+		"communication-claim-2": "ws-pvc",
+	}
+	if !reflect.DeepEqual(seenVols, wantVols) {
+		t.Errorf("PVC volumes = %v, want %v", seenVols, wantVols)
+	}
+
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.Name+"/"+m.MountPath] = m
+	}
+	ws, ok := mounts["communication-claim-2//workspaces/C1"]
+	if !ok || ws.SubPath != "C1" || ws.ReadOnly {
+		t.Errorf("workspaces/C1 mount = %+v (present=%t), want writable from ws-pvc at subPath C1", ws, ok)
+	}
+	re, ok := mounts["communication-claim-1//repos/m.git"]
+	if !ok || re.SubPath != "m.git" || !re.ReadOnly {
+		t.Errorf("repos/m.git mount = %+v (present=%t), want read-only from repos-pvc at subPath m.git", re, ok)
+	}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.MountPath == "/workspaces" || m.MountPath == "/repos" {
+			t.Errorf("the conversation pod mounts the claim root %s whole", m.MountPath)
+		}
+	}
+}
+
+// The Validate refusals that keep a per-root layout honest: the two claim
+// shapes are mutually exclusive, a mount must sit under a configured root, its
+// subPath must be the one its own claim serves it at, and both roots and PVC
+// names have the shapes a pod spec can carry.
+func TestPodInputValidateRefusesPerRootClaimShapes(t *testing.T) {
+	// Claim + RootClaims together: two layouts for the same paths.
+	in := sampleInput()
+	in.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	_, err := in.Pod()
+	if err == nil || !strings.Contains(err.Error(), "both set") {
+		t.Errorf("Claim + RootClaims together: err = %v, want a refusal naming both", err)
+	}
+
+	// ClaimPaths outside every per-root root: the pod would have no volume for it.
+	in = sampleInput()
+	in.Claim = ""
+	in.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	in.ClaimPaths = []string{"/workspaces", "/elsewhere"}
+	_, err = in.Pod()
+	if err == nil || !strings.Contains(err.Error(), "/elsewhere") {
+		t.Errorf("claim path outside every root: err = %v", err)
+	}
+
+	// Conversation mount under no root.
+	in = sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	in.Claim = ""
+	in.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	in.ClaimPaths = nil
+	in.ClaimMounts = []ClaimMount{{Path: "/elsewhere/x", SubPath: "x"}}
+	_, err = in.Pod()
+	if err == nil || !strings.Contains(err.Error(), "/elsewhere/x") {
+		t.Errorf("mount under no root: err = %v", err)
+	}
+
+	// A subPath that is not the one the mount's own PVC serves it at: one chat
+	// reading another chat's directory.
+	in = sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	in.Claim = ""
+	in.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	in.ClaimPaths = nil
+	in.ClaimMounts = []ClaimMount{{Path: "/workspaces/C1", SubPath: "C2"}}
+	_, err = in.Pod()
+	if err == nil || !strings.Contains(err.Error(), `serves it at "C1"`) {
+		t.Errorf("wrong subPath: err = %v", err)
+	}
+
+	// An unnameable PVC.
+	in = sampleInput()
+	in.Claim = ""
+	in.RootClaims = map[string]string{"/workspaces": "Bad PVC"}
+	in.ClaimPaths = []string{"/workspaces"}
+	_, err = in.Pod()
+	if err == nil || !strings.Contains(err.Error(), "Bad PVC") {
+		t.Errorf("bad PVC name: err = %v", err)
+	}
+
+	// A relative root.
+	in = sampleInput()
+	in.Claim = ""
+	in.RootClaims = map[string]string{"workspaces": "ws-pvc"}
+	in.ClaimPaths = []string{"/workspaces"}
+	_, err = in.Pod()
+	if err == nil || !strings.Contains(err.Error(), `root "workspaces"`) {
+		t.Errorf("relative root: err = %v", err)
 	}
 }

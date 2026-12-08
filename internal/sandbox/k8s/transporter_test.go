@@ -1142,3 +1142,233 @@ func TestPodKeyFromPlanFindsTheConversationInArgv(t *testing.T) {
 		t.Fatalf("PodKeyFromPlan = %+v, %v; want the conversation from argv", key, err)
 	}
 }
+
+// The plan's nono profile file (argv `-p <path>`, nono's own flag) lives under
+// the worker's policy dir, which a conversation pod never mounts whole: the
+// profile's DIRECTORY is collected as a read-only claim mount, so nono can read
+// the profile the plan names. The long form `--profile` is the same grant.
+func TestClaimGrantMountsServeTheProfileFileDirectory(t *testing.T) {
+	plan := acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Args: []string{"run", "-s",
+			"-p", "/pol/u1/profile.json",
+			"--allow", "/ws/C1",
+			"--", "node", "/opt/adapters/pi-acp"},
+		Env: []string{EnvConversationID + "=01A25456-0000-7000-8000-00000000abcd"},
+		Dir: "/ws/C1",
+	}
+	mounts, err := claimGrantMounts(plan, []string{"/ws", "/pol"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	got := map[string]ClaimMount{}
+	for _, m := range mounts {
+		got[m.Path] = m
+	}
+	if len(mounts) != 2 {
+		t.Errorf("claim mounts = %+v, want the grant and the profile directory", mounts)
+	}
+	if m := got["/pol/u1"]; !m.ReadOnly || m.SubPath != "pol/u1" {
+		t.Errorf("profile directory mount = %+v, want read-only at subPath pol/u1", m)
+	}
+	if m := got["/ws/C1"]; m.ReadOnly || m.SubPath != "ws/C1" {
+		t.Errorf("grant mount = %+v, want writable at subPath ws/C1", m)
+	}
+
+	// The long flag form collects the same directory.
+	long, err := claimGrantMounts(acp.LaunchPlan{
+		Args: []string{"run", "-s", "--profile", "/pol/u1/profile.json", "--", "node"},
+	}, []string{"/pol"})
+	if err != nil {
+		t.Fatalf("--profile: %v", err)
+	}
+	if len(long) != 1 || long[0].Path != "/pol/u1" || !long[0].ReadOnly {
+		t.Errorf("--profile mounts = %+v, want one read-only mount at /pol/u1", long)
+	}
+
+	// A profile file at the very top of a claim root would need the root mounted
+	// whole — the leak this shape exists to prevent. The directory is not
+	// mounted; the honest failure is nono refusing a profile it cannot see.
+	atTop, err := claimGrantMounts(acp.LaunchPlan{
+		Args: []string{"run", "-s", "-p", "/pol/profile.json", "--allow", "/pol/u1", "--", "node"},
+	}, []string{"/pol"})
+	if err != nil {
+		t.Fatalf("profile at root: %v", err)
+	}
+	if len(atTop) != 1 || atTop[0].Path != "/pol/u1" {
+		t.Errorf("profile at root: mounts = %+v, want the grant only — never the root whole", atTop)
+	}
+
+	// A profile flag at the end of the argv is the worker's own malformed argv
+	// (the same refusal a grant flag gets: a non-absolute path after it is
+	// skipped, but a flag with nothing after it cannot be).
+	if _, err := claimGrantMounts(acp.LaunchPlan{Args: []string{"run", "-s", "-p"}}, []string{"/pol"}); err == nil {
+		t.Error("a profile flag carrying no path was accepted")
+	}
+}
+
+// A rendered conversation pod carries the profile directory: read-only, at the
+// granted layout's subPath, alongside the grant subtrees.
+func TestConversationPodMountsTheProfileDirectory(t *testing.T) {
+	plan := chatPlan()
+	plan.Args = append([]string{"run", "-s", "-p", "/pol/u1/profile.json"}, plan.Args[2:]...)
+	mounts, err := claimGrantMountsFor(plan, Config{ClaimPaths: []string{"/ws", "/repos", "/pol"}})
+	if err != nil {
+		t.Fatalf("claimGrantMountsFor: %v", err)
+	}
+	in := sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	in.ClaimPaths = nil
+	in.ClaimMounts = mounts
+	in.LocalPaths = []string{"/sandbox-home", "/sandbox-selftest", "/opt/toolchain"}
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	seen := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeWorkspace {
+			seen[m.MountPath] = m
+		}
+	}
+	if m, ok := seen["/pol/u1"]; !ok || !m.ReadOnly || m.SubPath != "pol/u1" {
+		t.Errorf("profile directory mount = %+v (present=%t), want read-only at subPath pol/u1", m, ok)
+	}
+}
+
+// The Config's two claim layouts are mutually exclusive at startup.
+func TestConfigValidateRefusesClaimAndRootClaims(t *testing.T) {
+	cfg := testConfig()
+	cfg.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("a config with both a shared claim and per-root claims validated")
+	}
+	for _, want := range []string{"COMMUNICATION_AGENT_WORKSPACE_PVC", "COMMUNICATION_AGENT_CLAIMS"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %s", err, want)
+		}
+	}
+
+	// Per-root claims with no claim paths: nothing to mount.
+	cfg = testConfig()
+	cfg.Claim = ""
+	cfg.RootClaims = map[string]string{"/workspaces": "ws-pvc"}
+	cfg.ClaimPaths = nil
+	if err := cfg.Validate(); err == nil {
+		t.Error("per-root claims with no claim paths validated")
+	}
+}
+
+// End to end over the fake API server: with per-root claims the conversation
+// pod serves each grant subtree from the claim of the root it sits in (subPath
+// relative to that root, no base-element prefix), and the attempt pod mounts
+// each root whole from its own claim with no subPath at all.
+func TestPodTransporterServesPerRootClaims(t *testing.T) {
+	fx := newTransportFixture(t)
+	cfg := testConfig()
+	cfg.Claim = ""
+	cfg.RootClaims = map[string]string{
+		"/workspaces": "ws-pvc",
+		"/repos":      "repos-pvc",
+	}
+	cfg.ClaimPaths = []string{"/workspaces", "/repos"}
+
+	plan := acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Args: []string{"run", "-s",
+			"--allow", "/workspaces/C1",
+			"--read", "/repos/m.git",
+			"--", "node", "/opt/adapters/pi-acp"},
+		Env: []string{
+			"HOME=/sandbox-home",
+			EnvConversationID + "=01A25456-0000-7000-8000-00000000cdef",
+		},
+		Dir: "/workspaces/C1",
+	}
+	tr, err := fx.transporter(cfg).Start(context.Background(), plan)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	pod, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		"chat-01a2545600007000800000000000cdef", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("conversation pod: %v", err)
+	}
+	vols := map[string]string{}
+	for _, v := range pod.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil {
+			vols[v.Name] = v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	wantVols := map[string]string{
+		"communication-claim-1": "repos-pvc",
+		"communication-claim-2": "ws-pvc",
+	}
+	if len(vols) != len(wantVols) {
+		t.Errorf("PVC volumes = %v, want exactly %v", vols, wantVols)
+	}
+	for name, claim := range wantVols {
+		if vols[name] != claim {
+			t.Errorf("volume %s serves %q, want %q", name, vols[name], claim)
+		}
+	}
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		mounts[m.MountPath] = m
+	}
+	if m := mounts["/workspaces/C1"]; m.Name != "communication-claim-2" || m.SubPath != "C1" || m.ReadOnly {
+		t.Errorf("workspaces/C1 mount = %+v, want writable from ws-pvc (claim-2) at subPath C1", m)
+	}
+	if m := mounts["/repos/m.git"]; m.Name != "communication-claim-1" || m.SubPath != "m.git" || !m.ReadOnly {
+		t.Errorf("repos/m.git mount = %+v, want read-only from repos-pvc (claim-1) at subPath m.git", m)
+	}
+	for _, root := range cfg.ClaimPaths {
+		if _, ok := mounts[root]; ok {
+			t.Errorf("the conversation pod mounts the claim root %s whole", root)
+		}
+	}
+
+	// The attempt pod mounts each root whole from its own claim, no subPath.
+	attempt := acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Args: []string{"run", "-s",
+			"-p", "/sandbox-policy/attempt.json",
+			"--allow", "/workspaces/run/abc/home",
+			"--read", "/repos/abc.git",
+			"--", "node", "/opt/adapters/pi-acp"},
+		Env: []string{
+			"HOME=/sandbox-home",
+			EnvAttemptID + "=11223344-5566-7788-99aa-bbccddeeff00",
+		},
+		Dir: "/workspaces/run/abc/repos",
+	}
+	tr2, err := fx.transporter(cfg).Start(context.Background(), attempt)
+	if err != nil {
+		t.Fatalf("Start attempt: %v", err)
+	}
+	t.Cleanup(func() { _ = tr2.Close() })
+	whole, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		"att-11223344-5566-77", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("attempt pod: %v", err)
+	}
+	wantWhole := map[string]string{
+		"/workspaces": "communication-claim-2",
+		"/repos":      "communication-claim-1",
+	}
+	for root, vol := range wantWhole {
+		found := false
+		for _, m := range whole.Spec.Containers[0].VolumeMounts {
+			if m.Name == vol && m.MountPath == root && m.SubPath == "" && !m.ReadOnly {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the attempt pod does not mount %s whole and writable from %s with no subPath", root, vol)
+		}
+	}
+}

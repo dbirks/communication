@@ -64,6 +64,13 @@ type Config struct {
 	NodeName string
 	// Claim is COMMUNICATION_AGENT_WORKSPACE_PVC.
 	Claim string
+	// RootClaims, when set, replaces Claim with the production shape: each of
+	// this worker's claim roots on its OWN PVC in the agent namespace, read
+	// from COMMUNICATION_AGENT_CLAIMS as `<abs root>=<pvc>` pairs. Claim must be
+	// empty (Validate refuses both), and ClaimPaths is the map's keys — the
+	// attempt pod mounts each root whole from its own claim, and a conversation
+	// pod mounts its grant subtrees from the same per-root volumes.
+	RootClaims map[string]string
 	// ToolchainClaim is COMMUNICATION_AGENT_TOOLCHAIN_PVC: the claim in the
 	// agent namespace bound to this worker's node's toolchain volume
 	// (ADR-0093) — the node's Nix store and the mise/devbox tree a prepared
@@ -140,7 +147,7 @@ func (c Config) Validate() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("sandbox/k8s: the kubernetes launcher is missing %s; it cannot place an attempt pod, and the worker refuses to start rather than create pods that hang unscheduled", strings.Join(missing, " and "))
 	}
-	if c.Claim == "" && len(c.ClaimPaths) > 0 {
+	if c.Claim == "" && len(c.RootClaims) == 0 && len(c.ClaimPaths) > 0 {
 		// ADR-0082 Decision 4 is a shared-claim design: the attempt pod must
 		// resolve the plan's absolute paths the way the worker does. Without the
 		// claim it starts with empty directories where the worktree, the mirrors
@@ -148,6 +155,15 @@ func (c Config) Validate() error {
 		// resolves to nothing (probe C-FC3) — a narrower sandbox reported as the
 		// verified one.
 		return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC is required: the attempt pod mounts %v from that claim at the same paths the verified plan names", c.ClaimPaths)
+	}
+	if c.Claim != "" && len(c.RootClaims) > 0 {
+		// Per-root claims already give every root its own PVC; a shared workspace
+		// claim set alongside them would name two layouts for the same paths, and
+		// the pod can only be built one way or the other.
+		return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC and COMMUNICATION_AGENT_CLAIMS are both set: per-root claims give each root its own PVC, so the shared workspace claim must be empty")
+	}
+	if len(c.RootClaims) > 0 && len(c.ClaimPaths) == 0 {
+		return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_CLAIMS names per-root claims but the worker's claim paths are empty: the launcher has nothing to mount")
 	}
 	return nil
 }
@@ -334,6 +350,7 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		Image:           cfg.Image,
 		NodeName:        cfg.NodeName,
 		Claim:           cfg.Claim,
+		RootClaims:      cfg.RootClaims,
 		ToolchainClaim:  cfg.ToolchainClaim,
 		LocalPaths:      append(cfg.mountPaths(), uncoveredGrantPaths(plan, cfg)...),
 		SandboxHome:     cfg.SandboxHome,
@@ -345,7 +362,7 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		// whole (ADR-0092 Decision 3): a pod that lives for the chat must not hold
 		// another chat's clone.
 		input.ConversationID = podKey.ID
-		mounts, err := claimGrantMounts(plan, cfg.ClaimPaths)
+		mounts, err := claimGrantMountsFor(plan, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -691,6 +708,14 @@ func SessionCommand(plan acp.LaunchPlan) ([]string, error) {
 // grantFlag names the argv flags that carry a sandbox grant path.
 var grantFlags = map[string]bool{"--allow": true, "--read": true}
 
+// profileFlags names the argv flags that carry the nono profile FILE (nono's
+// own argv builder, internal/sandbox/nono/launchplan.go, passes `-p <path>`).
+// The file lives under the worker's policy dir, which a conversation pod never
+// mounts whole — so claimGrantMountsFor serves its DIRECTORY as a read-only
+// claim mount: a plan that names a profile the pod cannot read would start a
+// sandbox nono cannot even parse.
+var profileFlags = map[string]bool{"-p": true, "--profile": true}
+
 // uncoveredGrantPaths returns the plan's grant paths that no configured mount
 // covers, so each gets a pod-private emptyDir.
 //
@@ -743,45 +768,85 @@ func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 	return out
 }
 
-// claimGrantMounts turns a plan's grant flags into the claim mounts a
-// CONVERSATION pod gets (ADR-0092 Decision 3).
+// claimGrantMounts is the single-claim shape of claimGrantMountsFor: one
+// shared claim, every root served at its own final element (claimSubPath).
+func claimGrantMounts(plan acp.LaunchPlan, claimPaths []string) ([]ClaimMount, error) {
+	return claimGrantMountsFor(plan, Config{ClaimPaths: claimPaths})
+}
+
+// claimGrantMountsFor turns a plan's grant flags into the claim mounts a
+// CONVERSATION pod gets (ADR-0092 Decision 3), for whichever claim layout the
+// config carries.
 //
 // An attempt pod mounts each claim root whole, which is fine for a pod that
 // dies with the attempt. A chat pod lives across turns, so mounting the roots
 // whole would leave every other chat's clone on its filesystem — nono narrows
 // what the agent may write, but the pod should not have the directory at all.
 //
-// So each grant under a claim root R becomes one mount at the granted path with
-// subPath <R's last element>/<path relative to R>. Nested grants collapse to the
-// outermost path (one mount per subtree, since two mounts on the same tree would
-// hide each other), and a writable grant nested under a read-only one makes the
-// kept ancestor writable: a grant the plan says is writable has to stay writable
-// or the agent loses the directory it works in. Grants outside every claim root
-// are ignored here — uncoveredGrantPaths serves those with a pod-private
-// emptyDir.
-func claimGrantMounts(plan acp.LaunchPlan, claimPaths []string) ([]ClaimMount, error) {
+// So each grant under a claim root R becomes one mount at the granted path:
+// with one shared claim the subPath is <R's last element>/<relative to R>, with
+// per-root claims it is the path relative to R (each root's PVC holds exactly
+// that root's tree, so no prefix). Nested grants collapse to the outermost
+// path (one mount per subtree, since two mounts on the same tree would hide
+// each other), and a writable grant nested under a read-only one makes the
+// kept ancestor writable: a grant the plan says is writable has to stay
+// writable or the agent loses the directory it works in. Grants outside every
+// claim root are ignored here — uncoveredGrantPaths serves those with a
+// pod-private emptyDir.
+//
+// The plan's profile file is collected too: the DIRECTORY of every `-p` / `--profile`
+// argument becomes a read-only mount when it sits under a claim root, because
+// a conversation pod mounts only grant subtrees and nono must be able to read
+// the profile it was told to read. A profile whose directory IS a claim root is
+// not mounted: serving it would mean mounting the root whole, which is the
+// leak this shape exists to prevent — the honest failure is nono refusing a
+// profile it cannot see.
+func claimGrantMountsFor(plan acp.LaunchPlan, cfg Config) ([]ClaimMount, error) {
+	claimPaths := cfg.ClaimPaths
+	perRoot := len(cfg.RootClaims) > 0
+
 	grants := map[string]bool{}
+	profileDirs := map[string]bool{}
 	var order []string
 	for i := 0; i < len(plan.Args); i++ {
-		if !grantFlags[plan.Args[i]] {
-			continue
-		}
-		if i+1 >= len(plan.Args) {
-			return nil, fmt.Errorf("sandbox/k8s: the grant flag %q in the launch plan carries no path", plan.Args[i])
-		}
-		p := plan.Args[i+1]
-		if !path.IsAbs(p) || !safePath.MatchString(p) {
-			// The same refusal uncoveredGrantPaths makes: such a path cannot go
-			// into a volumeMount, and it is the worker's own argv, not the agent's.
-			continue
-		}
-		readOnly := plan.Args[i] == "--read"
-		if _, seen := grants[p]; seen {
-			// Already granted: writable wins.
-			grants[p] = grants[p] && readOnly
-		} else {
-			grants[p] = readOnly
-			order = append(order, p)
+		if grantFlags[plan.Args[i]] {
+			if i+1 >= len(plan.Args) {
+				return nil, fmt.Errorf("sandbox/k8s: the grant flag %q in the launch plan carries no path", plan.Args[i])
+			}
+			p := plan.Args[i+1]
+			if !path.IsAbs(p) || !safePath.MatchString(p) {
+				// The same refusal uncoveredGrantPaths makes: such a path cannot go
+				// into a volumeMount, and it is the worker's own argv, not the agent's.
+				continue
+			}
+			readOnly := plan.Args[i] == "--read"
+			if _, seen := grants[p]; seen {
+				// Already granted: writable wins.
+				grants[p] = grants[p] && readOnly
+			} else {
+				grants[p] = readOnly
+				order = append(order, p)
+			}
+		} else if profileFlags[plan.Args[i]] {
+			if i+1 >= len(plan.Args) {
+				return nil, fmt.Errorf("sandbox/k8s: the profile flag %q in the launch plan carries no path", plan.Args[i])
+			}
+			p := plan.Args[i+1]
+			if !path.IsAbs(p) || !safePath.MatchString(p) {
+				continue
+			}
+			dir := path.Dir(p)
+			if dir == "/" {
+				continue
+			}
+			if _, seen := grants[dir]; !seen {
+				// Read-only: the profile is an input to the sandbox, and a chat that
+				// could rewrite the worker's policy tree could rewrite what the next
+				// launch verifies against.
+				grants[dir] = true
+				profileDirs[dir] = true
+				order = append(order, dir)
+			}
 		}
 	}
 
@@ -798,6 +863,14 @@ func claimGrantMounts(plan acp.LaunchPlan, claimPaths []string) ([]ClaimMount, e
 		if !ok {
 			continue
 		}
+		if p == root && profileDirs[p] {
+			// The profile file sits at the very top of a claim root: serving its
+			// directory would mount the root whole, handing the chat pod every
+			// other user's policy file. The mount is refused rather than
+			// widened — nono then refuses a profile it cannot read, which is the
+			// honest failure for a layout the launcher cannot serve.
+			continue
+		}
 		if coveredPath(p, kept) {
 			// Under a mount already kept: drop it, but let a writable child
 			// upgrade the ancestor it sits in.
@@ -810,9 +883,15 @@ func claimGrantMounts(plan acp.LaunchPlan, claimPaths []string) ([]ClaimMount, e
 			}
 			continue
 		}
+		sub := claimSubPath(root, p)
+		if perRoot {
+			// A per-root PVC holds exactly that root's tree, so the claim's view
+			// of p is the path relative to R itself — no base-element prefix.
+			sub = relativeClaimPath(root, p)
+		}
 		mounts = append(mounts, ClaimMount{
 			Path:     p,
-			SubPath:  claimSubPath(root, p),
+			SubPath:  sub,
 			ReadOnly: grants[p],
 		})
 		kept = append(kept, p)
