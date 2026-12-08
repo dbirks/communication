@@ -44,6 +44,10 @@ type lab struct {
 
 func newLab(t *testing.T) *lab {
 	t.Helper()
+	if os.Getenv("NONO_CAP_FILE") != "" {
+		// See skipInsideNono (nested_test.go): a nested launch measures the outer policy.
+		t.Skip("inside a nono sandbox (NONO_CAP_FILE is set): a nested launch measures the outer policy, not this one")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skipf("git missing: %v", err)
 	}

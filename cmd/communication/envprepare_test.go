@@ -77,6 +77,10 @@ esac
 
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
 	t.Setenv("MISE_DATA_DIR", dataDir)
+	// The writable caches are read from these too; a run inside a chat pod
+	// (where the image sets them) must not leak its own into the expectation.
+	t.Setenv("MISE_CACHE_DIR", "")
+	t.Setenv("XDG_CACHE_HOME", "")
 	t.Setenv("GITHUB_TOKEN", "planted-secret-must-not-reach-the-tool")
 	t.Setenv("COMMUNICATION_DATABASE_URL", "postgres://ci:secret@127.0.0.1:55432/ci")
 

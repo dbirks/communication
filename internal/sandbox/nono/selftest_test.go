@@ -15,6 +15,7 @@ import (
 // the process HOME the test rides so the ambient login tree is never named.
 func selftestScratch(t *testing.T, label string) (root, home string) {
 	t.Helper()
+	skipInsideNono(t)
 	base := os.Getenv("COMMUNICATION_LAB_SCRATCH")
 	if base == "" {
 		homeDir, err := os.UserHomeDir()
