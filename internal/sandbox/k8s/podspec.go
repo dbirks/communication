@@ -146,7 +146,17 @@ type PodInput struct {
 	// mounted at the SAME absolute path with subPath set to its final element,
 	// so every path the verified plan names resolves identically inside the pod
 	// (ADR-0082 Decision 4).
+	//
+	// This is the ATTEMPT pod's shape and it is left empty for a conversation
+	// pod: a chat pod that lived for the chat would otherwise hold every other
+	// chat's clone on its filesystem, and ADR-0092 Decision 3 says the pod must
+	// not have it at all. Use ClaimMounts for that case.
 	ClaimPaths []string
+	// ClaimMounts is the conversation pod's view of Claim: one entry per grant
+	// the plan carries under a claim root, each mounted at the SAME absolute
+	// path but only for the subtree the plan actually granted (ADR-0092
+	// Decision 3). Attempt pods never set it.
+	ClaimMounts []ClaimMount
 	// LocalPaths are absolute paths that get a pod-private emptyDir at the same
 	// path: nono's HOME and the self-test scratch must NOT be shared with the
 	// worker (probe C-H1's refusal is per-state-root and sticky), and a grant
@@ -200,6 +210,13 @@ func (in PodInput) Validate() error {
 	if err := checkPathList("local paths", in.LocalPaths); err != nil {
 		return err
 	}
+	if err := in.checkClaimMounts(); err != nil {
+		return err
+	}
+	// Volume roots are the paths anything else is checked against: a sandbox
+	// directory outside every one of them would be reported by the probe as a
+	// state that does not exist.
+	volumeRoots := in.volumeRoots()
 	for _, p := range []struct{ what, value string }{
 		{"COMMUNICATION_SANDBOX_HOME", in.SandboxHome},
 		{"COMMUNICATION_SANDBOX_SELFTEST_DIR", in.SandboxSelfTest},
@@ -210,11 +227,23 @@ func (in PodInput) Validate() error {
 		if err := checkPathList(p.what, []string{p.value}); err != nil {
 			return err
 		}
-		if !coveredPath(p.value, append(append([]string{}, in.ClaimPaths...), in.LocalPaths...)) {
+		if !coveredPath(p.value, volumeRoots) {
 			return fmt.Errorf("sandbox/k8s: %s points at %s, which no volume covers: the pod would report a sandbox state that does not exist", p.what, p.value)
 		}
 	}
-	if in.Claim != "" && len(in.ClaimPaths) == 0 {
+	if in.ConversationID != "" {
+		// ADR-0092 Decision 3: a chat pod carries the claim only as the
+		// subtrees its own plan granted. "Mount the roots whole" would hand it
+		// every other chat's clone, which is the isolation this shape exists to
+		// provide, so a conversation pod with no grant is a refusal.
+		if in.Claim != "" && len(in.ClaimMounts) == 0 {
+			return fmt.Errorf("sandbox/k8s: conversation pod for %q has no grant on the workspace claim: it mounts only the directories its own plan granted, never a claim root whole", in.ConversationID)
+		}
+		if in.Claim == "" && len(in.ClaimMounts) > 0 {
+			return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC is required for the claim mounts %v", in.claimMountPaths())
+		}
+	}
+	if in.Claim != "" && len(in.ClaimPaths) == 0 && len(in.ClaimMounts) == 0 {
 		return fmt.Errorf("sandbox/k8s: claim %q names no path to mount", in.Claim)
 	}
 	if in.Claim == "" && len(in.ClaimPaths) > 0 {
@@ -228,11 +257,72 @@ func (in PodInput) Validate() error {
 			return fmt.Errorf("sandbox/k8s: credential name %q is not a usable file name", k)
 		}
 	}
-	all := append(append(append([]string{}, in.ClaimPaths...), in.LocalPaths...), AttemptDir, EnvSrcDir)
+	all := append(append(volumeRoots, AttemptDir), EnvSrcDir)
 	for _, p := range all {
 		for _, q := range all {
 			if p != q && pathWithin(q, p) {
 				return fmt.Errorf("sandbox/k8s: mount %q sits inside mount %q: the attempt pod would hide one volume behind another", p, q)
+			}
+		}
+	}
+	return nil
+}
+
+// ClaimMount is one subtree of the workspace claim a conversation pod is
+// allowed to see (ADR-0092 Decision 3).
+//
+//	Path     the absolute path the plan grants; it is the mount path
+//	SubPath  what the claim holds at it, relative to the claim root
+//	ReadOnly nono's `--read` grant: the mirror, never the chat's own clone
+type ClaimMount struct {
+	Path     string
+	SubPath  string
+	ReadOnly bool
+}
+
+// claimMountPaths is the mount-path list of ClaimMounts.
+func (in PodInput) claimMountPaths() []string {
+	out := make([]string, 0, len(in.ClaimMounts))
+	for _, m := range in.ClaimMounts {
+		out = append(out, m.Path)
+	}
+	return out
+}
+
+// volumeRoots is every path the claim serves plus every pod-private path: the
+// set the sandbox-directory checks and the nesting check are made against. An
+// attempt pod contributes its whole ClaimPaths; a conversation pod
+// contributes only the subtrees its ClaimMounts name.
+func (in PodInput) volumeRoots() []string {
+	if in.ConversationID != "" {
+		// The claim roots are NOT mounted in a conversation pod, so they neither
+		// cover a path nor take part in the nesting check.
+		return append(append([]string{}, in.LocalPaths...), in.claimMountPaths()...)
+	}
+	return append(append([]string{}, in.ClaimPaths...), in.LocalPaths...)
+}
+
+// checkClaimMounts refuses a mount the kubelet could not honour: the mount path
+// has to be the plan's own clean absolute path, and the subPath a clean
+// relative path inside the claim — a `..` in it would let one chat mount its
+// way out of its own directory.
+func (in PodInput) checkClaimMounts() error {
+	if err := checkPathList("claim mount paths", in.claimMountPaths()); err != nil {
+		return err
+	}
+	for _, m := range in.ClaimMounts {
+		if m.Path == "" {
+			return fmt.Errorf("sandbox/k8s: a claim mount has no path")
+		}
+		if m.SubPath == "" || path.IsAbs(m.SubPath) || path.Clean(m.SubPath) != m.SubPath || m.SubPath == "." {
+			return fmt.Errorf("sandbox/k8s: claim mount %q has subPath %q, which is not a clean relative path inside the claim", m.Path, m.SubPath)
+		}
+		for _, seg := range strings.Split(m.SubPath, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return fmt.Errorf("sandbox/k8s: claim mount %q has subPath %q that escapes the claim", m.Path, m.SubPath)
+			}
+			if !safePath.MatchString("/" + seg) {
+				return fmt.Errorf("sandbox/k8s: claim mount %q has subPath %q outside [A-Za-z0-9._-]", m.Path, m.SubPath)
 			}
 		}
 	}
@@ -499,8 +589,13 @@ func EnvFilePath(name string) string {
 }
 
 // agentMounts is the agent container's view: the credential emptyDir plus one
-// mount per shared root (same absolute path, subPath = final element) and one
-// per pod-private path.
+// mount per path the claim serves and one per pod-private path.
+//
+// An attempt pod mounts each claim root WHOLE at its own absolute path with the
+// root's last element as subPath (ADR-0082 Decision 4). A conversation pod
+// mounts only the subtrees its plan granted (ADR-0092 Decision 3): ClaimPaths is
+// empty there by construction, and mounting a root whole would put every other
+// chat's clone inside a pod that outlives the chat.
 func (in PodInput) agentMounts() []corev1.VolumeMount {
 	mounts := []corev1.VolumeMount{{
 		Name:      VolumeAttempt,
@@ -510,12 +605,23 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 		// them.
 		ReadOnly: true,
 	}}
-	for _, p := range in.ClaimPaths {
-		mounts = append(mounts, corev1.VolumeMount{
-			Name:      VolumeWorkspace,
-			MountPath: p,
-			SubPath:   path.Base(p),
-		})
+	if in.ConversationID != "" {
+		for _, m := range in.ClaimMounts {
+			mounts = append(mounts, corev1.VolumeMount{
+				Name:      VolumeWorkspace,
+				MountPath: m.Path,
+				SubPath:   m.SubPath,
+				ReadOnly:  m.ReadOnly,
+			})
+		}
+	} else {
+		for _, p := range in.ClaimPaths {
+			mounts = append(mounts, corev1.VolumeMount{
+				Name:      VolumeWorkspace,
+				MountPath: p,
+				SubPath:   path.Base(p),
+			})
+		}
 	}
 	for _, p := range in.LocalPaths {
 		mounts = append(mounts, corev1.VolumeMount{

@@ -81,6 +81,14 @@ func TestBuildPodForConversationCarriesTheConversationIdentity(t *testing.T) {
 	in := sampleInput()
 	in.AttemptID = ""
 	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	// ADR-0092 Decision 3: a chat pod outlives a single turn, so it never mounts
+	// a claim root whole — that would leave every other chat's clone on its
+	// filesystem. It carries only the subtrees its own plan granted.
+	in.ClaimPaths = nil
+	in.ClaimMounts = []ClaimMount{
+		{Path: "/data/repos/abc.git", SubPath: "repos/abc.git", ReadOnly: true},
+		{Path: "/data/workspaces/run/abc/home", SubPath: "workspaces/run/abc/home"},
+	}
 	pod, err := in.Pod()
 	if err != nil {
 		t.Fatalf("Pod: %v", err)
@@ -318,6 +326,28 @@ func TestPodInputValidateRefusesTheUnshapable(t *testing.T) {
 		{"bad credential name", func(in *PodInput) { in.EnvNames = []string{"BAD NAME"} }, "usable file name"},
 		{"no environment names", func(in *PodInput) { in.EnvNames = nil }, "carries no launch environment"},
 		{"sandbox home off volume", func(in *PodInput) { in.SandboxHome = "/nowhere" }, "no volume covers"},
+		// A conversation pod with the claim and no grant would mount nothing at
+		// all, so every plan path would resolve to an empty directory.
+		{"conversation with no grant", func(in *PodInput) {
+			in.AttemptID = ""
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+		}, "has no grant on the workspace claim"},
+		// An escaping subPath would mount a sibling directory over the grant.
+		{"claim mount escaping the claim", func(in *PodInput) {
+			in.AttemptID = ""
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+			in.ClaimMounts = []ClaimMount{{Path: "/data/workspaces/abc", SubPath: "../other"}}
+		}, "escapes the claim"},
+		{"claim mount subPath is absolute", func(in *PodInput) {
+			in.AttemptID = ""
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+			in.ClaimMounts = []ClaimMount{{Path: "/data/workspaces/abc", SubPath: "/data/workspaces/abc"}}
+		}, "not a clean relative path"},
+		{"claim mount with no path", func(in *PodInput) {
+			in.AttemptID = ""
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+			in.ClaimMounts = []ClaimMount{{SubPath: "workspaces/abc"}}
+		}, "claim mount paths"},
 	} {
 		in := sampleInput()
 		tc.mutate(&in)

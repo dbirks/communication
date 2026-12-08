@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"syscall"
@@ -831,6 +832,224 @@ func TestPodKeyFromPlanPrefersAttemptsThenFallsBackToConversation(t *testing.T) 
 	for _, want := range []string{EnvAttemptID, EnvConversationID} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not mention %s", err, want)
+		}
+	}
+}
+
+// chatPlan is a conversation launch: the plan's own chat directory and the
+// project's mirror granted, no attempt identity (ADR-0092 Decision 1).
+func chatPlan() acp.LaunchPlan {
+	plan := acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Args: []string{"run", "-s",
+			"--allow", "/ws/C1",
+			"--allow", "/ws/C1/home",
+			"--read", "/repos/m1.git",
+			"--read", "/opt/toolchain",
+			"--", "env", "HOME=/ws/C1/home", "node", "/opt/adapters/pi-acp"},
+		Env: []string{
+			"PATH=/usr/local/bin:/usr/bin:/bin",
+			"HOME=/sandbox-home",
+			EnvConversationID + "=01A25456-0000-7000-8000-00000000abcd",
+		},
+		Dir: "/ws/C1",
+	}
+	return plan
+}
+
+// A chat pod's claim view is the grants, not the roots: /ws and /repos are claim
+// roots but are never mounted, and a grant outside every root (/opt/toolchain) is
+// not a claim mount at all (ADR-0092 Decision 3).
+func TestClaimGrantMountsAreTheGrantedSubtreesOnly(t *testing.T) {
+	mounts, err := claimGrantMounts(chatPlan(), []string{"/ws", "/repos"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	got := map[string]ClaimMount{}
+	for _, m := range mounts {
+		if _, dup := got[m.Path]; dup {
+			t.Errorf("claim mount %q appears twice", m.Path)
+		}
+		got[m.Path] = m
+	}
+	if len(mounts) != 2 {
+		t.Errorf("claim mounts = %+v, want exactly the chat directory and the mirror", mounts)
+	}
+	for _, want := range []ClaimMount{
+		{Path: "/ws/C1", SubPath: "ws/C1"},
+		{Path: "/repos/m1.git", SubPath: "repos/m1.git", ReadOnly: true},
+	} {
+		g, ok := got[want.Path]
+		if !ok {
+			t.Errorf("no claim mount at %s in %+v", want.Path, mounts)
+			continue
+		}
+		if g.SubPath != want.SubPath {
+			t.Errorf("mount %s has subPath %q, want %q", want.Path, g.SubPath, want.SubPath)
+		}
+		if g.ReadOnly != want.ReadOnly {
+			t.Errorf("mount %s ReadOnly = %t, want %t", want.Path, g.ReadOnly, want.ReadOnly)
+		}
+	}
+	if _, ok := got["/opt/toolchain"]; ok {
+		t.Error("a grant outside every claim root must not become a claim mount")
+	}
+	for _, root := range []string{"/ws", "/repos"} {
+		if _, ok := got[root]; ok {
+			t.Errorf("the claim root %s is mounted whole: the chat pod would see every other chat's clone", root)
+		}
+	}
+}
+
+// A writable grant nested inside a read-only one is kept writable: the mount is
+// the outermost path, but the plan said the subtree is writable and a sandbox
+// narrower than the verified one is a refusal, not a surprise.
+func TestClaimGrantMountsKeepAWritableGrantWritable(t *testing.T) {
+	plan := acp.LaunchPlan{
+		Args: []string{"--read", "/ws/C1", "--allow", "/ws/C1/x"},
+	}
+	mounts, err := claimGrantMounts(plan, []string{"/ws"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	if len(mounts) != 1 || mounts[0].Path != "/ws/C1" || mounts[0].ReadOnly {
+		t.Errorf("claim mounts = %+v, want one writable mount at /ws/C1", mounts)
+	}
+
+	// The same path granted twice: writable wins, whatever the order.
+	again, err := claimGrantMounts(acp.LaunchPlan{Args: []string{"--allow", "/ws/C1", "--read", "/ws/C1"}}, []string{"/ws"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	if len(again) != 1 || again[0].ReadOnly {
+		t.Errorf("claim mounts = %+v, want one writable mount: a repeated writable grant stays writable", again)
+	}
+
+	// A grant exactly AT a claim root mounts that root's own directory, which is
+	// the whole root — but only for the chat that was granted it.
+	whole, err := claimGrantMounts(acp.LaunchPlan{Args: []string{"--allow", "/ws"}}, []string{"/ws", "/repos"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	if len(whole) != 1 || whole[0].Path != "/ws" || whole[0].SubPath != "ws" || whole[0].ReadOnly {
+		t.Errorf("claim mounts = %+v, want one writable mount at /ws with subPath ws", whole)
+	}
+
+	// A grant flag with no path after it is the worker's own malformed argv.
+	if _, err := claimGrantMounts(acp.LaunchPlan{Args: []string{"--allow"}}, []string{"/ws"}); err == nil {
+		t.Error("a grant flag carrying no path was accepted")
+	}
+}
+
+// The rendered conversation pod carries those subtrees and nothing else of the
+// claim: no mount at the claim roots, and the mirror read-only.
+func TestConversationPodCarriesClaimSubtreesNotClaimRoots(t *testing.T) {
+	mounts, err := claimGrantMounts(chatPlan(), []string{"/ws", "/repos"})
+	if err != nil {
+		t.Fatalf("claimGrantMounts: %v", err)
+	}
+	in := sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	in.ClaimPaths = nil
+	in.ClaimMounts = mounts
+	// Start pairs the claim mounts with a pod-private emptyDir for every grant
+	// outside a claim root (uncoveredGrantPaths); the plan's toolchain grant is
+	// one such path.
+	in.LocalPaths = []string{"/sandbox-home", "/sandbox-selftest", "/opt/toolchain"}
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	seen := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeWorkspace {
+			seen[m.MountPath] = m
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("claim mounts in the pod = %v, want exactly the two granted subtrees", seen)
+	}
+	for _, root := range []string{"/ws", "/repos"} {
+		if _, ok := seen[root]; ok {
+			t.Errorf("the conversation pod mounts the claim root %s whole", root)
+		}
+	}
+	if m, ok := seen["/ws/C1"]; !ok || m.SubPath != "ws/C1" || m.ReadOnly {
+		t.Errorf("chat directory mount = %+v: writable, subPath ws/C1", m)
+	}
+	if m, ok := seen["/repos/m1.git"]; !ok || !m.ReadOnly || m.SubPath != "repos/m1.git" {
+		t.Errorf("mirror mount = %+v: read-only at subPath repos/m1.git", m)
+	}
+	// The grant outside every claim root is still served, by a pod-private
+	// directory: nono ignores a grant that resolves to nothing (probe C-FC3).
+	private := map[string]bool{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		private[m.MountPath] = true
+	}
+	if !private["/opt/toolchain"] {
+		t.Error("the toolchain grant is not mounted anywhere: the probe would verify a narrower sandbox")
+	}
+}
+
+// Start builds that conversation pod, and leaves the attempt pod's whole-root
+// mounts alone (ADR-0082 Decision 4 vs ADR-0092 Decision 3).
+func TestPodTransporterGrantsClaimSubtreesToAConversationPod(t *testing.T) {
+	fx := newTransportFixture(t)
+	cfg := testConfig()
+	cfg.ClaimPaths = []string{"/ws", "/repos"}
+	tr, err := fx.transporter(cfg).Start(context.Background(), chatPlan())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	pod, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		"chat-01a2545600007000800000000000abcd", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("conversation pod: %v", err)
+	}
+	granted := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeWorkspace {
+			granted[m.MountPath] = m
+		}
+	}
+	if len(granted) != 2 {
+		t.Errorf("claim mounts = %v, want the chat directory and the mirror only", granted)
+	}
+	for _, root := range cfg.ClaimPaths {
+		if _, ok := granted[root]; ok {
+			t.Errorf("the conversation pod mounts %s whole", root)
+		}
+	}
+	if m := granted["/ws/C1"]; m.SubPath != "ws/C1" || m.ReadOnly {
+		t.Errorf("chat directory mount = %+v, want subPath ws/C1 and writable", m)
+	}
+	if m := granted["/repos/m1.git"]; m.SubPath != "repos/m1.git" || !m.ReadOnly {
+		t.Errorf("mirror mount = %+v, want subPath repos/m1.git and read-only", m)
+	}
+
+	// The attempt pod is unchanged: it still mounts each configured root whole.
+	attempt, err := fx.transporter(testConfig()).Start(context.Background(), testPlan())
+	if err != nil {
+		t.Fatalf("Start attempt: %v", err)
+	}
+	t.Cleanup(func() { _ = attempt.Close() })
+	whole, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		"att-9f2c4d6e-1a2b-4c", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("attempt pod: %v", err)
+	}
+	for _, root := range testConfig().ClaimPaths {
+		found := false
+		for _, m := range whole.Spec.Containers[0].VolumeMounts {
+			if m.Name == VolumeWorkspace && m.MountPath == root && m.SubPath == path.Base(root) && !m.ReadOnly {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the attempt pod no longer mounts the claim root %s whole (subPath %s, writable)", root, path.Base(root))
 		}
 	}
 }

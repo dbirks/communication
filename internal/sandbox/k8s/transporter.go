@@ -327,16 +327,24 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		Image:           cfg.Image,
 		NodeName:        cfg.NodeName,
 		Claim:           cfg.Claim,
-		ClaimPaths:      cfg.ClaimPaths,
 		LocalPaths:      append(cfg.mountPaths(), uncoveredGrantPaths(plan, cfg)...),
 		SandboxHome:     cfg.SandboxHome,
 		SandboxSelfTest: cfg.SandboxSelfTest,
 		EnvNames:        EnvFileNames(files),
 	}
 	if podKey.Kind == PodKindConversation {
+		// A chat pod mounts only what its own plan granted, never the claim roots
+		// whole (ADR-0092 Decision 3): a pod that lives for the chat must not hold
+		// another chat's clone.
 		input.ConversationID = podKey.ID
+		mounts, err := claimGrantMounts(plan, cfg.ClaimPaths)
+		if err != nil {
+			return nil, err
+		}
+		input.ClaimMounts = mounts
 	} else {
 		input.AttemptID = podKey.ID
+		input.ClaimPaths = cfg.ClaimPaths
 	}
 
 	names := CredentialNames(files)
@@ -346,6 +354,7 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 			slog.String("conversation_id", podKey.ID),
 			slog.String("namespace", cfg.Namespace),
 			slog.String("node", cfg.NodeName),
+			slog.Int("claim_mounts", len(input.ClaimMounts)),
 			slog.Int("grant_paths", len(input.ClaimPaths)+len(input.LocalPaths)),
 			slog.Any("credential_names", names),
 		)
@@ -683,6 +692,10 @@ var grantFlags = map[string]bool{"--allow": true, "--read": true}
 // the worker verified. A pod-private directory at that path makes the grant
 // real, and ADR-0040/ADR-0059's environment channel is what authenticates the
 // launcher there — the worker's own credential tree never travels to the pod.
+//
+// A grant under a claim root is never "uncovered": an attempt pod mounts the
+// root whole, and a conversation pod gets a ClaimMount for the granted subtree
+// (claimGrantMounts). Either way the path resolves, so it gets no emptyDir.
 func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 	covered := append(append([]string(nil), cfg.ClaimPaths...), cfg.mountPaths()...)
 	covered = append(covered, AttemptDir)
@@ -712,6 +725,107 @@ func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// claimGrantMounts turns a plan's grant flags into the claim mounts a
+// CONVERSATION pod gets (ADR-0092 Decision 3).
+//
+// An attempt pod mounts each claim root whole, which is fine for a pod that
+// dies with the attempt. A chat pod lives across turns, so mounting the roots
+// whole would leave every other chat's clone on its filesystem — nono narrows
+// what the agent may write, but the pod should not have the directory at all.
+//
+// So each grant under a claim root R becomes one mount at the granted path with
+// subPath <R's last element>/<path relative to R>. Nested grants collapse to the
+// outermost path (one mount per subtree, since two mounts on the same tree would
+// hide each other), and a writable grant nested under a read-only one makes the
+// kept ancestor writable: a grant the plan says is writable has to stay writable
+// or the agent loses the directory it works in. Grants outside every claim root
+// are ignored here — uncoveredGrantPaths serves those with a pod-private
+// emptyDir.
+func claimGrantMounts(plan acp.LaunchPlan, claimPaths []string) ([]ClaimMount, error) {
+	grants := map[string]bool{}
+	var order []string
+	for i := 0; i < len(plan.Args); i++ {
+		if !grantFlags[plan.Args[i]] {
+			continue
+		}
+		if i+1 >= len(plan.Args) {
+			return nil, fmt.Errorf("sandbox/k8s: the grant flag %q in the launch plan carries no path", plan.Args[i])
+		}
+		p := plan.Args[i+1]
+		if !path.IsAbs(p) || !safePath.MatchString(p) {
+			// The same refusal uncoveredGrantPaths makes: such a path cannot go
+			// into a volumeMount, and it is the worker's own argv, not the agent's.
+			continue
+		}
+		readOnly := plan.Args[i] == "--read"
+		if _, seen := grants[p]; seen {
+			// Already granted: writable wins.
+			grants[p] = grants[p] && readOnly
+		} else {
+			grants[p] = readOnly
+			order = append(order, p)
+		}
+	}
+
+	// Sort by path first: an ancestor that appears after its child in argv would
+	// otherwise be mounted as a second volume inside the first one's subtree, and
+	// the builder refuses a nested pair. Sorted, the ancestor is always kept
+	// first and its descendants fold into it.
+	sort.Strings(order)
+
+	var mounts []ClaimMount
+	kept := make([]string, 0, len(order))
+	for _, p := range order {
+		root, ok := coveringRoot(p, claimPaths)
+		if !ok {
+			continue
+		}
+		if coveredPath(p, kept) {
+			// Under a mount already kept: drop it, but let a writable child
+			// upgrade the ancestor it sits in.
+			if !grants[p] {
+				for i := range mounts {
+					if coveredPath(p, []string{mounts[i].Path}) {
+						mounts[i].ReadOnly = false
+					}
+				}
+			}
+			continue
+		}
+		mounts = append(mounts, ClaimMount{
+			Path:     p,
+			SubPath:  claimSubPath(root, p),
+			ReadOnly: grants[p],
+		})
+		kept = append(kept, p)
+	}
+	return mounts, nil
+}
+
+// coveringRoot is the claim root that serves p: p itself or a descendant of it.
+// Nested configured roots (a root inside another root) resolve to the deepest
+// one, because that is the one whose own subPath layout the worker's tree has.
+func coveringRoot(p string, claimPaths []string) (string, bool) {
+	var best string
+	for _, r := range claimPaths {
+		if r == "" || !coveredPath(p, []string{r}) {
+			continue
+		}
+		if best == "" || len(r) > len(best) {
+			best = r
+		}
+	}
+	return best, best != ""
+}
+
+// claimSubPath is what the claim holds at p, relative to the root R that serves
+// it: R itself is R's own directory, a descendant is that directory plus the
+// remainder.
+func claimSubPath(root, p string) string {
+	rel := strings.Trim(strings.TrimPrefix(p, root), "/")
+	return path.Join(path.Base(root), rel)
 }
 
 // AttemptIDFromPlan finds the attempt a plan belongs to.
