@@ -404,7 +404,7 @@ type ConversationLinkOtherView struct {
 }
 
 // ConversationSummaryView is the ConversationSummary schema: the project
-// timeline row. It carries the controller and two booleans and none of the
+// timeline row. It carries the controller and three booleans and none of the
 // joins the detail route pays for.
 type ConversationSummaryView struct {
 	ID               string                  `json:"id"`
@@ -418,7 +418,12 @@ type ConversationSummaryView struct {
 	UpdatedAt        time.Time               `json:"updated_at"`
 	Control          ConversationControlView `json:"control"`
 	HasActiveTurn    bool                    `json:"has_active_turn"`
-	AgentConnected   bool                    `json:"agent_connected"`
+	// PendingPermission: true when the conversation has a permission request
+	// still in the pending state — the "! you" badge a list row can show
+	// without the detail route's joins. The request itself is on the detail
+	// route and the transcript stream.
+	PendingPermission bool `json:"pending_permission"`
+	AgentConnected    bool `json:"agent_connected"`
 	// Origin and RunLink as on ConversationView (ADR-0043): a list row must
 	// say whether it is manual or run-linked without the detail route's joins.
 	Origin  string                   `json:"origin"`

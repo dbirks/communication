@@ -112,6 +112,9 @@ type cnvFakeStore struct {
 	listRepositoryID   *string
 	listRepositoryName *string
 	listLastLine       *string
+	// listPendingPermission stamps the pending-permission flag onto the
+	// fake's one list row; the handler test then reads it back off the wire.
+	listPendingPermission bool
 	// usage is the scripted answer for GET /api/v1/agent-profiles/{id}/usage;
 	// usageErr answers ErrProfileNotFound (the invisible-subject arm) when set.
 	usage      AgentProfileUsage
@@ -383,7 +386,7 @@ func (f *cnvFakeStore) ListConversations(ctx context.Context, c Caller, projectI
 		CreatedAt: f.chat.CreatedAt, UpdatedAt: f.chat.UpdatedAt,
 		Control: f.chat.Control, Origin: f.chat.Origin, RunLink: f.chat.RunLink,
 		RepositoryID: f.listRepositoryID, RepositoryName: f.listRepositoryName,
-		LastAgentLine: f.listLastLine,
+		LastAgentLine: f.listLastLine, PendingPermission: f.listPendingPermission,
 	}}, nil
 }
 
@@ -1002,6 +1005,7 @@ func TestConversationSummaryADR0065Fields(t *testing.T) {
 		repoName := "acme-api"
 		line := "I pushed the fix."
 		store.listRepositoryID, store.listRepositoryName, store.listLastLine = &repoID, &repoName, &line
+		store.listPendingPermission = true
 		s := cnvMount(t, store, nil, cnvCaller(cnvTUserA))
 		rec := do(t, s, request(http.MethodGet, listTarget, nil))
 		if rec.Code != http.StatusOK {
@@ -1025,6 +1029,9 @@ func TestConversationSummaryADR0065Fields(t *testing.T) {
 		}
 		if v.LastAgentLine == nil || *v.LastAgentLine != line {
 			t.Errorf("last_agent_line = %v, want %q", v.LastAgentLine, line)
+		}
+		if !v.PendingPermission {
+			t.Errorf("pending_permission = %v, want true", v.PendingPermission)
 		}
 	})
 

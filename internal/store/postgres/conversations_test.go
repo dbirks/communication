@@ -1196,3 +1196,67 @@ func TestConversationListOriginAndRunLink(t *testing.T) {
 	}
 	assertLink(got.RunLink, "single read")
 }
+
+// TestConversationListPendingPermission pins the list row's
+// pending_permission flag (the "! you" badge that must not depend on the
+// detail being cached): one permission_requests row in the pending state
+// makes it true; decided, expired and cancelled rows do not count, and a
+// pending row among answered ones still does.
+func TestConversationListPendingPermission(t *testing.T) {
+	f := cnvSetup(t)
+	ctx := f.ctx()
+	chat := f.cnvCreate(t, f.alice, "Permission chat", "go")
+	turn := f.mustActiveTurn(t, chat.ID)
+	f.cnvClaim(t, turn, f.worker, time.Hour)
+	f.cnvAskPermission(t, f.orgID, f.project, chat.ID, turn, "rpc-1", time.Minute)
+
+	pending := func() bool {
+		t.Helper()
+		items, err := f.store.ListConversations(ctx, f.caller(f.bob), f.project, "", "", "")
+		if err != nil {
+			t.Fatalf("list conversations: %v", err)
+		}
+		for _, item := range items {
+			if item.ID == chat.ID {
+				return item.PendingPermission
+			}
+		}
+		t.Fatalf("list = %d rows without conversation %s", len(items), chat.ID)
+		return false
+	}
+
+	if !pending() {
+		t.Fatalf("pending_permission = false while rpc-1 is pending, want true")
+	}
+	// Answered: the answered row stops counting and the list row says idle.
+	f.exec(t, `
+		UPDATE permission_requests
+		SET status = 'decided', decided_by = $2::uuid,
+		    decision_option_id = 'allow_once', decided_at = now()
+		WHERE conversation_id = $1::uuid AND acp_request_id = 'rpc-1'`, chat.ID, f.alice)
+	if pending() {
+		t.Errorf("pending_permission = true after rpc-1 is decided, want false")
+	}
+	// A second request: pending among an answered one still counts.
+	f.exec(t, `
+		INSERT INTO permission_requests
+			(conversation_id, turn_id, acp_request_id, tool_title)
+		VALUES ($1::uuid, $2::uuid, 'rpc-2', 'Write README.md')`, chat.ID, turn)
+	if !pending() {
+		t.Errorf("pending_permission = false while rpc-2 is pending, want true")
+	}
+	// Expired is not pending either.
+	f.exec(t, `
+		UPDATE permission_requests SET status = 'expired'
+		WHERE conversation_id = $1::uuid AND acp_request_id = 'rpc-2'`, chat.ID)
+	if pending() {
+		t.Errorf("pending_permission = true after rpc-2 expired, want false")
+	}
+	// Neither does a cancelled row.
+	f.exec(t, `
+		UPDATE permission_requests SET status = 'cancelled'
+		WHERE conversation_id = $1::uuid AND acp_request_id = 'rpc-2'`, chat.ID)
+	if pending() {
+		t.Errorf("pending_permission = true after rpc-2 was cancelled, want false")
+	}
+}

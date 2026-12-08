@@ -346,7 +346,11 @@ type CnvSummary struct {
 	UpdatedAt        time.Time
 	Control          CnvControl
 	HasActiveTurn    bool
-	AgentConnected   bool
+	// PendingPermission: true when the conversation has a permission_requests
+	// row still in the pending state — the cheap "! you" badge for list rows
+	// whose detail is not cached. The detail route names the request itself.
+	PendingPermission bool
+	AgentConnected    bool
 	// Origin and RunLink as on CnvConversation (ADR-0043): a list row must say
 	// whether it is manual or run-linked without the detail route's joins.
 	Origin  string
@@ -1670,6 +1674,10 @@ func (s *CnvStore) ListConversations(ctx context.Context, c Caller, projectID, o
 		           SELECT 1 FROM acp_session_bindings b
 		           WHERE b.conversation_id = c.id AND b.status = 'connected'
 		       ),
+		       EXISTS (
+		           SELECT 1 FROM permission_requests pr
+		           WHERE pr.conversation_id = c.id AND pr.status = 'pending'
+		       ),
 		       COALESCE(la.run_id::text, ''), COALESCE(la.node_execution_id::text, ''),
 		       COALESCE(la.node_instance_key, ''), COALESCE(la.node_id, ''),
 		       COALESCE(la.attempt_id::text, ''), COALESCE(la.attempt_number, 0)`+
@@ -1703,7 +1711,7 @@ func (s *CnvStore) ListConversations(ctx context.Context, c Caller, projectID, o
 			&cv.CreatedBy, &cv.CreatedByDisplay, &cv.CreatedAt, &cv.UpdatedAt,
 			&cv.Control.Kind, &cv.Control.UserID, &cv.Control.DisplayName,
 			&cv.Control.PreviousUserID, &cv.Control.Version,
-			&cv.HasActiveTurn, &cv.AgentConnected,
+			&cv.HasActiveTurn, &cv.AgentConnected, &cv.PendingPermission,
 			&laRunID, &laNodeExec, &laNodeKey, &laNodeID, &laAttemptID, &laAttemptNumber,
 			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk); err != nil {
 			return nil, fmt.Errorf("postgres: scan conversation: %w", err)
@@ -3268,23 +3276,24 @@ func (a APIConversationStore) ListConversations(ctx context.Context, c api.Calle
 // members are null exactly when the row carries nothing.
 func cnvAPISummary(cv CnvSummary) api.ConversationSummaryView {
 	return api.ConversationSummaryView{
-		ID:               cv.ID,
-		ProjectID:        cv.ProjectID,
-		AgentProfileID:   cv.AgentProfileID,
-		Title:            cv.Title,
-		Status:           cv.Status,
-		CreatedBy:        cv.CreatedBy,
-		CreatedByDisplay: apiNullString(cv.CreatedByDisplay),
-		CreatedAt:        cv.CreatedAt,
-		UpdatedAt:        cv.UpdatedAt,
-		Control:          cnvAPIControl(cv.Control),
-		HasActiveTurn:    cv.HasActiveTurn,
-		AgentConnected:   cv.AgentConnected,
-		Origin:           cv.Origin,
-		RunLink:          cnvAPIRunLink(cv.RunLink),
-		RepositoryID:     apiNullString(cv.RepositoryID),
-		RepositoryName:   apiNullString(cv.RepositoryName),
-		LastAgentLine:    apiNullString(cv.LastAgentLine),
+		ID:                cv.ID,
+		ProjectID:         cv.ProjectID,
+		AgentProfileID:    cv.AgentProfileID,
+		Title:             cv.Title,
+		Status:            cv.Status,
+		CreatedBy:         cv.CreatedBy,
+		CreatedByDisplay:  apiNullString(cv.CreatedByDisplay),
+		CreatedAt:         cv.CreatedAt,
+		UpdatedAt:         cv.UpdatedAt,
+		Control:           cnvAPIControl(cv.Control),
+		HasActiveTurn:     cv.HasActiveTurn,
+		PendingPermission: cv.PendingPermission,
+		AgentConnected:    cv.AgentConnected,
+		Origin:            cv.Origin,
+		RunLink:           cnvAPIRunLink(cv.RunLink),
+		RepositoryID:      apiNullString(cv.RepositoryID),
+		RepositoryName:    apiNullString(cv.RepositoryName),
+		LastAgentLine:     apiNullString(cv.LastAgentLine),
 	}
 }
 
