@@ -221,6 +221,10 @@ type ProjectRepo struct {
 	// CredentialSecretID (ADR-0061): non-empty when the repository's mirror
 	// clone/fetch must resolve this project's GitHub credential first.
 	CredentialSecretID string
+	// EnvironmentOverride (ADR-0093): the repository's environment override
+	// as stored ("auto", "none" or one kind, never empty). prepareEnv passes
+	// it to the preparation's EnvRequest.Override.
+	EnvironmentOverride string
 }
 
 // MirrorCredentialSource is the ADR-0061 seam between the unit and the
@@ -319,6 +323,11 @@ type Unit struct {
 	// EnvLog is the preparation's log tail ("env: "-stripped), redacted like
 	// any other journal text before it is journalled.
 	EnvLog []string
+	// EnvOverride is the unit's single repository's environment override
+	// (ADR-0093 point 1), carried from the turn's repository rows. prepareEnv
+	// runs only when the unit has exactly one repository, and that one value
+	// is all Detect needs: "" (auto), "none" or one kind.
+	EnvOverride string
 
 	// secretFiles lists materialized files for the cleanup assertion.
 	secretFiles []string
@@ -485,6 +494,7 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 		FencingToken: req.FencingToken,
 		Layout:       prep.Layout, Repos: prep.Repos, Staged: map[string]*apm.StagedContext{},
 		workspaceVolume: prep.WorkspaceVolume,
+		EnvOverride:     envOverrideOf(req.Repos),
 		Profile:         req.Axes,
 		RepoAccess:      req.RepoAccess,
 		Enforcement:     s.enforcement(), logger: log,
@@ -884,6 +894,19 @@ func (u *Unit) rebuildPlan() error {
 	return nil
 }
 
+// envOverrideOf is the environment override (ADR-0093 point 1) of the unit's
+// single repository: prepareEnv runs only when the unit has exactly one
+// repository, so that one value is the only one a preparation could read.
+// Anything else answers "": two repositories already skip the preparation
+// (no single cwd whose declaration wins), and zero repositories have no
+// declaration at all — and "" means auto, which Detect accepts.
+func envOverrideOf(repos []ProjectRepo) string {
+	if len(repos) != 1 {
+		return ""
+	}
+	return repos[0].EnvironmentOverride
+}
+
 // prepareEnv runs ADR-0093's environment preparation for a chat unit: only
 // chat units, and only when the unit has exactly one repository — with more
 // repositories there is no single cwd whose declaration wins, and the unit
@@ -897,6 +920,10 @@ func (s *UnitService) prepareEnv(ctx context.Context, u *Unit) {
 		RepoDir:        u.Repos[0].CheckoutPath,
 		Home:           u.Layout.Home,
 		Scratch:        u.Layout.Scratch,
+		// ADR-0093 point 1: the repository's stored override decides whether
+		// the declaration files count — "none" never prepares, a kind is
+		// required to have its file, "auto" is plain detection.
+		Override: u.EnvOverride,
 	})
 	u.Env = res
 	if err != nil {

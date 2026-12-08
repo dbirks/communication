@@ -37,6 +37,8 @@ import (
 
 	"github.com/dbirks/communication/internal/api"
 	"github.com/dbirks/communication/internal/authz"
+	"github.com/dbirks/communication/internal/environment"
+	"github.com/dbirks/communication/internal/events"
 	"github.com/dbirks/communication/internal/secrets"
 )
 
@@ -49,6 +51,11 @@ import (
 var (
 	ErrRepositoryCredentialInvalid = errors.New("postgres: repository credential secret is not valid for this project")
 	ErrRepositoryCredential        = errors.New("postgres: repository GitHub credential could not be resolved")
+	// ErrRepositoryEnvironmentInvalid is ADR-0093's typed refusal: the PATCH
+	// named an environment override the closed vocabulary rejects. The CHECK
+	// in migration 00037 backs the same rule at the row, and the HTTP layer
+	// maps the sentinel to 400 `invalid_environment_override`.
+	ErrRepositoryEnvironmentInvalid = errors.New("postgres: repository environment override is not valid")
 )
 
 // prjValidateCredential checks what migration 00016's trigger enforces, in Go
@@ -435,19 +442,34 @@ func (u *UnitSecrets) ResolveMirrorCredential(ctx context.Context, repositoryID,
 	return u.Secrets.ResolveRepositoryCredential(ctx, repositoryID, secrets.ConsumerRepoMirror, workerID)
 }
 
-// PatchRepositoryCredential sets or clears a repository's GitHub credential
-// (ADR-0061 Decision 3: "create/patch accept credential_secret_id; null
-// clears"). credentialSecretID is the post-validation value: "" clears the
-// column. A repository of another project is indistinguishable from one that
-// never existed (ErrProjectNotFound), and a caller who cannot manage the
-// project gets the same answer AddRepository gives.
-func (s *ProjectStore) PatchRepositoryCredential(ctx context.Context, c Caller, projectID, repositoryID, credentialSecretID string) (Repository, error) {
+// PatchRepository moves the repository's mutable settings — ADR-0061's
+// GitHub credential and ADR-0093's environment override — in the one write
+// the PATCH route is. Each named field is applied in the same transaction as
+// the others, so a body naming both cannot half-apply; an override that
+// moves appends repository.environment_override.changed (old and new value
+// named, the "what did it used to be?" rule) in that same transaction, and
+// the project's optimistic-concurrency token bumps once for however many
+// fields moved. A repository of another project is indistinguishable from
+// one that never existed (ErrProjectNotFound), a caller who cannot manage
+// the project gets the same answer AddRepository gives, a named credential
+// the project may not make is ErrRepositoryCredentialInvalid, and a named
+// override outside the closed vocabulary is ErrRepositoryEnvironmentInvalid
+// (the migration-00037 CHECK is the same rule at the row).
+func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID, repositoryID string, in RepositoryPatch) (Repository, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return Repository{}, err
 	}
+	if in.CredentialSecretID == nil && in.EnvironmentOverride == nil {
+		return Repository{}, errors.New("postgres: PatchRepository names no setting")
+	}
+	if in.EnvironmentOverride != nil {
+		if _, err := environment.ParseOverride(*in.EnvironmentOverride); err != nil {
+			return Repository{}, ErrRepositoryEnvironmentInvalid
+		}
+	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return Repository{}, fmt.Errorf("postgres: begin patch repository credential: %w", err)
+		return Repository{}, fmt.Errorf("postgres: begin patch repository: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -458,38 +480,94 @@ func (s *ProjectStore) PatchRepositoryCredential(ctx context.Context, c Caller, 
 	if !authz.CanManage(c.IsOrgAdmin, authz.Role(project.MyRole)) {
 		return Repository{}, ErrProjectNotFound
 	}
-	if credentialSecretID != "" {
-		if err := prjValidateCredential(ctx, tx, projectID, credentialSecretID); err != nil {
+	if in.CredentialSecretID != nil && *in.CredentialSecretID != "" {
+		if err := prjValidateCredential(ctx, tx, projectID, *in.CredentialSecretID); err != nil {
 			return Repository{}, err
 		}
 	}
+
+	// The journal's "from": the override as it stands before this write. It
+	// is read inside the transaction, so a concurrent move either wins the
+	// row first (this write sees its value) or loses it (this read sees the
+	// current one) — never a from the journal cannot reproduce.
+	var fromOverride string
+	if in.EnvironmentOverride != nil {
+		if err := tx.QueryRow(ctx,
+			`SELECT environment_override FROM repositories
+			 WHERE id = $1::uuid AND project_id = $2::uuid`,
+			prjCleanUUID(repositoryID), projectID).Scan(&fromOverride); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Repository{}, ErrProjectNotFound
+			}
+			return Repository{}, fmt.Errorf("postgres: read repository override: %w", err)
+		}
+	}
+
+	// The SET list is assembled from the named fields: no request text ever
+	// reaches the SQL string itself, only "$n" does, and every value rides as
+	// a parameter ($1 and $2 are the WHERE, the SETs start at $3).
+	var setClauses []string
+	var setArgs []any
+	if in.CredentialSecretID != nil {
+		setArgs = append(setArgs, *in.CredentialSecretID)
+		setClauses = append(setClauses, fmt.Sprintf("credential_secret_id = NULLIF($%d, '')::uuid", len(setArgs)+2))
+	}
+	if in.EnvironmentOverride != nil {
+		setArgs = append(setArgs, *in.EnvironmentOverride)
+		setClauses = append(setClauses, fmt.Sprintf("environment_override = $%d", len(setArgs)+2))
+	}
 	var repo Repository
-	err = tx.QueryRow(ctx, `
-		UPDATE repositories
-		   SET credential_secret_id = NULLIF($3, '')::uuid
+	sql := fmt.Sprintf(`
+		UPDATE repositories SET %s
 		 WHERE id = $1::uuid AND project_id = $2::uuid
 		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, '')`,
-		prjCleanUUID(repositoryID), projectID, credentialSecretID).
-		Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-			&repo.CredentialSecretID)
+		          COALESCE(credential_secret_id::text, ''), environment_override`,
+		strings.Join(setClauses, ", "))
+	err = tx.QueryRow(ctx, sql,
+		append([]any{prjCleanUUID(repositoryID), projectID}, setArgs...)...).Scan(
+		&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
+		&repo.CredentialSecretID, &repo.EnvironmentOverride)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repository{}, ErrProjectNotFound
 	}
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23514" &&
-			strings.Contains(pgErr.Message, "credential") {
-			return Repository{}, fmt.Errorf("%w: %s", ErrRepositoryCredentialInvalid, pgErr.Message)
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
+			if strings.Contains(pgErr.Message, "credential") {
+				// The migration-00016 trigger refused what the Go check above
+				// raced past (a concurrent policy change): the same typed answer,
+				// not a 500.
+				return Repository{}, fmt.Errorf("%w: %s", ErrRepositoryCredentialInvalid, pgErr.Message)
+			}
+			// The migration-00037 CHECK refused the override: the same typed
+			// answer, for the same reason a store bug or hand-written SQL
+			// cannot plant a value the worker would refuse.
+			return Repository{}, fmt.Errorf("%w: %s", ErrRepositoryEnvironmentInvalid, pgErr.Message)
 		}
-		return Repository{}, fmt.Errorf("postgres: patch repository credential: %w", err)
+		return Repository{}, fmt.Errorf("postgres: patch repository: %w", err)
 	}
 	repo.CreatedAt = repo.CreatedAt.UTC()
+	if in.EnvironmentOverride != nil {
+		if _, err := AppendEvent(ctx, tx, events.New{
+			Type:           events.TypeRepositoryEnvironmentOverrideChanged,
+			OrganizationID: project.OrganizationID,
+			ProjectID:      projectID,
+			Actor:          events.Human(c.UserID),
+			Payload: map[string]any{
+				"project_id":    projectID,
+				"repository_id": repo.ID,
+				"from":          fromOverride,
+				"to":            *in.EnvironmentOverride,
+			},
+		}); err != nil {
+			return Repository{}, err
+		}
+	}
 	if err := prjBumpProject(ctx, tx, projectID); err != nil {
 		return Repository{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return Repository{}, fmt.Errorf("postgres: commit patch repository credential: %w", err)
+		return Repository{}, fmt.Errorf("postgres: commit patch repository: %w", err)
 	}
 	return repo, nil
 }

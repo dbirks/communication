@@ -56,8 +56,8 @@ func (p *itProjects) ListRepositories(context.Context, Caller, string) ([]Reposi
 func (p *itProjects) AddRepository(context.Context, Caller, string, string, string, string, string) (RepositoryView, error) {
 	return RepositoryView{}, notExpectedIT("AddRepository")
 }
-func (p *itProjects) PatchRepositoryCredential(context.Context, Caller, string, string, string) (RepositoryView, error) {
-	return RepositoryView{}, notExpectedIT("PatchRepositoryCredential")
+func (p *itProjects) PatchRepository(context.Context, Caller, string, string, RepositoryPatch) (RepositoryView, error) {
+	return RepositoryView{}, notExpectedIT("PatchRepository")
 }
 
 func (p *itProjects) ListMembers(context.Context, Caller, string) ([]MemberView, error) {

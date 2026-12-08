@@ -214,7 +214,10 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // A migration is only believed once it has been applied. ExpectedSchemaVersion
 // reads the embedded filesystem, so the constant here is what makes a migration
 // file appearing "by accident" a test failure rather than a silently higher
-// version every replica demands. Current head: 00036 (ADR-0086 a project's
+// version every replica demands. Current head: 00037 (ADR-0093 point 1 a
+// repository's environment override: repositories.environment_override, NOT
+// NULL DEFAULT 'auto' with a CHECK on the closed vocabulary auto/none/mise/
+// tool-versions/devbox/devenv/flake) on top of 00036 (ADR-0086 a project's
 // default agent profile: projects.default_agent_profile_id, nullable uuid with
 // an ON DELETE SET NULL key to agent_profiles) on top of
 // 00035 (ADR-0085 in-app agent
@@ -347,7 +350,15 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // profile clears the default on every project that named it. No index: the
 // column is only ever read joined from the project row and written by
 // patchProject, and a profile delete is a maintainer action, not a hot path.).
-const migHeadVersion = 36
+// Head bump for 00037 (ADR-0093 point 1: a repository's environment override —
+// repositories.environment_override, NOT NULL DEFAULT 'auto' with a CHECK on
+// the closed vocabulary (auto, none, mise, tool-versions, devbox, devenv,
+// flake). The 'auto' default backfills every existing row with the behavior it
+// already had — detection — so the column is never "unset", never nullable,
+// and nothing about an untouched repository changes. The worker reads it on
+// its turn repository read and hands it to the environment preparation,
+// where 'none' refuses the declaration files outright.).
+const migHeadVersion = 37
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.
@@ -2954,5 +2965,115 @@ func TestMigration00036ProjectDefaultAgent(t *testing.T) {
 	}
 	if after != nil {
 		t.Errorf("default_agent_profile_id after the delete = %q, want NULL", *after)
+	}
+}
+
+// TestMigration00037RepositoryEnvironmentOverride proves ADR-0093 point 1's
+// column is what the ADR says it is: NOT NULL text, default 'auto' (detection
+// — the behavior every existing row already had, so the backfill changes
+// nothing), and a CHECK on the closed vocabulary, so a hand-written statement
+// cannot plant a value the worker's Detect would refuse at run time.
+func TestMigration00037RepositoryEnvironmentOverride(t *testing.T) {
+	ctx := testCtx(t)
+	pool, err := Open(ctx, mustMigrate(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	var orgID string
+	if err := pool.QueryRow(ctx,
+		`SELECT id FROM organizations WHERE slug = 'default'`).Scan(&orgID); err != nil {
+		t.Fatalf("seed org lookup: %v", err)
+	}
+	var userID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (organization_id, display_name, email)
+		VALUES ($1::uuid, 'Mig 00037', 'mig00037@example.test') RETURNING id`, orgID).
+		Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	var projectID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO projects (organization_id, slug, name, created_by)
+		VALUES ($1::uuid, 'mig-00037', 'Migration 00037', $2::uuid) RETURNING id`, orgID, userID).
+		Scan(&projectID); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	var repoID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by)
+		VALUES ($1::uuid, 'mig-00037', 'https://example.invalid/mig-00037.git', 'main', $2::uuid)
+		RETURNING id`, projectID, userID).Scan(&repoID); err != nil {
+		t.Fatalf("insert repository: %v", err)
+	}
+
+	// The column exists, is NOT NULL text with the 'auto' default.
+	var typeName, defaultExpr string
+	var notNull bool
+	if err := pool.QueryRow(ctx, `
+		SELECT format_type(a.atttypid, a.atttypmod),
+		       COALESCE((SELECT pg_get_expr(d.adbin, d.adrelid)
+		                 FROM pg_attrdef d
+		                 WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum), ''),
+		       a.attnotnull
+		FROM pg_attribute a
+		WHERE attrelid = 'repositories'::regclass AND attname = 'environment_override'`).
+		Scan(&typeName, &defaultExpr, &notNull); err != nil {
+		t.Fatalf("repositories.environment_override is missing: %v", err)
+	}
+	if typeName != "text" {
+		t.Errorf("environment_override type = %q, want text", typeName)
+	}
+	if !notNull {
+		t.Error("environment_override is nullable, want NOT NULL: 'auto' is the always-there answer, not a null")
+	}
+	if defaultExpr != "'auto'::text" {
+		t.Errorf("environment_override default = %q, want 'auto'::text", defaultExpr)
+	}
+
+	// An existing row (inserted naming no override at all) reads 'auto':
+	// detection, the behavior it already had.
+	var stored string
+	if err := pool.QueryRow(ctx, `
+		SELECT environment_override FROM repositories WHERE id = $1::uuid`, repoID).
+		Scan(&stored); err != nil {
+		t.Fatalf("read the default back: %v", err)
+	}
+	if stored != "auto" {
+		t.Errorf("environment_override on the untouched row = %q, want auto", stored)
+	}
+
+	// A set/read round trip through every other vocabulary word.
+	for _, word := range []string{"none", "mise", "tool-versions", "devbox", "devenv", "flake"} {
+		if _, err := pool.Exec(ctx, `
+			UPDATE repositories SET environment_override = $2 WHERE id = $1::uuid`,
+			repoID, word); err != nil {
+			t.Fatalf("set %q: %v", word, err)
+		}
+		if err := pool.QueryRow(ctx, `
+			SELECT environment_override FROM repositories WHERE id = $1::uuid`, repoID).
+			Scan(&stored); err != nil {
+			t.Fatalf("read %q back: %v", word, err)
+		}
+		if stored != word {
+			t.Errorf("environment_override = %q, want %q", stored, word)
+		}
+	}
+
+	// The CHECK refuses a word outside the vocabulary, at the row.
+	_, err = pool.Exec(ctx, `
+		UPDATE repositories SET environment_override = 'asdf' WHERE id = $1::uuid`, repoID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Errorf("CHECK refusal = %v, want a 23514 check_violation", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		SELECT environment_override FROM repositories WHERE id = $1::uuid`, repoID).
+		Scan(&stored); err != nil {
+		t.Fatalf("read after the refused write: %v", err)
+	}
+	if stored != "flake" {
+		t.Errorf("environment_override after the refused write = %q, want the last accepted value", stored)
 	}
 }

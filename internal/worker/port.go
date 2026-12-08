@@ -110,6 +110,12 @@ type Repo struct {
 	// GitHub credential the mirror clone/fetch must resolve; it names the
 	// secret, never a value.
 	CredentialSecretID string
+	// EnvironmentOverride (ADR-0093) is the repository's environment override
+	// as stored: "auto" (detection), "none" (never prepare) or one kind —
+	// always a canonical word, never empty (the column is NOT NULL DEFAULT
+	// 'auto'). The unit passes it to the environment preparation's
+	// EnvRequest.Override, which Detect applies to the declaration files.
+	EnvironmentOverride string
 }
 
 // TurnStore is the loop's persistence port, implemented by

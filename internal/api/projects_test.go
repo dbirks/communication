@@ -47,7 +47,8 @@ type prjAddCall struct {
 	projectID, name, gitURL, defaultBranch, credentialSecretID string
 }
 type prjPatchCall struct {
-	projectID, repositoryID, credentialSecretID string
+	projectID, repositoryID                 string
+	credentialSecretID, environmentOverride *string
 }
 type prjPutCall struct {
 	projectID, userID, role string
@@ -251,6 +252,9 @@ func (f *prjFakeStore) AddRepository(ctx context.Context, c Caller, projectID, n
 		GitURL:        gitURL,
 		DefaultBranch: defaultBranch,
 		CreatedAt:     prjFixedTime,
+		// The store's column is NOT NULL DEFAULT 'auto' (migration 00037);
+		// the fake answers the same way: a fresh repository reads auto, never "".
+		EnvironmentOverride: "auto",
 	}
 	prjApplyCredential(&r, credentialSecretID)
 	f.nextID++
@@ -271,7 +275,7 @@ func prjApplyCredential(r *RepositoryView, credentialSecretID string) {
 	}
 }
 
-func (f *prjFakeStore) PatchRepositoryCredential(ctx context.Context, c Caller, projectID, repositoryID, credentialSecretID string) (RepositoryView, error) {
+func (f *prjFakeStore) PatchRepository(ctx context.Context, c Caller, projectID, repositoryID string, in RepositoryPatch) (RepositoryView, error) {
 	if f.customErr != nil {
 		return RepositoryView{}, f.customErr
 	}
@@ -282,15 +286,20 @@ func (f *prjFakeStore) PatchRepositoryCredential(ctx context.Context, c Caller, 
 	if !authz.CanManage(c.IsOrgAdmin, authz.Role(p.MyRole)) {
 		return RepositoryView{}, ErrProjectNotFound
 	}
-	if credentialSecretID == prjTBadCredential {
+	if in.CredentialSecretID != nil && *in.CredentialSecretID == prjTBadCredential {
 		return RepositoryView{}, ErrRepositoryCredentialInvalid
 	}
-	f.patched = append(f.patched, prjPatchCall{projectID, repositoryID, credentialSecretID})
+	f.patched = append(f.patched, prjPatchCall{projectID, repositoryID, in.CredentialSecretID, in.EnvironmentOverride})
 	for i, r := range f.repos[projectID] {
 		if r.ID != repositoryID {
 			continue
 		}
-		prjApplyCredential(&r, credentialSecretID)
+		if in.CredentialSecretID != nil {
+			prjApplyCredential(&r, *in.CredentialSecretID)
+		}
+		if in.EnvironmentOverride != nil {
+			r.EnvironmentOverride = *in.EnvironmentOverride
+		}
 		f.repos[projectID][i] = r
 		return r, nil
 	}
@@ -649,7 +658,7 @@ func TestReadsReturnContractShapes(t *testing.T) {
 	id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: "contributor"})
 	store.repos[id] = []RepositoryView{{
 		ID: "r1", ProjectID: id, Name: "communication", GitURL: "https://github.com/example/communication.git",
-		DefaultBranch: "main", CreatedAt: prjFixedTime, Credential: "none",
+		DefaultBranch: "main", CreatedAt: prjFixedTime, Credential: "none", EnvironmentOverride: "auto",
 	}}
 	store.members[id] = []MemberView{{UserID: "u-1", DisplayName: "David", Role: "contributor"}}
 	srv := prjServer(t, store, prjAs("u-1", false))
@@ -658,7 +667,7 @@ func TestReadsReturnContractShapes(t *testing.T) {
 		path string
 		item []string
 	}{
-		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id"}},
+		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override"}},
 		{"/api/v1/projects/" + id + "/members", []string{"user_id", "display_name", "role"}},
 	} {
 		rec := do(t, srv, request(http.MethodGet, "http://localhost:8080"+tt.path, nil))
@@ -722,7 +731,7 @@ func TestMaintainerCanAddAndChangeMembers(t *testing.T) {
 		t.Fatalf("status = %d, want 201 (body %s)", rec.Code, rec.Body)
 	}
 	prjWantFields(t, rec.Body.Bytes(),
-		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id")
+		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["project_id"], id, "project_id")
 	prjEqual(t, body["default_branch"], "main", "default_branch defaults to main")
@@ -855,7 +864,7 @@ func TestAddRepositoryCredentialShape(t *testing.T) {
 	}
 	prjWantFields(t, rec.Body.Bytes(),
 		"id", "project_id", "name", "git_url", "default_branch", "created_at",
-		"credential_secret_id", "credential")
+		"credential_secret_id", "credential", "environment_override")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["credential_secret_id"], prjTBrokerCredential, "credential_secret_id")
 	prjEqual(t, body["credential"], "configured", "credential")
@@ -908,8 +917,9 @@ func TestAddRepositoryCredentialRefused(t *testing.T) {
 
 // TestPatchRepositoryCredentialSetsAndClears is the ADR's null-clears rule:
 // a patch with a uuid configures, a patch with null clears, a patch naming no
-// field or a malformed value refuses, an unknown repository is the same 404
-// every repository route gives, and a read-only role cannot patch at all.
+// field refuses with the 400 "names no setting", a malformed credential
+// value refuses, an unknown repository is the same 404 every repository route
+// gives, and a read-only role cannot patch at all.
 func TestPatchRepositoryCredentialSetsAndClears(t *testing.T) {
 	store := prjNewFakeStore()
 	id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: "maintainer"})
@@ -919,7 +929,7 @@ func TestPatchRepositoryCredentialSetsAndClears(t *testing.T) {
 	store.repos[id] = []RepositoryView{{
 		ID: repoID, ProjectID: id, Name: "communication",
 		GitURL: "https://github.com/example/communication.git", DefaultBranch: "main",
-		CreatedAt: prjFixedTime, Credential: "none",
+		CreatedAt: prjFixedTime, Credential: "none", EnvironmentOverride: "auto",
 	}}
 	srv := prjServer(t, store, prjAs("u-1", false))
 	base := "/api/v1/projects/" + id + "/repos/" + repoID
@@ -943,8 +953,8 @@ func TestPatchRepositoryCredentialSetsAndClears(t *testing.T) {
 	}
 	prjEqual(t, body["credential"], "none", "cleared credential")
 	if len(store.patched) != 2 ||
-		store.patched[0].credentialSecretID != prjTBrokerCredential ||
-		store.patched[1].credentialSecretID != "" {
+		store.patched[0].credentialSecretID == nil || *store.patched[0].credentialSecretID != prjTBrokerCredential ||
+		store.patched[1].credentialSecretID == nil || *store.patched[1].credentialSecretID != "" {
 		t.Errorf("store patch calls = %+v, want set then clear", store.patched)
 	}
 
@@ -953,7 +963,7 @@ func TestPatchRepositoryCredentialSetsAndClears(t *testing.T) {
 		want       int
 		code       string
 	}{
-		{"missing field", `{}`, 422, ""},
+		{"missing field", `{}`, 400, "invalid_request"},
 		{"malformed id", `{"credential_secret_id":"nope"}`, 422, "invalid_credential_secret"},
 		{"store-refused id", `{"credential_secret_id":"` + prjTBadCredential + `"}`, 422, "invalid_credential_secret"},
 	} {
@@ -984,6 +994,104 @@ func TestPatchRepositoryCredentialSetsAndClears(t *testing.T) {
 	rec = do(t, srv2, prjPost(http.MethodPatch,
 		"/api/v1/projects/"+id2+"/repos/01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f1",
 		`{"credential_secret_id":null}`))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer patch: status = %d, want 403 (body %s)", rec.Code, rec.Body)
+	}
+	if len(store2.patched) != 0 {
+		t.Errorf("store.patched = %+v, want nothing", store2.patched)
+	}
+}
+
+// TestPatchRepositoryEnvironmentOverride is the ADR-0093 half of the route:
+// a patch may name the override alone, the credential alone (covered above),
+// or both in one write; a body naming neither is the 400 "names no setting";
+// a value outside the closed vocabulary is 400 `invalid_environment_override`
+// before the store sees anything; a valid word is stored in its canonical
+// form and rides the response; and a read-only role cannot move it.
+func TestPatchRepositoryEnvironmentOverride(t *testing.T) {
+	store := prjNewFakeStore()
+	id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: "maintainer"})
+	const repoID = "01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f1"
+	store.repos[id] = []RepositoryView{{
+		ID: repoID, ProjectID: id, Name: "communication",
+		GitURL: "https://github.com/example/communication.git", DefaultBranch: "main",
+		CreatedAt: prjFixedTime, Credential: "none", EnvironmentOverride: "auto",
+	}}
+	srv := prjServer(t, store, prjAs("u-1", false))
+	base := "/api/v1/projects/" + id + "/repos/" + repoID
+
+	// The override alone: the credential is not named, so the store sees a
+	// nil credential field and the response's credential state is untouched.
+	rec := do(t, srv, prjPost(http.MethodPatch, base, `{"environment_override":"mise"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("override alone: status = %d, want 200 (body %s)", rec.Code, rec.Body)
+	}
+	body := decodeBody(t, rec)
+	prjEqual(t, body["environment_override"], "mise", "environment_override")
+	prjEqual(t, body["credential"], "none", "credential untouched")
+	if len(store.patched) != 1 || store.patched[0].credentialSecretID != nil ||
+		store.patched[0].environmentOverride == nil || *store.patched[0].environmentOverride != "mise" {
+		t.Fatalf("store patch calls = %+v, want the override alone", store.patched)
+	}
+
+	// Both fields in one write: the store sees both, and the response carries
+	// both new states.
+	rec = do(t, srv, prjPost(http.MethodPatch, base,
+		`{"credential_secret_id":"`+prjTBrokerCredential+`","environment_override":"none"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("both fields: status = %d, want 200 (body %s)", rec.Code, rec.Body)
+	}
+	body = decodeBody(t, rec)
+	prjEqual(t, body["credential"], "configured", "credential set")
+	prjEqual(t, body["environment_override"], "none", "override set")
+	if len(store.patched) != 2 ||
+		store.patched[1].credentialSecretID == nil || *store.patched[1].credentialSecretID != prjTBrokerCredential ||
+		store.patched[1].environmentOverride == nil || *store.patched[1].environmentOverride != "none" {
+		t.Fatalf("store patch calls = %+v, want both fields in the one call", store.patched)
+	}
+
+	// A valid word with surrounding whitespace is stored in canonical form.
+	rec = do(t, srv, prjPost(http.MethodPatch, base, `{"environment_override":"  tool-versions "}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("whitespace word: status = %d, want 200 (body %s)", rec.Code, rec.Body)
+	}
+	body = decodeBody(t, rec)
+	prjEqual(t, body["environment_override"], "tool-versions", "canonical form")
+
+	// Naming neither field is the request-wide 400, and the store sees it
+	// never.
+	before := len(store.patched)
+	for _, tt := range []struct {
+		name, body string
+		code       string
+	}{
+		{"empty body", `{}`, "invalid_request"},
+		{"unknown override word", `{"environment_override":"asdf"}`, "invalid_environment_override"},
+		{"null override", `{"environment_override":null}`, "invalid_environment_override"},
+		{"number override", `{"environment_override":1}`, "invalid_environment_override"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := do(t, srv, prjPost(http.MethodPatch, base, tt.body))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %s)", rec.Code, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), tt.code) {
+				t.Errorf("body has no %s code: %s", tt.code, rec.Body)
+			}
+		})
+	}
+	if len(store.patched) != before {
+		t.Errorf("store.patched grew on refused bodies: %+v", store.patched[before:])
+	}
+
+	// A viewer (read-only role) cannot move the override either.
+	store2 := prjNewFakeStore()
+	id2 := store2.addProject(ProjectView{Slug: "other", Name: "Other", MyRole: "viewer"})
+	store2.repos[id2] = []RepositoryView{{ID: repoID, ProjectID: id2, Name: "communication", Credential: "none", EnvironmentOverride: "auto"}}
+	srv2 := prjServer(t, store2, prjAs("u-view", false))
+	rec = do(t, srv2, prjPost(http.MethodPatch,
+		"/api/v1/projects/"+id2+"/repos/"+repoID,
+		`{"environment_override":"mise"}`))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("viewer patch: status = %d, want 403 (body %s)", rec.Code, rec.Body)
 	}

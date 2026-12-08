@@ -139,6 +139,16 @@ const (
 	// person — the payload repeats it because ADR-0086 § 4 asks for an actor in
 	// the payload, and a consumer that only reads payloads still learns who).
 	TypeProjectDefaultAgentChanged = "project.default_agent.changed"
+	// TypeRepositoryEnvironmentOverrideChanged is ADR-0093's journal row: a
+	// maintainer moved the repository's environment override through
+	// PATCH /api/v1/projects/{projectId}/repos/{repositoryId}, beside the
+	// credential. Like TypeProjectDefaultAgentChanged it names the old and
+	// the new value, so the audit question "what did it used to be?" is
+	// answerable from the journal alone. The payload carries project_id,
+	// repository_id, from and to, every one of them a canonical override
+	// word (auto, none, or one of the five kinds — the column is NOT NULL,
+	// so "from" is always an answer, never a null).
+	TypeRepositoryEnvironmentOverrideChanged = "repository.environment_override.changed"
 )
 
 // ---------------------------------------------------------------- M2 events

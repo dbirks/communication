@@ -82,6 +82,59 @@ func TestEnvPrepareNoneKindRunsNothing(t *testing.T) {
 	}
 }
 
+// TestEnvPrepareOverrideNonePreparesNothing is ADR-0093 point 1's worker half:
+// the repository's stored override reaches Detect, and a "none" override
+// refuses the declaration files outright — a repository WITH a mise.toml
+// prepares nothing when its override says none.
+func TestEnvPrepareOverrideNonePreparesNothing(t *testing.T) {
+	repo, home, scratch, _ := envPrepFixture(t) // writes a mise.toml
+	sbx := &recordingSandbox{}
+	p := &EnvPreparer{
+		Sandbox:      sbx,
+		LauncherHome: t.TempDir(),
+		PolicyDir:    t.TempDir(),
+		Enforcement:  domain.EnforceRequired,
+		Binary:       envPrepBin(t),
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			t.Fatal("an override-none repository must never run a preparation process")
+			return nil, nil, nil
+		},
+	}
+	res, outcome, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-override-none", RepoDir: repo,
+		Home: home, Scratch: scratch, Override: "none",
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if res.Kind != environment.KindNone || outcome.Ran {
+		t.Errorf("result = %+v outcome = %+v, want none-kind and Ran=false despite the mise.toml", res, outcome)
+	}
+	if sbx.calls() != 0 {
+		t.Errorf("verify calls = %d, want 0: nothing may be verified because nothing runs", sbx.calls())
+	}
+
+	// The same repository with no override still prepares: the override is
+	// what refused, not the fixture.
+	p2 := &EnvPreparer{
+		Enforcement: domain.EnforceDisabled,
+		Binary:      envPrepBin(t),
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	auto, _, err := p2.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-override-auto", RepoDir: repo,
+		Home: home, Scratch: scratch, Override: "auto",
+	})
+	if err != nil {
+		t.Fatalf("Prepare with the auto override: %v", err)
+	}
+	if auto.Kind != environment.KindMise {
+		t.Errorf("auto result = %+v, want the detected mise kind", auto)
+	}
+}
+
 // TestEnvPrepareMissRunsOnceThenHitsTheCache pins the cache contract: a miss
 // runs the process once and stores the Result; a second call under the same
 // key answers Ran=false, Cached=true, and runs nothing.

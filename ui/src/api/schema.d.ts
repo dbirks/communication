@@ -407,8 +407,8 @@ export interface paths {
     options?: never;
     head?: never;
     /**
-     * Set or clear a repository's GitHub credential (ADR-0061)
-     * @description The repository's one mutable field today: `credential_secret_id` — the id of an `integration_broker` secret of this project (or its organization) that the platform resolves for the mirror clone/fetch and issue reads. `null` clears it and the repository reads anonymous again. A reference the project may not make is `422` with `code: invalid_credential_secret`; the value is never accepted or returned through this surface. Maintainer only; appends no event and bumps the project version.
+     * Set or clear a repository's credential (ADR-0061) or environment override (ADR-0093)
+     * @description The repository's mutable fields, in one write: `credential_secret_id` — the id of an `integration_broker` secret of this project (or its organization) that the platform resolves for the mirror clone/fetch and issue reads (`null` clears it and the repository reads anonymous again) — and `environment_override` (ADR-0093) — which environment kind the repository's chats prepare: `auto` (detect from the declaration files, the default), `none` (never prepare) or one of the five kinds. Each field is optional, but the body must name at least one of them: a body that names nothing is `400` with `code: invalid_request`, never a `200` for a request that changed nothing. An override outside the vocabulary is `400` with `code: invalid_environment_override`. A credential reference the project may not make is `422` with `code: invalid_credential_secret`; the secret's value is never accepted or returned through this surface. Maintainer only. An override change appends the `repository.environment_override.changed` journal row (old and new value named); a credential-only change appends none. The project version bumps once for however many fields moved.
      */
     patch: operations["patchRepository"];
     trace?: never;
@@ -759,6 +759,12 @@ export interface paths {
      *       `payload` carries `project_id`, `previous_default_agent_profile_id`,
      *       `default_agent_profile_id` (either id JSON `null` when there is no
      *       default) and `actor_user_id`, the human who moved it.
+     *     * ADR-0093 adds `repository.environment_override.changed`, appended by
+     *       the same transaction that moves a repository's environment override
+     *       through `PATCH /api/v1/projects/{projectId}/repos/{repositoryId}`.
+     *       Its `payload` carries `project_id`, `repository_id`, `from` and `to`,
+     *       every one a canonical override word (auto, none or one of the five
+     *       kinds — never a null, the column is NOT NULL).
      *
      *     M3 adds the workspace, sandbox, secret and artifact vocabulary below
      *     (`docs/m3-contract.md` § 3, ADR-0017..0020). These are project-scoped and
@@ -3400,7 +3406,8 @@ export interface components {
      *       "default_branch": "main",
      *       "created_at": "2026-10-14T18:00:00Z",
      *       "credential_secret_id": null,
-     *       "credential": "none"
+     *       "credential": "none",
+     *       "environment_override": "auto"
      *     }
      */
     Repository: {
@@ -3425,6 +3432,18 @@ export interface components {
        * @enum {string}
        */
       credential?: "none" | "configured";
+      /**
+       * @description ADR-0093: which environment kind the repository's chats prepare. `auto` detects from the declaration files (`mise.toml`, `.tool-versions`, `devbox.json`, `devenv.nix`, a `flake.nix` with devShells); `none` never prepares, base image even when a declaration file exists; a kind is required to have its file. Always one of the enum's words, never null: the column is NOT NULL with the `auto` default, so a row that never had an override reads `auto` — detection, the behavior it already had.
+       * @enum {string}
+       */
+      environment_override?:
+        | "auto"
+        | "none"
+        | "mise"
+        | "tool-versions"
+        | "devbox"
+        | "devenv"
+        | "flake";
     };
     /**
      * RepositoryCreate
@@ -3445,11 +3464,26 @@ export interface components {
     };
     /**
      * RepositoryPatch
-     * @description Request body for `patchRepository` (ADR-0061): the repository's one mutable field today is its GitHub credential. `credential_secret_id` is required — a uuid sets it, `null` clears it — so a body that named nothing could not silently answer 200 for a request that changed nothing.
+     * @description Request body for `patchRepository`: the repository's mutable fields, in one write — the ADR-0061 GitHub credential (`credential_secret_id` a uuid sets it, `null` clears it) and the ADR-0093 environment override. Each field is optional, but the body must name at least one: a body that names nothing is `400` with `code: invalid_request`. `environment_override` must be one of the closed vocabulary's words; anything else is `400` with `code: invalid_environment_override`.
      */
     RepositoryPatch: {
-      /** Format: uuid */
-      credential_secret_id: string | null;
+      /**
+       * Format: uuid
+       * @description Optional ADR-0061 GitHub credential: a uuid sets the credential, `null` clears it (the repository reads anonymous again). Anything else — a missing secret, another project's secret, or a secret whose delivery mode is `env`/`env_file` — is `422` with `code: invalid_credential_secret`.
+       */
+      credential_secret_id?: string | null;
+      /**
+       * @description Optional ADR-0093 environment override: `auto` (detect from the declaration files, the default), `none` (never prepare) or one of the five kinds. A successful change appends the `repository.environment_override.changed` journal row.
+       * @enum {string}
+       */
+      environment_override?:
+        | "auto"
+        | "none"
+        | "mise"
+        | "tool-versions"
+        | "devbox"
+        | "devenv"
+        | "flake";
     };
     /**
      * ProjectSettingsPatch
@@ -8611,7 +8645,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description The repository with its derived `credential` state. */
+      /** @description The repository with its derived `credential` state and its override. */
       200: {
         headers: {
           "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
@@ -8621,6 +8655,7 @@ export interface operations {
           "application/json": components["schemas"]["Repository"];
         };
       };
+      400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];

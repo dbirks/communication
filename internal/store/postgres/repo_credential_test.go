@@ -37,6 +37,12 @@ func credBrokerSecret(t *testing.T, f *secFixture, project string, caller Caller
 	return secret
 }
 
+// credPatch is the credential-only form of the repository patch: one named
+// field, the environment override not named (nil).
+func credPatch(credentialSecretID string) RepositoryPatch {
+	return RepositoryPatch{CredentialSecretID: &credentialSecretID}
+}
+
 func TestRepositoryCredentialStoreWriteRules(t *testing.T) {
 	f := secSetup(t)
 	ctx := testCtx(t)
@@ -93,29 +99,29 @@ func TestRepositoryCredentialStoreWriteRules(t *testing.T) {
 	}
 
 	// Patch: set, clear, refuse.
-	patched, err := projects.PatchRepositoryCredential(ctx, alice, f.projA, f.repoA, mine.ID)
+	patched, err := projects.PatchRepository(ctx, alice, f.projA, f.repoA, credPatch(mine.ID))
 	if err != nil {
-		t.Fatalf("PatchRepositoryCredential set: %v", err)
+		t.Fatalf("PatchRepository set: %v", err)
 	}
 	if patched.CredentialSecretID != mine.ID {
 		t.Errorf("patched CredentialSecretID = %q, want %s", patched.CredentialSecretID, mine.ID)
 	}
-	cleared, err := projects.PatchRepositoryCredential(ctx, alice, f.projA, f.repoA, "")
+	cleared, err := projects.PatchRepository(ctx, alice, f.projA, f.repoA, credPatch(""))
 	if err != nil {
-		t.Fatalf("PatchRepositoryCredential clear: %v", err)
+		t.Fatalf("PatchRepository clear: %v", err)
 	}
 	if cleared.CredentialSecretID != "" {
 		t.Errorf("cleared CredentialSecretID = %q, want empty", cleared.CredentialSecretID)
 	}
-	if _, err := projects.PatchRepositoryCredential(ctx, alice, f.projA, f.repoA, theirs.ID); !errors.Is(err, ErrRepositoryCredentialInvalid) {
+	if _, err := projects.PatchRepository(ctx, alice, f.projA, f.repoA, credPatch(theirs.ID)); !errors.Is(err, ErrRepositoryCredentialInvalid) {
 		t.Errorf("patch with another project's secret: err = %v, want ErrRepositoryCredentialInvalid", err)
 	}
 	// A contributor cannot patch (same invisibility answer as every write).
-	if _, err := projects.PatchRepositoryCredential(ctx, f.caller(f.carol), f.projA, f.repoA, mine.ID); !errors.Is(err, ErrProjectNotFound) {
+	if _, err := projects.PatchRepository(ctx, f.caller(f.carol), f.projA, f.repoA, credPatch(mine.ID)); !errors.Is(err, ErrProjectNotFound) {
 		t.Errorf("patch as contributor: err = %v, want ErrProjectNotFound", err)
 	}
 	// A repository of another project is invisible, not refused-by-name.
-	if _, err := projects.PatchRepositoryCredential(ctx, alice, f.projB, f.repoA, ""); !errors.Is(err, ErrProjectNotFound) {
+	if _, err := projects.PatchRepository(ctx, alice, f.projB, f.repoA, credPatch("")); !errors.Is(err, ErrProjectNotFound) {
 		t.Errorf("cross-project patch: err = %v, want ErrProjectNotFound", err)
 	}
 }
@@ -195,7 +201,7 @@ func TestRepositoryCredentialResolveAndAudit(t *testing.T) {
 	projects := &ProjectStore{Pool: f.pool}
 	alice := f.caller(f.alice)
 	secret := credBrokerSecret(t, f, f.projA, alice, "resolve")
-	if _, err := projects.PatchRepositoryCredential(ctx, alice, f.projA, f.repoA, secret.ID); err != nil {
+	if _, err := projects.PatchRepository(ctx, alice, f.projA, f.repoA, credPatch(secret.ID)); err != nil {
 		t.Fatalf("patch credential: %v", err)
 	}
 
@@ -272,7 +278,7 @@ func TestRepositoryCredentialResolveAndAudit(t *testing.T) {
 	// Wrong-consumer asks are refused: the consumer axis is the audit
 	// contract, not a free-text field.
 	secret2 := credBrokerSecret(t, f, f.projA, alice, "consumer")
-	if _, err := projects.PatchRepositoryCredential(ctx, alice, f.projA, f.repoA, secret2.ID); err != nil {
+	if _, err := projects.PatchRepository(ctx, alice, f.projA, f.repoA, credPatch(secret2.ID)); err != nil {
 		t.Fatalf("patch credential 2: %v", err)
 	}
 	if _, err := f.store.ResolveRepositoryCredential(ctx, f.repoA, "ci_upload", f.worker); !errors.Is(err, ErrRepositoryCredential) {
@@ -301,14 +307,19 @@ func TestRepositoryCredentialStoreMapsToAPI(t *testing.T) {
 	if view.Credential != "configured" {
 		t.Errorf("view credential = %q, want configured", view.Credential)
 	}
+	// ADR-0093: the view carries the override as stored, and a row that never
+	// had one reads the migration-00037 default.
+	if view.EnvironmentOverride != "auto" {
+		t.Errorf("view environment_override = %q, want auto (the column default)", view.EnvironmentOverride)
+	}
 	_, err = adapter.AddRepository(ctx, aliceAPI, f.projA, "api-x", "https://github.com/octo/x.git", "main",
 		credBrokerSecret(t, f, f.projB, f.daveCaller(), "api-x").ID)
 	if !errors.Is(err, api.ErrRepositoryCredentialInvalid) {
 		t.Fatalf("adapter cross-project err = %v, want the api credential sentinel", err)
 	}
-	cleared, err := adapter.PatchRepositoryCredential(ctx, aliceAPI, f.projA,
+	cleared, err := adapter.PatchRepository(ctx, aliceAPI, f.projA,
 		// the view above carries its id:
-		view.ID, "")
+		view.ID, api.RepositoryPatch{CredentialSecretID: strPtr("")})
 	if err != nil {
 		t.Fatalf("adapter clear: %v", err)
 	}

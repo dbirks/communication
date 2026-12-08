@@ -127,8 +127,8 @@ func (p *evtProject) ListRepositories(context.Context, Caller, string) ([]Reposi
 func (p *evtProject) AddRepository(context.Context, Caller, string, string, string, string, string) (RepositoryView, error) {
 	return RepositoryView{}, errors.New("evtProject: AddRepository not expected")
 }
-func (p *evtProject) PatchRepositoryCredential(context.Context, Caller, string, string, string) (RepositoryView, error) {
-	return RepositoryView{}, errors.New("evtProject: PatchRepositoryCredential not expected")
+func (p *evtProject) PatchRepository(context.Context, Caller, string, string, RepositoryPatch) (RepositoryView, error) {
+	return RepositoryView{}, errors.New("evtProject: PatchRepository not expected")
 }
 
 func (p *evtProject) ListMembers(context.Context, Caller, string) ([]MemberView, error) {

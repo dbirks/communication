@@ -94,6 +94,11 @@ type Repository struct {
 	// integration_broker secret this repository's clone/fetch/issue reads
 	// resolve through. Empty means none — anonymous, today's default.
 	CredentialSecretID string
+	// EnvironmentOverride is ADR-0093's repository environment override as
+	// stored: "auto" (detection), "none" (never prepare) or one kind. The
+	// column is NOT NULL DEFAULT 'auto' (migration 00037), so this is always
+	// one of those words, never empty.
+	EnvironmentOverride string
 }
 
 // Member is a project membership with the member's display name resolved.
@@ -101,6 +106,19 @@ type Member struct {
 	UserID      string
 	DisplayName string
 	Role        string
+}
+
+// RepositoryPatch is the body of the repository PATCH route in store form
+// (ADR-0061's credential and ADR-0093's environment override). Every field is
+// nil when the request did not name it — "absent" is a state distinct from
+// every value — and a body naming neither is refused before any write. A
+// non-nil CredentialSecretID of "" is the explicit clear (JSON null); a non-
+// nil EnvironmentOverride carries the canonical override word, already
+// validated by environment.ParseOverride ("" is not canonical here: it is
+// "absent", and the default is "auto").
+type RepositoryPatch struct {
+	CredentialSecretID  *string
+	EnvironmentOverride *string
 }
 
 // ProjectStore reads and writes projects, repositories and memberships and
@@ -145,7 +163,7 @@ const prjProjectSelectOne = prjProjectSelect + `
 
 const prjRepositorySelect = `
 	SELECT id, project_id::text, name, git_url, default_branch, created_at,
-	       COALESCE(credential_secret_id::text, '')
+	       COALESCE(credential_secret_id::text, ''), environment_override
 	FROM repositories
 	WHERE project_id = $1::uuid
 	ORDER BY name, id`
@@ -450,7 +468,7 @@ func prjListRepositories(ctx context.Context, q prjQuerier, projectID string) ([
 	for rows.Next() {
 		var r Repository
 		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Name, &r.GitURL, &r.DefaultBranch, &r.CreatedAt,
-			&r.CredentialSecretID); err != nil {
+			&r.CredentialSecretID, &r.EnvironmentOverride); err != nil {
 			return nil, fmt.Errorf("postgres: scan repository: %w", err)
 		}
 		r.CreatedAt = r.CreatedAt.UTC()
@@ -510,10 +528,10 @@ func (s *ProjectStore) AddRepository(ctx context.Context, c Caller, projectID, n
 		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by, credential_secret_id)
 		VALUES ($1::uuid, $2, $3, $4, $5::uuid, NULLIF($6, '')::uuid)
 		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, '')`,
+		          COALESCE(credential_secret_id::text, ''), environment_override`,
 		projectID, name, gitURL, defaultBranch, c.UserID, credentialSecretID).
 		Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-			&repo.CredentialSecretID)
+			&repo.CredentialSecretID, &repo.EnvironmentOverride)
 	if err != nil {
 		if prjIsConflict(err) {
 			return Repository{}, ErrConflict
@@ -802,6 +820,8 @@ func prjAPIErr(err error) error {
 		return fmt.Errorf("%w: %w", api.ErrRepositoryCredentialInvalid, err)
 	case errors.Is(err, ErrInvalidAgentProfile):
 		return fmt.Errorf("%w: %w", api.ErrAgentProfileInvalid, err)
+	case errors.Is(err, ErrRepositoryEnvironmentInvalid):
+		return fmt.Errorf("%w: %w", api.ErrRepositoryEnvironmentInvalid, err)
 	default:
 		return err
 	}
@@ -898,14 +918,18 @@ func (a APIProjectStore) AddRepository(ctx context.Context, c api.Caller, projec
 	return prjAPIRepository(r), nil
 }
 
-// PatchRepositoryCredential implements api.ProjectStore: set (uuid text) or
-// clear ("") a repository's GitHub credential.
-func (a APIProjectStore) PatchRepositoryCredential(ctx context.Context, c api.Caller, projectID, repositoryID, credentialSecretID string) (api.RepositoryView, error) {
+// PatchRepository implements api.ProjectStore: move the repository's mutable
+// settings — set (uuid text) or clear ("") the GitHub credential and/or set
+// the environment override — in the one write the PATCH route is.
+func (a APIProjectStore) PatchRepository(ctx context.Context, c api.Caller, projectID, repositoryID string, in api.RepositoryPatch) (api.RepositoryView, error) {
 	s, err := a.pool()
 	if err != nil {
 		return api.RepositoryView{}, err
 	}
-	r, err := s.PatchRepositoryCredential(ctx, prjAPICaller(c), projectID, repositoryID, credentialSecretID)
+	r, err := s.PatchRepository(ctx, prjAPICaller(c), projectID, repositoryID, RepositoryPatch{
+		CredentialSecretID:  in.CredentialSecretID,
+		EnvironmentOverride: in.EnvironmentOverride,
+	})
 	if err != nil {
 		return api.RepositoryView{}, prjAPIErr(err)
 	}
@@ -980,6 +1004,10 @@ func prjAPIRepository(r Repository) api.RepositoryView {
 		DefaultBranch: r.DefaultBranch,
 		CreatedAt:     r.CreatedAt,
 		Credential:    "none",
+		// ADR-0093: the override is served exactly as stored — the column is
+		// NOT NULL with an 'auto' default, so this is always a canonical word
+		// and never a null.
+		EnvironmentOverride: r.EnvironmentOverride,
 	}
 	if r.CredentialSecretID != "" {
 		cred := r.CredentialSecretID

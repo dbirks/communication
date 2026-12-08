@@ -844,16 +844,26 @@ paths:
     patch:
       operationId: patchRepository
       tags: [repositories]
-      summary: Set or clear a repository's GitHub credential (ADR-0061)
+      summary: Set or clear a repository's credential (ADR-0061) or environment override (ADR-0093)
       description: >
-        The repository's one mutable field today: `credential_secret_id` —
-        the id of an `integration_broker` secret of this project (or its
+        The repository's mutable fields, in one write: `credential_secret_id`
+        — the id of an `integration_broker` secret of this project (or its
         organization) that the platform resolves for the mirror clone/fetch
-        and issue reads. `null` clears it and the repository reads anonymous
-        again. A reference the project may not make is `422` with
-        `code: invalid_credential_secret`; the value is never accepted or
-        returned through this surface. Maintainer only; appends no event and
-        bumps the project version.
+        and issue reads (`null` clears it and the repository reads anonymous
+        again) — and `environment_override` (ADR-0093) — which environment
+        kind the repository's chats prepare: `auto` (detect from the
+        declaration files, the default), `none` (never prepare) or one of the
+        five kinds. Each field is optional, but the body must name at least
+        one of them: a body that names nothing is `400` with
+        `code: invalid_request`, never a `200` for a request that changed
+        nothing. An override outside the vocabulary is `400` with
+        `code: invalid_environment_override`. A credential reference the
+        project may not make is `422` with `code: invalid_credential_secret`;
+        the secret's value is never accepted or returned through this
+        surface. Maintainer only. An override change appends the
+        `repository.environment_override.changed` journal row (old and new
+        value named); a credential-only change appends none. The project
+        version bumps once for however many fields moved.
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -868,7 +878,7 @@ paths:
               $ref: "#/components/schemas/RepositoryPatch"
       responses:
         "200":
-          description: The repository with its derived `credential` state.
+          description: The repository with its derived `credential` state and its override.
           headers:
             X-Communication-Replica:
               $ref: "#/components/headers/XCommunicationReplica"
@@ -876,6 +886,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Repository"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1972,6 +1984,12 @@ paths:
           `payload` carries `project_id`, `previous_default_agent_profile_id`,
           `default_agent_profile_id` (either id JSON `null` when there is no
           default) and `actor_user_id`, the human who moved it.
+        * ADR-0093 adds `repository.environment_override.changed`, appended by
+          the same transaction that moves a repository's environment override
+          through `PATCH /api/v1/projects/{projectId}/repos/{repositoryId}`.
+          Its `payload` carries `project_id`, `repository_id`, `from` and `to`,
+          every one a canonical override word (auto, none or one of the five
+          kinds — never a null, the column is NOT NULL).
 
         M3 adds the workspace, sandbox, secret and artifact vocabulary below
         (`docs/m3-contract.md` § 3, ADR-0017..0020). These are project-scoped and
@@ -8713,6 +8731,18 @@ components:
             can render "GitHub access: configured" without resolving the
             secret. Never anything but this enum. Servers emit it on every
             repository; a client must read a missing member as `none`.
+        environment_override:
+          type: string
+          enum: [auto, none, mise, tool-versions, devbox, devenv, flake]
+          description: >
+            ADR-0093: which environment kind the repository's chats prepare.
+            `auto` detects from the declaration files (`mise.toml`,
+            `.tool-versions`, `devbox.json`, `devenv.nix`, a `flake.nix` with
+            devShells); `none` never prepares, base image even when a
+            declaration file exists; a kind is required to have its file.
+            Always one of the enum's words, never null: the column is NOT
+            NULL with the `auto` default, so a row that never had an
+            override reads `auto` — detection, the behavior it already had.
       example:
         id: 01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f0
         project_id: 01987a6c-4d5e-7f1a-9b2c-3d4e5f6a7b80
@@ -8722,6 +8752,7 @@ components:
         created_at: "2026-10-14T18:00:00Z"
         credential_secret_id: null
         credential: none
+        environment_override: auto
     RepositoryCreate:
       title: RepositoryCreate
       description: Request body for adding a repository to a project.
@@ -8768,13 +8799,14 @@ components:
     RepositoryPatch:
       title: RepositoryPatch
       description: >
-        Request body for `patchRepository` (ADR-0061): the repository's one
-        mutable field today is its GitHub credential. `credential_secret_id`
-        is required — a uuid sets it, `null` clears it — so a body that named
-        nothing could not silently answer 200 for a request that changed
-        nothing.
+        Request body for `patchRepository`: the repository's mutable fields,
+        in one write — the ADR-0061 GitHub credential (`credential_secret_id`
+        a uuid sets it, `null` clears it) and the ADR-0093 environment
+        override. Each field is optional, but the body must name at least one:
+        a body that names nothing is `400` with `code: invalid_request`.
+        `environment_override` must be one of the closed vocabulary's words;
+        anything else is `400` with `code: invalid_environment_override`.
       type: object
-      required: [credential_secret_id]
       additionalProperties: false
       properties:
         credential_secret_id:
@@ -8782,6 +8814,20 @@ components:
             - string
             - "null"
           format: uuid
+          description: >
+            Optional ADR-0061 GitHub credential: a uuid sets the credential,
+            `null` clears it (the repository reads anonymous again). Anything
+            else — a missing secret, another project's secret, or a secret
+            whose delivery mode is `env`/`env_file` — is `422` with
+            `code: invalid_credential_secret`.
+        environment_override:
+          type: string
+          enum: [auto, none, mise, tool-versions, devbox, devenv, flake]
+          description: >
+            Optional ADR-0093 environment override: `auto` (detect from the
+            declaration files, the default), `none` (never prepare) or one of
+            the five kinds. A successful change appends the
+            `repository.environment_override.changed` journal row.
     ProjectSettingsPatch:
       title: ProjectSettingsPatch
       description: >

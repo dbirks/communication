@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dbirks/communication/internal/authz"
+	"github.com/dbirks/communication/internal/environment"
 )
 
 // Errors the project handlers understand. A store adapter (see
@@ -41,6 +42,11 @@ var (
 	// `invalid_agent_profile` — not 404, because "no such profile in YOUR
 	// organization" must not confirm that one exists elsewhere.
 	ErrAgentProfileInvalid = errors.New("api: agent profile is not valid for this project")
+	// ErrRepositoryEnvironmentInvalid is ADR-0093's typed refusal: the
+	// PATCH named an environment override outside the closed vocabulary
+	// (auto, none or the five kinds). The HTTP layer maps it to 400
+	// `invalid_environment_override`.
+	ErrRepositoryEnvironmentInvalid = errors.New("api: repository environment override is not valid")
 )
 
 // Caller is the authenticated principal reduced to what project
@@ -97,6 +103,10 @@ type RepositoryView struct {
 	CreatedAt          time.Time `json:"created_at"`
 	CredentialSecretID *string   `json:"credential_secret_id"`
 	Credential         string    `json:"credential"`
+	// EnvironmentOverride is ADR-0093's repository environment override as
+	// stored: "auto" (detection), "none" (never prepare) or one kind — always
+	// a canonical word (the column is NOT NULL DEFAULT 'auto'), never a null.
+	EnvironmentOverride string `json:"environment_override"`
 }
 
 // MemberView is the Member schema of api/openapi.yaml.
@@ -120,8 +130,14 @@ type ProjectStore interface {
 	// for none and must be a same-project (or same-org) integration_broker
 	// secret, else ErrRepositoryCredentialInvalid.
 	AddRepository(ctx context.Context, c Caller, projectID, name, gitURL, defaultBranch, credentialSecretID string) (RepositoryView, error)
-	// PatchRepositoryCredential sets or clears ("") the ADR-0061 credential.
-	PatchRepositoryCredential(ctx context.Context, c Caller, projectID, repositoryID, credentialSecretID string) (RepositoryView, error)
+	// PatchRepository moves the repository's mutable settings — the
+	// ADR-0061 GitHub credential and/or the ADR-0093 environment override —
+	// in one write: a nil field is "the body did not name it", a non-nil
+	// CredentialSecretID of "" clears it, a non-nil EnvironmentOverride
+	// carries the canonical override word. ErrRepositoryCredentialInvalid for
+	// a reference the project may not make, ErrRepositoryEnvironmentInvalid
+	// for an override outside the closed vocabulary.
+	PatchRepository(ctx context.Context, c Caller, projectID, repositoryID string, patch RepositoryPatch) (RepositoryView, error)
 	ListMembers(ctx context.Context, c Caller, projectID string) ([]MemberView, error)
 	PutMember(ctx context.Context, c Caller, projectID, userID, role string) (MemberView, error)
 	// SetProjectSettings moves the project's mutable settings (the ADR-0072
@@ -235,14 +251,25 @@ type prjRepositoryCreateBody struct {
 	CredentialSecretID *string `json:"credential_secret_id,omitempty"`
 }
 
-// prjRepositoryPatchBody keeps the field as raw JSON so "absent" and "null"
-// answer differently: the ADR's one rule is that null CLEARS the credential,
-// and a decoded *string would make the two requests the same one. A plain
-// json.RawMessage distinguishes them exactly — absent leaves the bytes nil,
-// null arrives as the four bytes "null" (a *RawMessage would be set to nil
-// for null and collapse the two again).
+// prjRepositoryPatchBody keeps both fields as raw JSON so "absent" and
+// "null" answer differently (the ADR's rule: a null CLEARS the credential),
+// and "absent" stays distinct from every value: a decoded *string would make
+// absent and null one request, and a plain json.RawMessage distinguishes all
+// three — absent leaves the bytes nil, null arrives as the four bytes
+// "null".
 type prjRepositoryPatchBody struct {
-	CredentialSecretID json.RawMessage `json:"credential_secret_id"`
+	CredentialSecretID  json.RawMessage `json:"credential_secret_id"`
+	EnvironmentOverride json.RawMessage `json:"environment_override"`
+}
+
+// RepositoryPatch is the validated body of the repository route, in the
+// shape the store needs: nil is "the body did not name this field", a
+// non-nil CredentialSecretID of "" is the explicit clear (JSON null), and a
+// non-nil EnvironmentOverride carries the canonical override word (auto,
+// none or one of the five kinds — environment.ParseOverride's answer).
+type RepositoryPatch struct {
+	CredentialSecretID  *string
+	EnvironmentOverride *string
 }
 
 type prjMemberPutBody struct {
@@ -525,11 +552,15 @@ func (h *prjHandlers) addRepository(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, repo)
 }
 
-// patchRepository is ADR-0061 Decision 3's patch verb: the one mutable
-// repository field today is the GitHub credential. `credential_secret_id`
-// is required in the body — a uuid sets it, null clears it — because a
-// patch that named nothing would silently answer 200 for a request whose
-// author meant to change something. Maintainer only, same gate as add.
+// patchRepository is the repository PATCH route: ADR-0061's GitHub
+// credential and ADR-0093's environment override, in one write. Each field
+// is optional, so a client that patches only the credential keeps working;
+// a body that names NEITHER is refused (400, like the project settings
+// route's "names no setting") instead of answering 200 for a request that
+// changed nothing. `credential_secret_id` is a uuid to set it, null to clear
+// it; `environment_override` is one of auto, none or the five kinds —
+// anything else is 400 `invalid_environment_override`. Maintainer only,
+// same gate as add.
 func (h *prjHandlers) patchRepository(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(w, r)
 	if !ok {
@@ -546,27 +577,66 @@ func (h *prjHandlers) patchRepository(w http.ResponseWriter, r *http.Request) {
 		h.badRequest(w, r, err)
 		return
 	}
-	if len(body.CredentialSecretID) == 0 {
-		prjInvalid(w, "credential_secret_id is required: a uuid to set it, null to clear it.")
+
+	patch := RepositoryPatch{}
+	credentialNamed := len(body.CredentialSecretID) > 0
+	overrideNamed := len(body.EnvironmentOverride) > 0
+	if !credentialNamed && !overrideNamed {
+		// A plain 400: the body was fine JSON and named nothing this route
+		// moves — the request as a whole is the mistake, not one field's
+		// value (that is what 422 says). Same answer the project settings
+		// route gives its "names no setting" body.
+		ghiProblem(w, http.StatusBadRequest, "invalid_request", "Invalid Request",
+			"Name at least one field to change: credential_secret_id (a uuid or null) "+
+				"or environment_override (auto, none or a kind).")
 		return
 	}
-	credentialSecretID := ""
-	if raw := strings.TrimSpace(string(body.CredentialSecretID)); raw != "null" {
-		var s string
-		if err := json.Unmarshal([]byte(raw), &s); err != nil || !validUUIDString(s) {
-			prjCredentialProblem(w, "credential_secret_id must be a uuid naming an integration_broker secret of this project, or null to clear it.")
+	if credentialNamed {
+		raw := strings.TrimSpace(string(body.CredentialSecretID))
+		if raw == "null" {
+			clear := ""
+			patch.CredentialSecretID = &clear
+		} else {
+			var s string
+			if err := json.Unmarshal([]byte(raw), &s); err != nil || !validUUIDString(s) {
+				prjCredentialProblem(w, "credential_secret_id must be a uuid naming an integration_broker secret of this project, or null to clear it.")
+				return
+			}
+			patch.CredentialSecretID = &s
+		}
+	}
+	if overrideNamed {
+		raw := strings.TrimSpace(string(body.EnvironmentOverride))
+		// null is not an override: the column is NOT NULL with no "clear"
+		// state, so there is nothing null could mean. (Unmarshaling "null" into
+		// a string would succeed and read as "" — auto — and invent a clear
+		// the ADR never promised.)
+		if raw == "null" {
+			prjEnvOverrideProblem(w, "environment_override must be one of auto, none, mise, tool-versions, devbox, devenv or flake.")
 			return
 		}
-		credentialSecretID = s
+		var s string
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			prjEnvOverrideProblem(w, "environment_override must be one of auto, none, mise, tool-versions, devbox, devenv or flake.")
+			return
+		}
+		canonical, err := environment.ParseOverride(s)
+		if err != nil {
+			prjEnvOverrideProblem(w, "environment_override must be one of auto, none, mise, tool-versions, devbox, devenv or flake.")
+			return
+		}
+		patch.EnvironmentOverride = &canonical
 	}
 	if !h.requireManage(w, r, c, projectID, "repository.update") {
 		return
 	}
-	repo, err := h.store.PatchRepositoryCredential(r.Context(), c, projectID, repositoryID, credentialSecretID)
+	repo, err := h.store.PatchRepository(r.Context(), c, projectID, repositoryID, patch)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrRepositoryCredentialInvalid):
 			prjCredentialProblem(w, "credential_secret_id must name an integration_broker secret of this project or its organization.")
+		case errors.Is(err, ErrRepositoryEnvironmentInvalid):
+			prjEnvOverrideProblem(w, "environment_override must be one of auto, none, mise, tool-versions, devbox, devenv or flake.")
 		case errors.Is(err, ErrProjectNotFound):
 			h.denied(w, r, c, projectID, "repository.update", "no such repository in this project")
 			WriteProblem(w, http.StatusNotFound, "Not Found", "No such repository in this project.")
@@ -576,6 +646,14 @@ func (h *prjHandlers) patchRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, repo)
+}
+
+// prjEnvOverrideProblem is ADR-0093's 400 with the `invalid_environment_
+// override` code — the same typed-problem convention as prjAgentProfileProblem:
+// one code clients switch on.
+func prjEnvOverrideProblem(w http.ResponseWriter, detail string) {
+	ghiProblem(w, http.StatusBadRequest, "invalid_environment_override",
+		"Invalid Environment Override", detail)
 }
 
 // prjCredentialProblem is the 422 with the `invalid_credential_secret` code
