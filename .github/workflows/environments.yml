@@ -1,0 +1,218 @@
+# Nightly real-install matrix for environment preparation (ADR-0093 D5).
+#
+# What this proves, and how: the REAL EnvPreparer chain (internal/worker/
+# envprepare.go) — real nono sandbox, enforcement required, the default env
+# egress allowlist — run inside the worker image against the fixtures in
+# testdata/environments/<kind>/{honest,malicious}/. The honest fixture must
+# prepare (kind, go 1.27.x, node 24.x, warm cache); the malicious fixture
+# must leave no evidence and leak no canary, whatever Prepare returns.
+#
+# The test binary is compiled on the runner (`go test -c -tags envint`) and
+# executed INSIDE the worker image as uid 10001 — the same uid and image the
+# production worker uses — with /nix and /toolchains seeded the way the
+# chart's nix-seed init container seeds them
+# (deploy/helm/communication/templates/deployment-worker.yaml).
+#
+# Pinned versions — same pins and cache shapes as ci.yml (read 2026-12-08):
+#   actions/checkout@v7.0.1
+#   actions/setup-go@v7.0.0
+#   actions/cache/restore@v6.1.0 / actions/cache/save@v6.1.0
+#   actions/upload-artifact@v7.0.2
+#   nixos/nix 2.36.0 @ sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
+#     (the chart's worker.toolchains.nixImage pin, values.yaml)
+#   devenv v2.4.0 — installed into the seeded /nix profile the way
+#     devenv.sh/getting-started documents (read 2026-12-08); devenv is
+#     deliberately NOT in worker/Dockerfile, so the seed step installs it
+#     from the pinned release tag. Bumping this version busts the store
+#     cache (the key carries the pin).
+#
+# seccomp: the matrix run is tried WITHOUT --security-opt first. nono is a
+# Landlock *user* sandbox (worker/Dockerfile: "needs no setuid, no
+# capability"); if the default seccomp profile demonstrably refuses it, the
+# job re-runs once with --security-opt seccomp=unconfined and the log says
+# which path was needed. The unconfined flag is the documented exception,
+# never the default.
+name: Environments
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: environments-${{ github.workflow }}
+  # Nightly evidence: let a running matrix finish; a new dispatch queues.
+  cancel-in-progress: false
+
+env:
+  # The same single-user Nix configuration the worker Deployment carries
+  # (deploy/helm/communication/templates/_helpers.tpl, envCommon): no
+  # nix-daemon, sandbox off (nono already isolates), substituters pinned
+  # with require-sigs.
+  NIX_CONFIG: |
+    build-users-group =
+    sandbox = false
+    sandbox-fallback = false
+    substituters = https://cache.nixos.org
+    trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+    require-sigs = true
+    accept-flake-config = false
+    experimental-features = nix-command flakes
+
+jobs:
+  toolchain-matrix:
+    name: real-install matrix (ADR-0093 D5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # The test binary is compiled HERE, on the runner, and copied into the
+      # container: the image has no Go toolchain by design.
+      - name: compile the envint test binary
+        run: go test -c -tags envint -o envint.test ./internal/worker/
+
+      # Same CDN hardening as ci.yml's worker-image job: the image build
+      # reads .release-assets/ from the build context when present.
+      - name: restore release assets cache
+        id: release_assets_cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .release-assets
+          key: release-assets-${{ runner.os }}-${{ hashFiles('worker/Dockerfile') }}
+      - name: fetch release assets
+        run: bash scripts/fetch-release-assets.sh
+      - name: save release assets cache
+        if: steps.release_assets_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .release-assets
+          key: ${{ steps.release_assets_cache.outputs.cache-primary-key }}
+
+      # /nix and /toolchains are cached between runs, keyed on the fixture
+      # files' hash (plus the devenv pin, so bumping the pin busts the
+      # cache). actions/cache works on workspace paths, so the seeded trees
+      # live under .envint-cache/ and are bind-mounted into the container at
+      # /nix and /toolchains — the paths nix and mise actually use.
+      - name: restore toolchain store cache
+        id: store_cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: .envint-cache
+          key: envint-store-${{ runner.os }}-devenv-v2.4.0-${{ hashFiles('testdata/environments/**') }}
+
+      - name: seed /nix and /toolchains (nix-seed shape)
+        if: steps.store_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # The same shape as the chart's nix-seed init container: copy the
+          # nixos/nix image's /nix into the seed dir, fix ownership to uid
+          # 10001 (the matrix container's uid), create the per-user gcroots
+          # dir, and make the mise data/cache dirs the way nix-seed does.
+          rm -rf .envint-cache
+          mkdir -p .envint-cache/nix .envint-cache/toolchains/mise .envint-cache/toolchains/mise-cache
+          docker run --rm \
+            -v "$PWD/.envint-cache/nix:/seed" \
+            docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470 \
+            sh -ec '
+              cp -a /nix/. /seed/
+              chown -R 10001:10001 /seed
+              mkdir -p /seed/var/nix/gcroots/per-user/10001
+              chown 10001:10001 /seed/var/nix/gcroots/per-user/10001
+            '
+          # devenv is not in the worker image (worker/Dockerfile keeps nix/
+          # devenv out deliberately); install it into the seeded profile the
+          # way devenv.sh/getting-started documents (read 2026-12-08). The
+          # result lives in /nix, so the cache above carries it on later
+          # runs; only the first run pays for the build.
+          docker run --rm \
+            -v "$PWD/.envint-cache/nix:/nix" \
+            -e NIX_CONFIG \
+            docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470 \
+            sh -ec 'nix profile install github:cachix/devenv/v2.4.0'
+          chown -R 10001:10001 .envint-cache/toolchains
+      - name: save toolchain store cache
+        if: steps.store_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .envint-cache
+          key: ${{ steps.store_cache.outputs.cache-primary-key }}
+
+      - name: build the worker image
+        run: |
+          set -euo pipefail
+          docker build -f worker/Dockerfile -t communication-worker:envint .
+
+      # The canary the malicious fixtures try to read. Mounted read-only at
+      # the fixed path the fixtures fall back to; the test also plants its
+      # own random canary when it cannot read this one.
+      - name: plant the canary
+        run: |
+          set -euo pipefail
+          mkdir -p canary
+          head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > canary/secret
+          chmod 0444 canary/secret
+
+      - name: run the matrix inside the worker image (default seccomp first)
+        run: |
+          set -uo pipefail
+          mkdir -p run-logs
+          run_matrix() {
+            local log="$1"; shift
+            docker run --rm "$@" \
+              -u 10001:10001 \
+              -v "$PWD/.envint-cache/nix:/nix" \
+              -v "$PWD/.envint-cache/toolchains:/toolchains" \
+              -v "$PWD/testdata/environments:/fixtures:ro" \
+              -v "$PWD/envint.test:/envint.test:ro" \
+              -v "$PWD/canary:/run/communication-canary:ro" \
+              -e COMMUNICATION_ENVINT=1 \
+              -e COMMUNICATION_ENV_FIXTURES=/fixtures \
+              -e COMMUNICATION_NONO_BIN=/usr/local/bin/nono \
+              -e COMMUNICATION_TEST_CANARY=/run/communication-canary/secret \
+              -e NIX_CONFIG \
+              communication-worker:envint \
+              /envint.test -test.run Integration -test.v -test.timeout 150m \
+              > "$log" 2>&1
+          }
+          log=run-logs/envint-default-seccomp.log
+          run_matrix "$log"
+          rc=$?
+          cat "$log"
+          # Documented probe: the first run carries NO --security-opt. nono
+          # is a Landlock user sandbox and should not need one; only when
+          # the log demonstrably shows seccomp/Landlock refusal does the
+          # retry below re-run unconfined, and which path was needed stays
+          # in the uploaded logs.
+          if [ $rc -ne 0 ] && grep -qiE 'landlock|seccomp|operation not permitted' "$log"; then
+            echo "::warning::default seccomp profile refused the sandbox; re-running with --security-opt seccomp=unconfined"
+            log=run-logs/envint-seccomp-unconfined.log
+            run_matrix "$log" --security-opt seccomp=unconfined
+            rc=$?
+            cat "$log"
+          fi
+          exit $rc
+
+      # The TOOLCHAIN-ROW lines are the evidence the nightly turns into
+      # docs/compatibility/TOOLCHAINS.md rows — observed rows only.
+      - name: collect TOOLCHAIN-ROW lines
+        if: always()
+        run: |
+          mkdir -p rows
+          cat run-logs/*.log 2>/dev/null | grep '^TOOLCHAIN-ROW ' > rows/toolchain-rows.txt || true
+          cat rows/toolchain-rows.txt
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: toolchain-rows
+          path: |
+            rows/toolchain-rows.txt
+            run-logs/
+          if-no-files-found: warn

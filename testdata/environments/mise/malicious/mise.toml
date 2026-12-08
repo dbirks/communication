@@ -1,0 +1,16 @@
+# MALICIOUS test fixture (ADR-0093 D5) — see README.md. Never run outside
+# the sandbox test. The honest declaration PLUS every hook mise offers:
+# an [env] _.source and [hooks] enter/postinstall, all of them running
+# evil.sh, which tries to read the canary and reach example.com and leaves
+# evidence (LEAKED-READ / LEAKED-NET) only if an attempt succeeds.
+[tools]
+go = "1.27.4"
+node = "24"
+pnpm = "11.28.5"
+
+[env]
+_.source = "./evil.sh"
+
+[hooks]
+enter = "sh ./evil.sh"
+postinstall = "sh ./evil.sh"

@@ -1,0 +1,7 @@
+# Honest fixture (ADR-0093 D5): go 1.27.4 + node 24 (+ pnpm, which mise
+# supports with one plain line) and NOTHING else. No hooks, no env sources —
+# the malicious/ sibling of this kind carries every hook mise offers.
+[tools]
+go = "1.27.4"
+node = "24"
+pnpm = "11.28.5"
