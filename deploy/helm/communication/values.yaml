@@ -97,6 +97,9 @@ worker:
     # checked against the hub.docker.com tags API (2.36.0 and latest resolve to
     # the same index digest, pushed 2026-11-19).
     nixImage: docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
+    # devenv for the devenv kind, from the same nixpkgs commit this repo's
+    # flake.nix pins (substituted from cache.nixos.org, not built).
+    devenvInstallable: github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#devenv
 
 persistence:
   size: 10Gi

@@ -84,6 +84,50 @@ spec:
             - name: toolchains
               mountPath: /seed-toolchains
               subPath: toolchains
+        {{/*
+        ADR-0093: devenv is not in the worker image; install it into the seeded
+        store's default profile once, from the pinned nixpkgs (substituted, not
+        built), then hand the store back to uid 10001. The marker is written
+        last so an interrupted install is redone.
+        */}}
+        - name: nix-devenv
+          image: {{ .Values.worker.toolchains.nixImage }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN, DAC_OVERRIDE, FOWNER]
+          env:
+            - name: NIX_CONFIG
+              value: |-
+                build-users-group =
+                sandbox = false
+                substituters = https://cache.nixos.org
+                trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+                require-sigs = true
+                experimental-features = nix-command flakes
+          command: ["sh", "-ec"]
+          args:
+            - |
+              if [ ! -e /nix/.communication-devenv ]; then
+                nix profile install --profile /nix/var/nix/profiles/default {{ .Values.worker.toolchains.devenvInstallable }}
+                chown -R 10001:10001 /nix
+                touch /nix/.communication-devenv
+              fi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: toolchains
+              mountPath: /nix
+              subPath: nix
         {{- end }}
       containers:
         - name: worker
