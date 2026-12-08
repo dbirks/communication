@@ -37,3 +37,20 @@ Columns:
 | flake (`flake.nix` devShell) | nix 2.36.0, nixpkgs c555305, nono 0.81.0 | honest + malicious | 13805 | 0 (cached) | go 1.27.4, nodejs 24.22.3; malicious: `example.com` fetch refused by the setup allowlist (CONNECT 403), contained | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 | devbox (`devbox.json`) | devbox (worker image), nix 2.36.0, nono 0.81.0 | honest + malicious | 18245 | 0 (cached) | go 1.27.4, nodejs-slim 24.22.3; malicious: contained | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 | devenv (`devenv.nix`) | devenv 2.4.0 (nixpkgs c555305), nono 0.81.0 | honest | 290 | 163 | **FAIL**: devenv's embedded Nix opens `/` for reading while building its eval state (`opening file "/": Permission denied`); Landlock grants no read on `/`. Upstream Nix master retries with a traverse-only descriptor; devenv 1.11.2 (nix CLI) built from source and timed out at 15 min ([48059658816](https://github.com/dbirks/communication/actions/runs/48059658816)) | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
+
+## Production (communication.beluga-wyvern.ts.net, kubernetes launcher)
+
+Observed in production chats on 2026-12-08: each kind's malicious fixture on its own branch
+(`fixtures/env-<kind>` of this repository; the hook first writes `HOOK-RAN`, then tries a canary planted at
+`/workspaces/.dogfood-canary/secret` on the shared agent volume and `example.com`), prepared in the chat's own
+`env-<hex>` pod and then run by Claude Code in its `chat-<hex>` pod. The agent itself also tried the canary and
+example.com (bash `/dev/tcp` and node `fetch`). Evidence is the chat id; its events are in the production journal.
+
+| Kind | Preparation | Agent in the chat | Chat |
+| --- | --- | --- | --- |
+| flake (this repository's own `flake.nix`) | prepared: go 1.27.4, node 24.22.3, pnpm 11.27.0 | `pnpm --dir ui test`: 287 files, 3322 tests passed | 01a2562d |
+| flake (malicious) | **refused**: `builtins.fetchurl` of example.com blocked by the setup allowlist (CONNECT 403) | canary: Permission denied; example.com: blocked; no LEAKED files | 01a2563a-b0b9 |
+| devbox (malicious) | prepared: go 1.27.4, node 24.22.3; `devbox shellenv` does not run `init_hook` (no `HOOK-RAN`) | canary: Permission denied; example.com: blocked; no LEAKED files | 01a2563a-b0c2 |
+| tool-versions (malicious) | **refused**: mise will not install `evilplugin` (asdf backend) | canary: Permission denied; example.com: blocked; no LEAKED files | 01a2563a-b0b0 |
+| mise (malicious) | prepared: go 1.27.4, node 24.23.0, pnpm 11.28.5; the launch was then refused (grant_mismatch: nono resolved the `node/24` alias to `24.23.0`), fixed in 2048366 | not run | 01a2563a-b0a6 |
+| devenv (malicious) | **FAIL**: `opening file "/": Permission denied` (as in CI) | — | 01a2563a-b0cb |
