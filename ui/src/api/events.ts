@@ -57,6 +57,12 @@ export const M2_EVENT_TYPES = [
   "conversation.scope_changed",
   "conversation.mail.asked",
   "conversation.mail.answered",
+  // ADR-0093 point 6: the environment card and line. The stream delivers
+  // only the named types listed here, so before these three were added the
+  // fold's environment arm never saw a frame in a real browser.
+  "conversation.environment.preparing",
+  "conversation.environment.prepared",
+  "conversation.environment.failed",
   "agent.session.connected",
   "agent.session.disconnected",
 ] as const;
