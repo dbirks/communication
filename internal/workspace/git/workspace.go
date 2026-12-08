@@ -565,6 +565,20 @@ func (m *Manager) ensureCheckout(ctx context.Context, mirror Mirror, scopeID str
 				return fmt.Errorf("workspace: point origin of %s at %s: %w", checkout, Redact(spec.GitURL), err)
 			}
 		}
+		// TODO Dogfood D1: the mirror's refs/heads also holds the run refs
+		// (<scope>/<repo>) that released chats parked there (ADR-0091 D5), and the
+		// clone copies every one of them in as a remote-tracking ref — a chat
+		// listed thirty-six other chats' run branches in `git branch -a`. The
+		// worker deletes them here, before the agent has run at all, so the only
+		// thing touched is this clone's own refs. The fetch refspec stays the
+		// clone default (+refs/heads/*:refs/remotes/origin/*): origin now names
+		// the repository, which never holds run refs, so a later `git fetch
+		// origin` cannot bring them back. (With an empty GitURL origin remains
+		// the mirror path, where a manual fetch *would* re-add them — there is
+		// nothing better to name, and the prune is the only protection.)
+		if err := m.pruneForeignRunRefs(ctx, checkout, runRef); err != nil {
+			return err
+		}
 		if hasRunRef {
 			// A clone-mode workspace was released with its branch still in the
 			// mirror (ADR-0091 D5 parked it there); the clone saw that branch as a
@@ -597,6 +611,39 @@ func (m *Manager) ensureCheckout(ctx context.Context, mirror Mirror, scopeID str
 	}
 	if _, err := m.Git.Run(ctx, "", args...); err != nil {
 		return fmt.Errorf("workspace: add worktree %s on %s: %w", checkout, runRef, err)
+	}
+	return nil
+}
+
+// pruneForeignRunRefs deletes, from a fresh clone, every remote-tracking ref
+// whose upstream name is a run ref — <scope>/<anything> with <scope> a canonical
+// uuid — except ownRunRef, which the resume path checks out from. Upstream
+// branches (main, feature/x, ...) do not carry a uuid-named first component and
+// are kept.
+func (m *Manager) pruneForeignRunRefs(ctx context.Context, checkout, ownRunRef string) error {
+	out, err := m.Git.Stdout(ctx, checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+	if err != nil {
+		return fmt.Errorf("workspace: list the remote-tracking refs of cloned %s: %w", checkout, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		ref := strings.TrimSpace(line)
+		if ref == "" {
+			continue
+		}
+		name := strings.TrimPrefix(ref, "refs/remotes/origin/")
+		if name == ownRunRef {
+			continue // this chat's own parked run ref: the resume below needs it
+		}
+		scope := name
+		if i := strings.IndexByte(name, '/'); i >= 0 {
+			scope = name[:i]
+		}
+		if !uuidText.MatchString(scope) {
+			continue // an upstream branch, not a parked run ref
+		}
+		if _, err := m.Git.Run(ctx, checkout, "update-ref", "-d", ref); err != nil {
+			return fmt.Errorf("workspace: delete foreign run ref %s from cloned %s: %w", ref, checkout, err)
+		}
 	}
 	return nil
 }

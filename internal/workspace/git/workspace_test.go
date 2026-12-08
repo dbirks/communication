@@ -1036,6 +1036,95 @@ func TestCloneModeParkAndResumeRunRef(t *testing.T) {
 	}
 }
 
+// TestCloneModePrunesForeignRunRefs is TODO Dogfood D1: the mirror keeps the run
+// refs (<scope>/<repo>) that released chats parked in it, and the clone used to
+// copy every one of them in as a remote-tracking ref — in production a chat's
+// `git branch -a` listed 36 other chats' run branches. A fresh clone must show
+// only the upstream branches and its own run ref; the resume still works.
+func TestCloneModePrunesForeignRunRefs(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	bare := filepath.Join(root, "origins", "backend.git")
+	// An upstream branch that must survive the prune: the only deletion rule
+	// is "first component is a uuid".
+	run(t, "", "--git-dir="+bare, "branch", "feature/x")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+
+	first, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("prepare turn-1: %v", err)
+	}
+	repo := first.Repos[0]
+	writeFile(t, filepath.Join(repo.CheckoutPath, "TURN1.md"), "from turn one\n")
+	run(t, repo.CheckoutPath, "add", "TURN1.md")
+	run(t, repo.CheckoutPath, "commit", "-qm", "turn-1 edit in a clone")
+	committed := run(t, repo.CheckoutPath, "rev-parse", "HEAD")
+	if ok := m.RemoveWorktrees(ctx, first.Layout, first.Repos); !ok {
+		t.Fatalf("clone release reported incomplete pruning")
+	}
+	// A second, *foreign* chat's run ref sits in the mirror beside this chat's
+	// parked one — the shape the production mirror had.
+	run(t, "", "--git-dir="+repo.MirrorPath, "branch", testConvB+"/backend", testConvA+"/backend")
+
+	second, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("prepare turn-2 (a resumed chat must be preparable): %v", err)
+	}
+	resumed := second.Repos[0]
+	if resumed.BaseCommit != committed {
+		t.Fatalf("resumed base = %q, want turn-1's %q", resumed.BaseCommit, committed)
+	}
+	if got := run(t, resumed.CheckoutPath, "rev-parse", "--abbrev-ref", "HEAD"); got != testConvA+"/backend" {
+		t.Fatalf("resumed branch = %s, want the run branch", got)
+	}
+	if _, err := os.ReadFile(filepath.Join(resumed.CheckoutPath, "TURN1.md")); err != nil {
+		t.Fatalf("turn-1's file is missing from the resumed workspace: %v", err)
+	}
+
+	t.Run("origin lists only upstream branches and this chat's run ref", func(t *testing.T) {
+		// Full refnames: %(refname:short) aliases origin/HEAD to "origin".
+		refs := run(t, resumed.CheckoutPath, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+		want := []string{
+			"refs/remotes/origin/HEAD",
+			"refs/remotes/origin/main",
+			"refs/remotes/origin/feature/x",
+			"refs/remotes/origin/" + testConvA + "/backend",
+		}
+		for _, w := range want {
+			if !containsLine(refs, w) {
+				t.Errorf("origin refs are missing %s:\n%s", w, refs)
+			}
+		}
+		if containsLine(refs, "refs/remotes/origin/"+testConvB+"/backend") {
+			t.Errorf("the foreign chat's run ref survived the prune:\n%s", refs)
+		}
+		if n := len(strings.Split(strings.TrimSpace(refs), "\n")); n != len(want) {
+			t.Errorf("origin has %d remote-tracking refs, want exactly %d:\n%s", n, len(want), refs)
+		}
+	})
+
+	t.Run("the clone's fetch refspec stays the clone default", func(t *testing.T) {
+		// Origin names the repository (GitHub), which never holds run refs, so
+		// the default refspec cannot bring the pruned refs back on a fetch.
+		got := run(t, resumed.CheckoutPath, "config", "--get", "remote.origin.fetch")
+		if got != "+refs/heads/*:refs/remotes/origin/*" {
+			t.Errorf("remote.origin.fetch = %q, want the clone default", got)
+		}
+	})
+}
+
+func containsLine(haystack, needle string) bool {
+	for _, line := range strings.Split(strings.TrimSpace(haystack), "\n") {
+		if strings.TrimSpace(line) == needle {
+			return true
+		}
+	}
+	return false
+}
+
 // TestCloneModeReleaseWithNoRunBranchIsClean covers the arm that must not report
 // a failure: a clone whose run branch is gone has nothing to park, and removing
 // the directory is still a complete release.
