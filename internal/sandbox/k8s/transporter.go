@@ -1087,12 +1087,26 @@ func (p *podTransport) setExit(err error) {
 // attempt's pod — the Secret goes with it by ownerReference GC (S4).
 func (p *podTransport) Wait() error {
 	<-p.done
-	p.deletePodNow(0)
 	err := p.exitError()
+	// Info, not Debug: a chat pod's session ending between turns is the event
+	// that decides whether the next turn rides the same pod (ADR-0092), and the
+	// exit plus the stderr tail are what say why it ended.
+	errText := "<nil>"
 	if err != nil {
-		p.t.log().Debug("attempt pod session ended",
-			slog.String("pod", p.pod), slog.String("error", bounded(err.Error(), 512)))
+		errText = bounded(err.Error(), 512)
 	}
+	attrs := []any{slog.String("pod", p.pod), slog.String("error", errText)}
+	// The agent's stderr is unredacted here, so it is logged only on an
+	// operator's explicit opt-in (kind sets it; production does not).
+	if os.Getenv("COMMUNICATION_DEBUG_AGENT_STDERR") == "1" {
+		stderr := p.stderr.snapshot()
+		if len(stderr) > 512 {
+			stderr = stderr[len(stderr)-512:]
+		}
+		attrs = append(attrs, slog.String("stderr_tail", string(stderr)))
+	}
+	p.t.log().Info("agent pod session ended", attrs...)
+	p.deletePodNow(0)
 	return err
 }
 

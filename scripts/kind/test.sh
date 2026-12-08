@@ -797,7 +797,7 @@ chat_turn_phase() {
     done
     CHAT_API="http://127.0.0.1:${CHAT_API_PORT}"
     local extra_env
-    extra_env="$(printf '[{"name":"COMMUNICATION_PI_BASE_URL","value":"http://llm-stub.%s.svc:8099/v1"},{"name":"COMMUNICATION_PI_MODEL","value":"stub"}]' \
+    extra_env="$(printf '[{"name":"COMMUNICATION_PI_BASE_URL","value":"http://llm-stub.%s.svc:8099/v1"},{"name":"COMMUNICATION_PI_MODEL","value":"stub"},{"name":"COMMUNICATION_DEBUG_AGENT_STDERR","value":"1"}]' \
         "$NS")"
     # The agent NetworkPolicy is default-deny for chat pods too; the chat pod
     # reaches the stub LLM only, by its Service and pod address.
@@ -921,7 +921,7 @@ chat_turn_phase() {
         record "chat: one pod named chat-<hex>" FAIL "wanted exactly ${expected_pod}, got ${pod_count} pod(s): $(printf '%s' "$pod_rows" | head -c 80)"
         # Why the pod is gone: the session's end as the worker saw it.
         log "chat pod missing after turn 1; worker log (session lines), then agent-namespace events:"
-        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=200 2>&1 | grep -iE 'session|pod|exit|closed|idle' | tail -40 | sed 's/^/    worker: /' >&2 || true
+        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=200 2>&1 | grep -iE 'session|pod|exit|closed|idle|stderr' | tail -40 | sed 's/^/    worker: /' >&2 || true
         $KUBECTL -n "$AGENT_NS" get events --sort-by=.lastTimestamp 2>&1 | tail -15 | sed 's/^/    agents-ns: /' >&2 || true
         return 1
     fi
