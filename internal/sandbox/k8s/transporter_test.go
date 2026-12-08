@@ -1530,3 +1530,21 @@ func TestPodTransporterServesPerRootClaims(t *testing.T) {
 		}
 	}
 }
+
+// A read grant under the image's system trees gets no emptyDir: production's
+// environment pod granted /usr/local/bin (the worker binary's directory) and
+// the emptyDir hid `communication` (chat 01a255c5). A writable grant there, or
+// a read grant elsewhere, is still uncovered.
+func TestUncoveredGrantPathsLeavesImageSystemReadsToTheImage(t *testing.T) {
+	plan := testPlan()
+	plan.Args = append(plan.Args, "--read", "/usr/local/bin", "--read", "/etc/ssl/certs", "--read", "/opt/tool")
+	got := uncoveredGrantPaths(plan, testConfig())
+	for _, p := range []string{"/usr/local/bin", "/etc/ssl/certs"} {
+		if containsString(got, p) {
+			t.Errorf("%s got a pod-private emptyDir: %v", p, got)
+		}
+	}
+	if !containsString(got, "/opt/tool") {
+		t.Errorf("/opt/tool is not uncovered: %v", got)
+	}
+}

@@ -769,6 +769,10 @@ var profileFlags = map[string]bool{"-p": true, "--profile": true}
 // A grant under a claim root is never "uncovered": an attempt pod mounts the
 // root whole, and a conversation pod gets a ClaimMount for the granted subtree
 // (claimGrantMounts). Either way the path resolves, so it gets no emptyDir.
+// imageSystemPaths are the image's own read-only trees: never a volume, so a
+// read grant under one resolves to the image's files inside the pod.
+var imageSystemPaths = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"}
+
 func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 	covered := append(append([]string(nil), cfg.ClaimPaths...), cfg.mountPaths()...)
 	covered = append(covered, AttemptDir)
@@ -788,6 +792,14 @@ func uncoveredGrantPaths(plan acp.LaunchPlan, cfg Config) []string {
 			continue
 		}
 		p := plan.Args[i+1]
+		// A read grant under the image's own system trees names files the
+		// image already holds (the preparation reads the worker binary's
+		// directory, /usr/local/bin): an emptyDir there would hide them —
+		// production's environment pod could not exec `communication`
+		// (chat 01a255c5).
+		if plan.Args[i] == "--read" && coveredPath(path.Clean(p), imageSystemPaths) {
+			continue
+		}
 		if !path.IsAbs(p) || !safePath.MatchString(p) || coveredPath(p, covered) || seen[p] {
 			continue
 		}
