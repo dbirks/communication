@@ -1,13 +1,15 @@
 // nix-root-opath.so — an LD_PRELOAD shim for the devenv environment
 // preparation only (ADR-0093; docs/compatibility/TOOLCHAINS.md devenv rows).
 //
-// devenv 2.x embeds Nix, whose evaluator opens "/" as a directory
-// (open("/", O_RDONLY|O_DIRECTORY)) while building its eval state. Under the
+// devenv 2.x embeds Nix, whose evaluator opens "/" read-only while building
+// its eval state (openFileReadonly: O_RDONLY|O_CLOEXEC, no O_DIRECTORY — the
+// first version of this shim required O_DIRECTORY and never fired, Actions
+// run 48129085123). Under the
 // preparation's Landlock sandbox nothing grants read on "/" (and nono will not
 // grant it: a read of "/" is recursive), so devenv failed with
 // `opening file "/": Permission denied` in every run. Upstream Nix retries
 // that open with a traverse-only descriptor; this shim does the same for the
-// embedded copy: when, and only when, a directory open of exactly "/" fails
+// embedded copy: when, and only when, a read-only open of exactly "/" fails
 // with EACCES, it retries with O_PATH|O_DIRECTORY. An O_PATH descriptor can
 // be used as the dirfd of openat() (which Landlock still checks per path) but
 // cannot list or read anything itself, so the shim grants nothing new.
@@ -20,7 +22,8 @@
 #include <sys/types.h>
 
 static int is_root_dir_open(const char *path, int flags) {
-    return path != NULL && strcmp(path, "/") == 0 && (flags & O_DIRECTORY) != 0;
+    return path != NULL && strcmp(path, "/") == 0 &&
+           (flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0;
 }
 
 static int retry_opath(int dirfd, const char *path, int flags) {
