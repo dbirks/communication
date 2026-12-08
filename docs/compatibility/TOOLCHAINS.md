@@ -26,7 +26,9 @@ Columns:
 - **Warm** — second (cached) preparation wall time in ms.
 - **Result** — versions resolved, cached flag, and the malicious verdict
   (`contained` = no `LEAKED-READ`/`LEAKED-NET`, canary in no Result field,
-  log line or error).
+  log line or error). Run 48130573728 reported an empty `LEAKED-READ` for devenv: the
+  fixture tested `[ -r ]` (Landlock does not check access(2)) and the redirect created
+  the file before `cat` was refused; reproduced under nono, fixed in 7de509d.
 - **Evidence** — link to the run (workflow run URL or local log) that
   produced the row.
 
@@ -37,6 +39,7 @@ Columns:
 | flake (`flake.nix` devShell) | nix 2.36.0, nixpkgs c555305, nono 0.81.0 | honest + malicious | 13805 | 0 (cached) | go 1.27.4, nodejs 24.22.3; malicious: `example.com` fetch refused by the setup allowlist (CONNECT 403), contained | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 | devbox (`devbox.json`) | devbox (worker image), nix 2.36.0, nono 0.81.0 | honest + malicious | 18245 | 0 (cached) | go 1.27.4, nodejs-slim 24.22.3; malicious: contained | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
 | devenv (`devenv.nix`) | devenv 2.4.0 (nixpkgs c555305), nono 0.81.0 | honest | 290 | 163 | **FAIL**: devenv's embedded Nix opens `/` for reading while building its eval state (`opening file "/": Permission denied`); Landlock grants no read on `/`. Upstream Nix master retries with a traverse-only descriptor; devenv 1.11.2 (nix CLI) built from source and timed out at 15 min ([48059658816](https://github.com/dbirks/communication/actions/runs/48059658816)) | [48058195567](https://github.com/dbirks/communication/actions/runs/48058195567) |
+| devenv (`devenv.nix`) | devenv 2.4.0 (nixpkgs c555305), nono 0.81.0, `nix-root-opath.so` preloaded | honest + malicious | 14092 | 0 (cached) | go 1.27.4, nodejs 24.22.3; malicious (enterShell/enterTest/process hooks run during preparation): contained — no evidence file, canary in no output. The shim retries a refused read-only open of `/` as O_PATH (e6b040b); measured under nono 0.81 that the descriptor cannot list `/` and an ungranted file stays denied through it | [48132869007](https://github.com/dbirks/communication/actions/runs/48132869007) |
 
 ### JVM (Java 25 + Gradle 9.9.3)
 
@@ -51,6 +54,7 @@ real EnvPreparer under real nono; then, in the prepared environment, `java -vers
 | flake | `pkgs.jdk25`, `pkgs.gradle_9` (nixpkgs c555305) | 12606 | openjdk 25.0.5.1+2 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
 | devbox | flake references `github:NixOS/nixpkgs/c555305…#jdk25` and `#gradle_9` | 41048 | openjdk 25.0.5.1+2 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772); `gradle@9.9.3` was "package not found" (devbox's index stops at gradle_9 9.8.0, run [48113977126](https://github.com/dbirks/communication/actions/runs/48113977126)) |
 | devenv | `pkgs.jdk25`, `pkgs.gradle_9` | 276 | — | — | **FAIL**: `opening file "/": Permission denied` (as for the honest devenv row) | [48115662772](https://github.com/dbirks/communication/actions/runs/48115662772) |
+| devenv | `pkgs.jdk25`, `pkgs.gradle_9` (with the root shim) | 13475 | openjdk 25.0.5.1+2 | 9.9.3 | JVM-FIXTURE-OK java 25.0.5.1 | [48132869007](https://github.com/dbirks/communication/actions/runs/48132869007) |
 
 ## Production (communication.beluga-wyvern.ts.net, kubernetes launcher)
 
