@@ -76,6 +76,8 @@ on:
     branches: [main]
   schedule:
     # Nightly 04:00 UTC — the full heavy suite on main regardless of pushes.
+    # (GitHub kept running the schedule at 9b7ecd7 for a week after main moved;
+    # editing this file re-registers it at the current tip.)
     - cron: "0 4 * * *"
 
 permissions:
