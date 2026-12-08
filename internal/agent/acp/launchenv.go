@@ -188,7 +188,22 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 	if err := os.MkdirAll(filepath.Join(tmpRoot, "tmp"), 0o700); err != nil {
 		return nil, fmt.Errorf("acp: create the unit's TMPDIR: %w", err)
 	}
-	out = append(out, "TMPDIR="+filepath.Join(tmpRoot, "tmp"))
+	tmpDir := filepath.Join(tmpRoot, "tmp")
+	out = append(out, "TMPDIR="+tmpDir)
+	// A JVM ignores $HOME and $TMPDIR: user.home comes from the passwd entry
+	// (uid 10001's is /home/worker, which no sandbox grants) and
+	// java.io.tmpdir defaults to /tmp (read-only in the agent's sandbox).
+	// Gradle then could not create ~/.gradle/native and failed to start in
+	// every production chat (JVM proof 1, 01a256b2-32c4: "Failed to load
+	// native library 'libnative-platform.so'"); Maven's ~/.m2 has the same
+	// shape. Point both at the unit's granted directories. Skipped when a
+	// path holds whitespace, which JAVA_TOOL_OPTIONS cannot quote.
+	if !strings.ContainsAny(home+tmpDir, " \t\n") {
+		out = append(out,
+			"GRADLE_USER_HOME="+filepath.Join(home, ".gradle"),
+			"JAVA_TOOL_OPTIONS=-Duser.home="+home+" -Djava.io.tmpdir="+tmpDir,
+		)
+	}
 	if req.GitIdentity.Name != "" {
 		out = append(out, "GIT_AUTHOR_NAME="+req.GitIdentity.Name, "GIT_COMMITTER_NAME="+req.GitIdentity.Name)
 	}
