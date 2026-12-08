@@ -20,7 +20,10 @@
 #   actions/upload-artifact@v7.0.2
 #   nixos/nix 2.36.0 @ sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470
 #     (the chart's worker.toolchains.nixImage pin, values.yaml)
-#   devenv — nixpkgs c555305170f8 (the flake fixture's pin), installed into
+#   devenv 1.11.2 — nixpkgs 7fe86dc9cab5 (the last 1.x): devenv 2.x evaluates
+#     through Nix's C API, which opens "/" for reading and Landlock refuses it
+#     (run 48058195567, "opening file "/": Permission denied"); 1.x runs the
+#     nix CLI, which does not. Installed into
 #     the seeded /nix default profile like production's nix-seed does;
 #     devenv is deliberately NOT in worker/Dockerfile. Bumping the pin busts
 #     the store cache (the key carries it).
@@ -104,7 +107,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: .envint-cache
-          key: envint-store-${{ runner.os }}-devenv-nixpkgs-c555305-${{ hashFiles('testdata/environments/**') }}
+          key: envint-store-${{ runner.os }}-devenv-nixpkgs-7fe86dc-${{ hashFiles('testdata/environments/**') }}
 
       - name: seed /nix and /toolchains (nix-seed shape)
         if: steps.store_cache.outputs.cache-hit != 'true'
@@ -138,7 +141,7 @@ jobs:
             -v "$PWD/.envint-cache/nix:/nix" \
             -e NIX_CONFIG \
             docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470 \
-            sh -ec 'nix profile install --profile /nix/var/nix/profiles/default github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#devenv && devenv version && chown -R 10001:10001 /nix'
+            sh -ec 'nix profile install --profile /nix/var/nix/profiles/default github:NixOS/nixpkgs/7fe86dc9cab5a071e7f07479103879edb53d5a20#devenv && devenv version && chown -R 10001:10001 /nix'
           sudo chown -R 10001:10001 .envint-cache/toolchains
       - name: save toolchain store cache
         if: steps.store_cache.outputs.cache-hit != 'true'
