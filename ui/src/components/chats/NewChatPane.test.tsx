@@ -34,13 +34,26 @@ const recentItems: ConversationSummary[] = Array.from({ length: 6 }, (_, i) => (
   last_agent_line: `Last line ${i + 1}`,
 }));
 
-function renderNewChat(scope: string | null, items: ConversationSummary[] = recentItems) {
+const repoFixture = (name: string) => ({
+  id: `01987a79-aaaa-7000-8000-${name}`,
+  project_id: projectFixture.id,
+  name,
+  git_url: `https://github.com/example/${name}.git`,
+  default_branch: "main",
+  created_at: "2026-10-14T15:00:00Z",
+});
+
+function renderNewChat(
+  scope: string | null,
+  items: ConversationSummary[] = recentItems,
+  repos: unknown[] = [],
+) {
   const createdConv = { ...conversationFixture, id: "new-conv-1" };
   const routes: RouteStub[] = [
     { path: "/api/v1/me", body: meFixture },
     { path: "/api/v1/projects", body: { items: [projectFixture] } },
     { path: "/api/v1/agent-profiles", body: { items: [claudeProfile] } },
-    { path: `/api/v1/projects/${projectFixture.id}/repos`, body: { items: [] } },
+    { path: `/api/v1/projects/${projectFixture.id}/repos`, body: { items: repos } },
     { path: "/api/v1/conversations", method: "GET", body: { items, next_cursor: null } },
     { path: `/api/v1/projects/${projectFixture.id}/conversations`, method: "GET", body: { items } },
     {
@@ -218,6 +231,59 @@ describe("NewChatPane", () => {
     renderNewChat(null, []);
     await screen.findByTestId("new-chat-project-chip");
     expect(screen.queryByTestId("chat-new-project-fixed")).toBeNull();
+  });
+});
+
+describe("the repository chip", () => {
+  const postBody = (requests: ReturnType<typeof requestsTo>) =>
+    JSON.parse(
+      requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0].body!,
+    );
+
+  it("shows the chip for a single repository, preselected, and sends its name", async () => {
+    const { requests } = renderNewChat(null, [], [repoFixture("api")]);
+
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    await waitFor(() => expect(chip.textContent).toContain("api"));
+    expect(chip.textContent).toContain("api");
+
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), {
+      target: { value: "Fix the flaky test" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    expect(postBody(requests).repository).toBe("api");
+  });
+
+  it('keeps the menu\'s "Whole project" row and sends no repository with two', async () => {
+    const { requests } = renderNewChat(null, [], [repoFixture("api"), repoFixture("web")]);
+
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    await waitFor(() => expect(chip.textContent).toContain("Whole project"));
+
+    fireEvent.click(screen.getByTestId("new-chat-repo-chip"));
+    expect(await screen.findByTestId("new-chat-repo-all")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), {
+      target: { value: "Bump the api client" },
+    });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    expect(postBody(requests)).not.toHaveProperty("repository");
+  });
+
+  it("shows no chip at all for a project with no repositories", async () => {
+    renderNewChat(null, [], []);
+    await screen.findByTestId("new-chat-prompt-send");
+    expect(screen.queryByTestId("new-chat-repo-chip")).toBeNull();
   });
 });
 

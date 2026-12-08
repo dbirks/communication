@@ -14,10 +14,11 @@
  * In All scope the box carries a project chip (IconFolder + the project
  * name) opening a ds `Menu` of `useProjects()`, and starts on the most
  * recently used project (localStorage key `communication.home.project`). In
- * a project scope (`projectId` given) the chip is fixed and not shown. When
- * the chosen project has more than one repository a repository chip joins
- * it; its default is the dialog's default — no repository — and picking one
- * sends its name in the create body.
+ * a project scope (`projectId` given) the chip is fixed and not shown. The
+ * chosen project's repositories add a repository chip as soon as there is at
+ * least one: exactly one is preselected and sent in the create body, two or
+ * more start on the chip's "No repository" row, and picking a row sends its
+ * name.
  *
  * The agent chip starts on `pickDefaultAgent` (ADR-0086): this person's stored
  * choice for the project, else the project's own default agent, else the first
@@ -26,7 +27,7 @@
  * With no projects at all the box is disabled and the footer says so with a
  * link to Manage → Projects.
  */
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { IconFolder, IconPackage, IconRobot } from "@tabler/icons-react";
 import {
@@ -118,6 +119,21 @@ export function HomePrompt({ projectId, placeholder, extraChips }: HomePromptPro
   const repos = reposQuery.data?.items ?? [];
   const chosenRepo =
     repository && repos.some((repo) => repo.name === repository) ? repository : null;
+  // The repository rule, shared with the New chat pane: exactly one
+  // repository is preselected, two or more start on none. The list can land
+  // after the project is chosen, so the default is applied when it arrives —
+  // never over a pick this person made here.
+  const defaultRepo = repos.length === 1 ? repos[0].name : null;
+  const repoPickedByUser = useRef(false);
+  const repoScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (repoScope.current !== selectedId) {
+      repoScope.current = selectedId;
+      repoPickedByUser.current = false;
+      setRepository(null);
+    }
+    if (selectedId && !repoPickedByUser.current) setRepository(defaultRepo);
+  }, [selectedId, defaultRepo]);
 
   const create = useCreateConversation(selectedId);
   const noProjects = projectsQuery.isSuccess && projects.length === 0;
@@ -215,7 +231,7 @@ export function HomePrompt({ projectId, placeholder, extraChips }: HomePromptPro
                 />
               </>
             )}
-            {chosenRepo || repos.length > 1 ? (
+            {chosenRepo || repos.length > 0 ? (
               <>
                 <PromptChip
                   buttonRef={repoRef}
@@ -245,6 +261,7 @@ export function HomePrompt({ projectId, placeholder, extraChips }: HomePromptPro
                       checked: chosenRepo === null,
                       testId: "home-prompt-repository-option-",
                       onSelect: () => {
+                        repoPickedByUser.current = true;
                         setRepository(null);
                         setRepoMenuOpen(false);
                       },
@@ -255,6 +272,7 @@ export function HomePrompt({ projectId, placeholder, extraChips }: HomePromptPro
                       checked: repo.name === chosenRepo,
                       testId: `home-prompt-repository-option-${repo.name}`,
                       onSelect: () => {
+                        repoPickedByUser.current = true;
                         setRepository(repo.name);
                         setRepoMenuOpen(false);
                       },

@@ -6,16 +6,18 @@
  * prints, so the two entry points ask for the same thing.
  *
  * Uses PromptBox with project picker (in a project scope the project is a
- * fact, so a fixed, disabled chip replaces the picker), repository chip (when
- * the selected project has > 1 repository), and AgentPicker. Creates the
- * conversation with its first prompt and navigates to the new thread.
+ * fact, so a fixed, disabled chip replaces the picker), repository chip (as
+ * soon as the selected project has at least one repository: one repository is
+ * preselected, two or more start on "Whole project", none shows no chip),
+ * and AgentPicker. Creates the conversation with its first prompt and
+ * navigates to the new thread.
  *
  * The agent chip starts on `pickDefaultAgent` (ADR-0086) — the choice stored
  * for this project, else the project's default agent, else the first profile —
  * and a profile picked here is stored the same way the Home box stores it, so
  * the two boxes remember one choice instead of two.
  */
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   IconArrowBackUp,
@@ -99,6 +101,22 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
 
   const repositories = useRepositories(activeProjectId);
   const repoItems = repositories.data?.items ?? [];
+  // The repository rule: exactly one repository is preselected (the chip
+  // reads its name and the create body carries it), two or more start on
+  // "Whole project". The repositories can land after the project is picked,
+  // so the default is applied when the list arrives — but never over a pick
+  // the user made here.
+  const defaultRepo = repoItems.length === 1 ? repoItems[0].name : null;
+  const repoPickedByUser = useRef(false);
+  const repoProject = useRef<string | null>(null);
+  useEffect(() => {
+    if (repoProject.current !== activeProjectId) {
+      repoProject.current = activeProjectId;
+      repoPickedByUser.current = false;
+      setSelectedRepo(null);
+    }
+    if (activeProjectId && !repoPickedByUser.current) setSelectedRepo(defaultRepo);
+  }, [activeProjectId, defaultRepo]);
 
   const profileItems = profiles.data?.items ?? [];
   // ADR-0086's one preselect order, shared with the Home prompt box: an
@@ -158,6 +176,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
       checked: selectedRepo === null,
       testId: "new-chat-repo-all",
       onSelect: () => {
+        repoPickedByUser.current = true;
         setSelectedRepo(null);
         setRepoMenuOpen(false);
       },
@@ -168,6 +187,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
       checked: selectedRepo === repo.name,
       testId: `new-chat-repo-${repo.id}`,
       onSelect: () => {
+        repoPickedByUser.current = true;
         setSelectedRepo(repo.name);
         setRepoMenuOpen(false);
       },
@@ -241,7 +261,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
           />
         </span>
       )}
-      {repoItems.length > 1 ? (
+      {repoItems.length > 0 ? (
         <span className="relative inline-flex max-w-full">
           <PromptChip
             buttonRef={repoTriggerRef}

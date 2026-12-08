@@ -219,11 +219,47 @@ describe("HomePrompt (All scope)", () => {
     expect(footer.querySelector("a")?.getAttribute("href")).toBe("/manage/projects");
   });
 
-  it("shows the repository chip only when the project has more than one, and sends the chosen name", async () => {
+  it("shows the repository chip for more than one repository and starts on none", async () => {
     renderPrompt(baseRoutes([projectFixture], [repoFixture("api"), repoFixture("web")]));
     const chip = await screen.findByTestId("home-prompt-repository");
-    // The dialog's default: no repository bound; the list settles a beat later.
+    // Two repositories: no default binding; the list settles a beat later.
     await waitFor(() => expect(chip.textContent).toBe("No repository"));
+  });
+
+  it("preselects the only repository and shows the chip for a single one", async () => {
+    const { requests } = renderPrompt([
+      ...baseRoutes([projectFixture], [repoFixture("api")]),
+      {
+        path: `/api/v1/projects/${projectFixture.id}/conversations`,
+        method: "POST",
+        body: conversationFixture,
+      },
+    ]);
+
+    const chip = await screen.findByTestId("home-prompt-repository");
+    await waitFor(() => expect(chip.textContent).toBe("api"));
+
+    fireEvent.change(await screen.findByTestId("home-prompt-input"), {
+      target: { value: "Fix the flaky test" },
+    });
+    fireEvent.click(screen.getByTestId("home-prompt-send"));
+
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST").length,
+      ).toBe(1),
+    );
+    const body = JSON.parse(
+      requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0].body ??
+        "{}",
+    );
+    expect(body.repository).toBe("api");
+  });
+
+  it("shows no repository chip at all when the project has none", async () => {
+    renderPrompt(baseRoutes([projectFixture], []));
+    await screen.findByTestId("home-prompt-project");
+    expect(screen.queryByTestId("home-prompt-repository")).toBeNull();
   });
 
   it("sends the picked repository in the create body", async () => {
