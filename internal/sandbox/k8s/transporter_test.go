@@ -63,7 +63,7 @@ type fakeCall struct {
 	command   []string
 }
 
-func (f *fakeExecutors) NewExecutor(_ context.Context, namespace, pod string, command []string) (remotecommand.Executor, error) {
+func (f *fakeExecutors) NewExecutor(_ context.Context, namespace, pod string, command []string, _ bool) (remotecommand.Executor, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, fakeCall{namespace: namespace, pod: pod, command: append([]string(nil), command...)})
 	f.mu.Unlock()
@@ -635,9 +635,21 @@ func TestExecRequestURLCarriesNoLaunchValue(t *testing.T) {
 		t.Fatalf("rest client for the exec url: %v", err)
 	}
 	factory := &RESTExecutors{Client: clientsetWithRESTClient{Interface: fx.client, rc: rc}, RESTConfig: &rest.Config{Host: "http://127.0.0.1:8080"}}
-	rawURL, err := factory.ExecRequestURL("communication-agents", "att-9f2c4d6e-1a2b-4c", cmd)
+	rawURL, err := factory.ExecRequestURL("communication-agents", "att-9f2c4d6e-1a2b-4c", cmd, true)
 	if err != nil {
 		t.Fatalf("ExecRequestURL: %v", err)
+	}
+	// The probe streams no stdin, so its exec must not ask for one: over SPDY
+	// a requested stdin that never opens hangs the exec (kind's chat pod).
+	probeURL, err := factory.ExecRequestURL("communication-agents", "att-9f2c4d6e-1a2b-4c", VerifyCommand, false)
+	if err != nil {
+		t.Fatalf("ExecRequestURL (probe): %v", err)
+	}
+	if strings.Contains(probeURL, "stdin=true") {
+		t.Errorf("the probe exec requests stdin: %s", probeURL)
+	}
+	if !strings.Contains(rawURL, "stdin=true") {
+		t.Errorf("the session exec does not request stdin: %s", rawURL)
 	}
 	decoded := rawURL
 	if unescaped, err := url.QueryUnescape(rawURL); err == nil {

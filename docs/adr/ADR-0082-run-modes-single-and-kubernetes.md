@@ -59,7 +59,7 @@ Pods do not exist at all. The worker execs the adapter locally (`internal/agent/
    - No value ever appears in a pod spec, env value or argv.
 6. **RBAC.** The worker gets a namespaced `Role` in `agentNamespace` and nothing cluster-wide:
    - `pods` create, get, list, watch, delete
-   - `pods/exec` create
+   - `pods/exec` create, get (client-go's WebSocket exec is a GET upgrade; without `get` it falls back to SPDY)
    - `pods/log` get
    - `secrets` create, get, patch (adopting the Secret by ownerReference once the pod exists), delete
    - `events` list

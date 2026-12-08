@@ -180,7 +180,10 @@ func (c Config) Validate() error {
 // This is the seam that makes the transporter testable without a cluster: the
 // tests inject an echo executor, the worker injects the REST one.
 type ExecutorFactory interface {
-	NewExecutor(ctx context.Context, namespace, pod string, command []string) (remotecommand.Executor, error)
+	// stdin says whether the exec carries a stdin stream: only when the caller
+	// streams one. Requesting stdin without sending it hangs an SPDY exec — the
+	// kubelet waits for a stream that never comes (kind's chat pod probe).
+	NewExecutor(ctx context.Context, namespace, pod string, command []string, stdin bool) (remotecommand.Executor, error)
 }
 
 // RESTExecutors is the production ExecutorFactory: WebSocket exec with the SPDY
@@ -195,14 +198,14 @@ var _ ExecutorFactory = (*RESTExecutors)(nil)
 
 // NewExecutor builds `POST /api/v1/namespaces/<ns>/pods/<pod>/exec?...` for the
 // agent container. The options are supplied per StreamWithContext call, so no
-// two execs ever share a stream. Stdin is requested on every exec including the
-// probe: `communication pod-verify` never reads it, and an exec that opens a
-// stream it does not copy is how client-go itself models "no input".
-func (f *RESTExecutors) NewExecutor(_ context.Context, namespace, pod string, command []string) (remotecommand.Executor, error) {
+// two execs ever share a stream. Stdin is requested only when the caller streams
+// one: the probe asks for none, because over SPDY a requested stdin that is never
+// opened makes the kubelet wait for it and the exec hangs (kind, chat pod probe).
+func (f *RESTExecutors) NewExecutor(_ context.Context, namespace, pod string, command []string, stdin bool) (remotecommand.Executor, error) {
 	if f.Client == nil || f.RESTConfig == nil {
 		return nil, errors.New("sandbox/k8s: no clientset or rest config to exec through")
 	}
-	u, err := f.ExecRequestURL(namespace, pod, command)
+	u, err := f.ExecRequestURL(namespace, pod, command, stdin)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +232,7 @@ func (f *RESTExecutors) NewExecutor(_ context.Context, namespace, pod string, co
 // a statement about THIS string as much as about the argv (ADR-0082 Decision 6).
 // Building it here, once, is what lets a test assert on the whole request instead
 // of on SessionCommand's output alone.
-func (f *RESTExecutors) ExecRequestURL(namespace, pod string, command []string) (string, error) {
+func (f *RESTExecutors) ExecRequestURL(namespace, pod string, command []string, stdin bool) (string, error) {
 	if f.Client == nil {
 		return "", errors.New("sandbox/k8s: no clientset to exec through")
 	}
@@ -241,7 +244,7 @@ func (f *RESTExecutors) ExecRequestURL(namespace, pod string, command []string) 
 		VersionedParams(&corev1.PodExecOptions{
 			Container: ContainerName,
 			Command:   command,
-			Stdin:     true,
+			Stdin:     stdin,
 			Stdout:    true,
 			Stderr:    true,
 			TTY:       false,
@@ -575,7 +578,7 @@ func (t *PodTransporter) verifyPod(ctx context.Context, cfg Config, pod string) 
 
 // streamToPod runs one exec to completion.
 func (t *PodTransporter) streamToPod(ctx context.Context, namespace, pod string, command []string, opts remotecommand.StreamOptions) error {
-	executor, err := t.Executors.NewExecutor(ctx, namespace, pod, command)
+	executor, err := t.Executors.NewExecutor(ctx, namespace, pod, command, opts.Stdin != nil)
 	if err != nil {
 		return err
 	}

@@ -33,7 +33,9 @@ rules:
   # ACP rides the exec's stdin/stdout (research § 2.2 shape A).
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["create"]
+    # get: client-go's WebSocket exec opens with a GET upgrade, authorized as
+    # `get`; without it the executor silently falls back to SPDY.
+    verbs: ["create", "get"]
   # The stderr tail on a launch failure.
   - apiGroups: [""]
     resources: ["pods/log"]
