@@ -33,8 +33,11 @@ function chatRowStatus(
 ): { text: string; className: string } | null {
   const detail = queryClient.getQueryData<Conversation>(queryKeys.conversation(conversation.id));
 
+  // The summary's own flag covers every row; the cached detail only adds
+  // freshness for the chat that is open.
   const hasPendingPermission =
-    (detail?.pending_permissions ?? []).some((p) => p.status === "pending") &&
+    (conversation.pending_permission === true ||
+      (detail?.pending_permissions ?? []).some((p) => p.status === "pending")) &&
     conversation.control.kind === "human" &&
     (!meId || conversation.control.user_id === meId);
 

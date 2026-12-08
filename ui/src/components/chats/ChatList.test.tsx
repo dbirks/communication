@@ -147,6 +147,13 @@ describe("ChatList", () => {
     expect(screen.queryByTestId("chat-row-status-chat-c")).toBeNull();
   });
 
+  it("badges '! you' from the summary's pending_permission with no cached detail", async () => {
+    const pendingC: ConversationSummary = { ...chatC, pending_permission: true };
+    renderChatList({ scope: null, items: [chatA, pendingC] });
+    await screen.findByTestId("chat-row-chat-c");
+    expect(screen.getByTestId("chat-row-status-chat-c").textContent).toBe("! you");
+  });
+
   it("marks the selected row with aria-current='page' and accent-wash background", async () => {
     renderChatList({ scope: null, selectedId: "chat-a", items: [chatA, chatB] });
     const rowA = await screen.findByTestId("chat-row-chat-a");
