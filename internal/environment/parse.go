@@ -41,13 +41,18 @@ var envDenylist = map[string]bool{
 	// chat 01a2562d), and it only names the store path the agent already
 	// reads.
 	"SOURCE_DATE_EPOCH": true,
-	"IN_NIX_SHELL":      true,
-	"builder":           true,
-	"out":               true,
-	"outputs":           true,
-	"stdenv":            true,
-	"shellHook":         true,
-	"phases":            true,
+	// The cc-wrapper's build-purity check reads NIX_BUILD_TOP, which only a
+	// nix build sets: in a dev shell it aborts cgo ("NIX_BUILD_TOP: unbound
+	// variable", production chat 01a2564d). The check is a build-sandbox
+	// concern, so the agent's environment does not turn it on.
+	"NIX_ENFORCE_PURITY": true,
+	"IN_NIX_SHELL":       true,
+	"builder":            true,
+	"out":                true,
+	"outputs":            true,
+	"stdenv":             true,
+	"shellHook":          true,
+	"phases":             true,
 	// Loader, shell-startup, proxy and git hooks: a repository must not be
 	// able to inject code into the agent's processes or route around the
 	// sandbox's egress proxy through its environment file.
