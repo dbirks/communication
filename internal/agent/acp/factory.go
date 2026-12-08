@@ -99,5 +99,8 @@ func (f *Factory) NewSession(ctx context.Context, req domain.SessionRequest) (do
 		LoadSessionID:   req.LoadSessionID,
 		Decider:         req.Decider,
 		LauncherVersion: l.Version,
+		// The profile's pinned model rides the context (WithModel), the same
+		// way the launch plan does: domain.SessionRequest stays unchanged.
+		Model: modelFromContext(ctx),
 	})
 }

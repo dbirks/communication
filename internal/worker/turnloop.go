@@ -727,6 +727,11 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		if err != nil {
 			return nil, err
 		}
+		// ADR-0068's model axis, from the profile revision the conversation is
+		// pinned to: the session setup offers it to the harness through the
+		// same context carrier the launch plan uses. "" means the profile
+		// names no model, and the harness runs its default.
+		ctx = acp.WithModel(ctx, unit.Profile.Model)
 	}
 
 	sess, err := l.spawn.NewSession(ctx, req)
@@ -735,6 +740,14 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// failure: say which component refused, in words a reader cannot
 		// mistake for the repository's git address (launchfailure.go).
 		return nil, describeLaunchFailure(c.LauncherID, err)
+	}
+	// The profile pinned a model the harness does not offer (or refused to
+	// switch to): the turn runs, but the transcript says so — the same system
+	// notice shape a workspace note takes, never agent text.
+	if mn, ok := sess.(modelNotifier); ok {
+		if text := mn.ModelNotice(); text != "" {
+			notices = append(notices, turnNotice{kind: noticeKindModelUnavailable, text: text})
+		}
 	}
 	info := sess.Info()
 

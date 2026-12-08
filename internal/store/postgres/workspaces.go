@@ -534,11 +534,12 @@ func (p *ProfileReader) ProfileFor(ctx context.Context, conversationID string) (
 		SELECT ap.id::text, ap.launcher_id, ap.workspace_mode,
 		       ap.sandbox_enforcement, ap.commit_granted,
 		       ap.apm_package_ref, ap.apm_target, ap.apm_lock_digest,
-		       ap.organization_id::text, ap.apm_collections
+		       ap.organization_id::text, ap.apm_collections,
+		       COALESCE(ap.model, '')
 		FROM conversations c JOIN agent_profiles ap ON ap.id = c.agent_profile_id
 		WHERE c.id = $1::uuid`, conversationID).
 		Scan(&out.AgentProfileID, &out.LauncherID, &workspaceMode,
-			&enforcement, &out.CommitGranted, &apmRef, &apmTarget, &apmLockDigest, &orgID, &collections)
+			&enforcement, &out.CommitGranted, &apmRef, &apmTarget, &apmLockDigest, &orgID, &collections, &out.Model)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return worker.ProfileAxes{}, fmt.Errorf("postgres: conversation %s has no readable agent profile", conversationID)
 	}

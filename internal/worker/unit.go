@@ -136,11 +136,17 @@ type AgentSandbox interface {
 // axis is worker-side execution detail the domain vocabulary has no reason to
 // carry.
 type ProfileAxes struct {
-	AgentProfileID     string
-	Revision           int
-	LauncherID         string
-	WorkspaceMode      string
-	CommitGranted      bool
+	AgentProfileID string
+	Revision       int
+	LauncherID     string
+	WorkspaceMode  string
+	CommitGranted  bool
+	// Model is the profile's pinned model (agent_profiles.model, ADR-0068); ""
+	// means the profile names none and the harness runs its default. The turn's
+	// session setup offers it to the harness (internal/agent/acp: a harness
+	// that offers no matching model option keeps its default and the worker
+	// journals that as a conversation notice).
+	Model              string
 	SandboxEnforcement domain.EnforcementMode
 	APMPackageRef      string
 	APMTarget          string

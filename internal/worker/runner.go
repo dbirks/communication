@@ -24,6 +24,22 @@ type turnNotice struct {
 	text string
 }
 
+// noticeKindModelUnavailable tags the conversation.notice row that records the
+// profile's pinned model not reaching the harness (the harness offers no
+// matching model option, or refused the switch). It is a transcript label, not
+// an event type: the row stays a conversation.notice. The constant lives here
+// rather than in events because the transcript renders an unknown kind as a
+// plain notice, never as an error.
+const noticeKindModelUnavailable = "model_unavailable"
+
+// modelNotifier is optionally implemented by agent session handles that were
+// asked to pin a model and found the harness does not offer it
+// (internal/agent/acp's handle). The worker reaches it by type assertion so
+// domain.AgentSession stays unchanged.
+type modelNotifier interface {
+	ModelNotice() string
+}
+
 // runningTurn is one claimed turn in flight. It owns the cancel signal that
 // unblocks everything (prompt, renewal, permission bridge) and the flags
 // that decide the honest terminal state.

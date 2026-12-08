@@ -306,6 +306,11 @@ type fakeSession struct {
 	events chan domain.ConversationEvent
 	info   domain.SessionInfo
 
+	// modelNotice is what ModelNotice reports: a session that pinned a model
+	// the harness does not offer answers non-empty here (the turnloop journals
+	// it as a model_unavailable conversation notice).
+	modelNotice string
+
 	promptFn func(ctx context.Context, s *fakeSession) (domain.StopReason, error)
 
 	decider domain.PermissionDecider
@@ -334,6 +339,10 @@ func newFakeSession(info domain.SessionInfo) *fakeSession {
 }
 
 func (s *fakeSession) Info() domain.SessionInfo { return s.info }
+
+// ModelNotice implements the optional notifier the turnloop type-asserts
+// (internal/agent/acp's handle is the real implementer).
+func (s *fakeSession) ModelNotice() string { return s.modelNotice }
 
 // promptTexts records every prompt text the loop actually sent (ADR-0072:
 // the agent-mail preamble rides the wire but never the journal).
@@ -1253,6 +1262,46 @@ func TestWorkspaceNotesLandInTranscript(t *testing.T) {
 	for _, ev := range st.snapshotAppends() {
 		if p, ok := ev.Payload.(events.MessageAgentPayload); ok && strings.Contains(p.Text, "clone of x failed") {
 			t.Errorf("workspace note journalled as an agent message chunk: %q", p.Text)
+		}
+	}
+}
+
+// TestModelUnavailableNoticeLandsInTranscript proves the ADR-0068 gap's
+// report: when the harness does not offer the profile's pinned model, the
+// turn still runs and the transcript carries one model_unavailable system
+// notice — never agent text, never a failed turn.
+func TestModelUnavailableNoticeLandsInTranscript(t *testing.T) {
+	st := newFakeStore()
+	st.claims = []worker.Claim{testClaim2(t, "deny")}
+	sess := newFakeSession(domain.SessionInfo{})
+	sess.modelNotice = "this agent does not offer model gpt-5; it runs its default"
+	sess.promptFn = func(context.Context, *fakeSession) (domain.StopReason, error) {
+		return domain.StopEndTurn, nil
+	}
+	ff := &fakeFactory{sessions: []*fakeSession{sess}}
+	l, err := worker.NewTurnLoop(fastCfg(), st, ff, &fakeWork{dir: t.TempDir()},
+		func() string { return "worker-1" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	startLoop(t, l)
+	recv(t, st.finishing, "finish")
+	found := false
+	for _, ev := range st.snapshotAppends() {
+		p, ok := ev.Payload.(events.NoticePayload)
+		if !ok {
+			continue
+		}
+		if p.Kind == "model_unavailable" && strings.Contains(p.Text, "does not offer model gpt-5") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the missing-model line never reached the transcript as a model_unavailable notice")
+	}
+	for _, ev := range st.snapshotAppends() {
+		if p, ok := ev.Payload.(events.MessageAgentPayload); ok && strings.Contains(p.Text, "does not offer model") {
+			t.Errorf("model notice journalled as an agent message chunk: %q", p.Text)
 		}
 	}
 }

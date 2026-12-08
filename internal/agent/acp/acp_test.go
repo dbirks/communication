@@ -50,6 +50,14 @@ type fakeAgent struct {
 	permResponses []acp.RequestPermissionResponse
 	promptFn      func(ctx context.Context, f *fakeAgent) (acp.PromptResponse, error)
 
+	// sessionConfigOptions is what session/new and session/load answer as the
+	// session's config options; setConfigCalls records every
+	// session/set_config_option the client sent; setConfigErr makes that call
+	// fail (modeloption_test.go).
+	sessionConfigOptions []acp.SessionConfigOption
+	setConfigCalls       []acp.SetSessionConfigOptionRequest
+	setConfigErr         error
+
 	advertiseLoad    bool
 	advertiseAddDirs bool
 
@@ -82,8 +90,9 @@ func (f *fakeAgent) Initialize(_ context.Context, p acp.InitializeRequest) (acp.
 func (f *fakeAgent) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	f.mu.Lock()
 	f.lastNew = p
+	opts := f.sessionConfigOptions
 	f.mu.Unlock()
-	return acp.NewSessionResponse{SessionId: acp.SessionId(fakeSessionID)}, nil
+	return acp.NewSessionResponse{SessionId: acp.SessionId(fakeSessionID), ConfigOptions: opts}, nil
 }
 
 func (f *fakeAgent) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
@@ -126,8 +135,16 @@ func (f *fakeAgent) ListSessions(_ context.Context, _ acp.ListSessionsRequest) (
 func (f *fakeAgent) ResumeSession(_ context.Context, _ acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
 	return acp.ResumeSessionResponse{}, acp.NewMethodNotFound("session/resume")
 }
-func (f *fakeAgent) SetSessionConfigOption(_ context.Context, _ acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	return acp.SetSessionConfigOptionResponse{}, acp.NewMethodNotFound("session/set_config_option")
+func (f *fakeAgent) SetSessionConfigOption(_ context.Context, p acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	f.mu.Lock()
+	if f.setConfigErr != nil {
+		f.mu.Unlock()
+		return acp.SetSessionConfigOptionResponse{}, f.setConfigErr
+	}
+	f.setConfigCalls = append(f.setConfigCalls, p)
+	opts := f.sessionConfigOptions
+	f.mu.Unlock()
+	return acp.SetSessionConfigOptionResponse{ConfigOptions: opts}, nil
 }
 func (f *fakeAgent) SetSessionMode(_ context.Context, p acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
 	f.mu.Lock()
@@ -145,7 +162,7 @@ func (f *fakeAgent) LoadSession(_ context.Context, p acp.LoadSessionRequest) (ac
 		return acp.LoadSessionResponse{}, f.loadErr
 	}
 	f.lastLoad = string(p.SessionId)
-	return acp.LoadSessionResponse{}, nil
+	return acp.LoadSessionResponse{ConfigOptions: f.sessionConfigOptions}, nil
 }
 func (f *fakeAgent) UnstableDidChangeDocument(_ context.Context, _ acp.UnstableDidChangeDocumentNotification) error {
 	return acp.NewMethodNotFound("text_document/did_change")

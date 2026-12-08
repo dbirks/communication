@@ -32,6 +32,12 @@ type handle struct {
 	protocolVersion int
 	loadSession     bool
 
+	// modelNotice records why the profile's model could not be pinned (the
+	// harness offers no matching model option, or refused the switch). It is
+	// read by the worker after the handshake and journalled as a
+	// conversation notice; "" means the model was applied or never asked for.
+	modelNotice string
+
 	// decider, when set, answers session/request_permission by callback
 	// (the worker's durable human bridge) instead of the static policy.
 	decider domain.PermissionDecider
@@ -138,6 +144,13 @@ type StartOptions struct {
 	// LauncherVersion is recorded verbatim into Info for the binding row;
 	// the caller resolved it from the launcher registry.
 	LauncherVersion string
+	// Model is the profile's pinned model (agent_profiles.model, ADR-0068).
+	// When non-empty, the handshake looks for the harness's model config
+	// option in the session/new or session/load answer and selects the
+	// profile's model through session/set_config_option. A harness that
+	// offers no matching option does NOT fail the turn: ModelNotice() reports
+	// why, and the worker journals it as a conversation notice.
+	Model string
 }
 
 // handshake performs initialize + session/new (or session/load) and records
@@ -170,9 +183,10 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 	}
 
 	origin := "new"
+	var configOptions []acp.SessionConfigOption
 	switch {
 	case opts.LoadSessionID != "" && h.loadSession:
-		_, err := h.conn.LoadSession(ctx, acp.LoadSessionRequest{
+		loadResp, err := h.conn.LoadSession(ctx, acp.LoadSessionRequest{
 			Cwd:        spec.WorkDir,
 			McpServers: []acp.McpServer{},
 			SessionId:  acp.SessionId(opts.LoadSessionID),
@@ -180,6 +194,7 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 		if err == nil {
 			h.sessionID = opts.LoadSessionID
 			origin = "resumed"
+			configOptions = loadResp.ConfigOptions
 		} else {
 			// A failed resume is a new session, visibly — never a silent
 			// claim of restoration (ADR-0016 §6).
@@ -192,6 +207,7 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 				return fmt.Errorf("acp: session/new (after failed session/load): %w", err)
 			}
 			h.sessionID = string(resp.SessionId)
+			configOptions = resp.ConfigOptions
 		}
 	default:
 		sessionResp, err := h.conn.NewSession(ctx, newReq)
@@ -199,6 +215,11 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 			return fmt.Errorf("acp: session/new: %w", err)
 		}
 		h.sessionID = string(sessionResp.SessionId)
+		configOptions = sessionResp.ConfigOptions
+	}
+
+	if opts.Model != "" {
+		h.applyModelOption(ctx, configOptions, opts.Model)
 	}
 
 	if opts.ModeID != "" {

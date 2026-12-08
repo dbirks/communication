@@ -683,3 +683,64 @@ func TestAgentProfileCreateWritesResolvedLaunchAxes(t *testing.T) {
 		}
 	})
 }
+
+// TestProfileForCarriesTheProfileModel is the worker-read side of ADR-0068's
+// model column: the pin a profile carries must reach the worker's ProfileAxes
+// (the axis the session setup offers to the harness), and a profile that names
+// no model must read back as "" — the honest harness default, never a missing
+// read (migration 00023: NULL and "" mean the same thing).
+func TestProfileForCarriesTheProfileModel(t *testing.T) {
+	f := profWSetup(t)
+	ctx := testCtx(t)
+
+	prof, err := f.api.CreateAgentProfile(ctx, f.caller(f.alice, true),
+		api.AgentProfileCreateInput{Name: f.profWName("model-pin"), LauncherID: "claude", Model: "claude-sonnet-4-5"})
+	if err != nil {
+		t.Fatalf("create profile with model: %v", err)
+	}
+	chat, err := f.store.CreateConversation(ctx,
+		Caller{UserID: f.alice, OrganizationID: f.orgID, IsOrgAdmin: true},
+		f.project, prof.ID, "profw model pinning", "", "")
+	if err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	// Registered now so it runs FIRST (t.Cleanup is LIFO): the conversation
+	// holds the FK that would block profWSetup's profile delete.
+	t.Cleanup(func() {
+		bg := context.Background()
+		for _, q := range []string{
+			"DELETE FROM outbox WHERE global_seq IN (SELECT global_seq FROM domain_events WHERE conversation_id = $1::uuid)",
+			"DELETE FROM domain_events WHERE conversation_id = $1::uuid",
+			"DELETE FROM conversation_control WHERE conversation_id = $1::uuid",
+			"DELETE FROM conversation_turns WHERE conversation_id = $1::uuid",
+			"DELETE FROM conversations WHERE id = $1::uuid",
+		} {
+			if _, err := f.pool.Exec(bg, q, chat.ID); err != nil {
+				t.Errorf("conversation cleanup: %v", err)
+			}
+		}
+	})
+
+	reader := &ProfileReader{Pool: f.pool}
+	axes, err := reader.ProfileFor(ctx, chat.ID)
+	if err != nil {
+		t.Fatalf("ProfileFor: %v", err)
+	}
+	if axes.Model != "claude-sonnet-4-5" {
+		t.Errorf("axes.Model = %q, want the profile's pin claude-sonnet-4-5", axes.Model)
+	}
+
+	// The same row behind the API's back with the model removed: the read must
+	// answer "" (harness default), not an error and not a stale pin.
+	if _, err := f.pool.Exec(ctx,
+		`UPDATE agent_profiles SET model = NULL WHERE id = $1::uuid`, prof.ID); err != nil {
+		t.Fatalf("clear model behind the API's back: %v", err)
+	}
+	axes, err = reader.ProfileFor(ctx, chat.ID)
+	if err != nil {
+		t.Fatalf("ProfileFor after clearing model: %v", err)
+	}
+	if axes.Model != "" {
+		t.Errorf("axes.Model = %q, want empty for a profile that names no model", axes.Model)
+	}
+}
