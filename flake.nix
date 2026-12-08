@@ -14,7 +14,10 @@
     in
     {
       devShells = forAll (pkgs: {
-        default = pkgs.mkShellNoCC {
+        # mkShell (not mkShellNoCC): stdenv's gcc is what cgo and `go test -race`
+        # need, the same invocation CI runs (production chat 01a25616:
+        # 'cgo: C compiler "gcc" not found').
+        default = pkgs.mkShell {
           packages = [ pkgs.go_1_27 pkgs.nodejs_24 pkgs.pnpm_11 pkgs.git ];
         };
       });

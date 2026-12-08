@@ -47,3 +47,13 @@ reads them can run repository code (hooks, plugin scripts, Nix evaluation), so w
 Unit (detection, precedence, parsing each tool's output); integration with real installs per kind; a malicious
 fixture per kind whose hooks try to read a secret and reach a blocked host and fail; a nightly job installing all five
 kinds; production chats printing versions per kind; `docs/compatibility/TOOLCHAINS.md` with observed rows only.
+
+## Implementation notes (2026-12-08)
+- **Agent egress from the result.** Point 3's "egress hosts the agent needs" are not read from the preparation's
+  output: that output comes from repository-influenced code. `environment.Sanitize` derives them from a fixed,
+  worker-owned table keyed by the tool names that resolved (`go` → proxy.golang.org, sum.golang.org; `node`,
+  `nodejs*`, `pnpm`, `npm`, `bun` → registry.npmjs.org; python, rust and ruby registries likewise), and the chat
+  unit's agent-turn profile adds them to its allowlist. An open network stays open and an egress-denied kind stays
+  denied. The most a lying preparation can do is add one of those public registries to its own chat. Production
+  chat 01a25616 needed this: `go test` got "host proxy.golang.org:443 is not in the allowlist" and pnpm could not
+  reach registry.npmjs.org.

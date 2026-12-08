@@ -601,7 +601,7 @@ func (u *Unit) ownProfile() (*nono.Profile, error) {
 	if id == "" {
 		id = u.WorkspaceID
 	}
-	up, err := u.svc.unitProfileFor(id)
+	up, err := u.svc.unitProfileFor(id, u.Env.EgressHosts)
 	if err != nil {
 		return nil, err
 	}
@@ -1134,12 +1134,45 @@ func (s *UnitService) ProfileDigestFor(kind string) (string, error) {
 // else the shipped default, plus any launcher's operator-configured provider
 // host) — a pi conversation turn must be able to reach its own gateway here
 // too, or the never-asks mode would launch an agent that can only egress-deny.
-func (s *UnitService) unitProfileFor(unitID string) (*unitProfile, error) {
+//
+// envHosts are the registry hosts the unit's prepared environment needs
+// (ADR-0093 point 3, environment.AgentEgressHosts: a worker-owned table keyed
+// by the tools that resolved). They widen an allowlisted agent-turn policy
+// only — an open policy needs nothing and an egress-denied kind stays denied.
+func (s *UnitService) unitProfileFor(unitID string, envHosts []string) (*unitProfile, error) {
 	net, hosts, err := agentEgressAllow(nil)
 	if err != nil {
 		return nil, err
 	}
+	net, hosts, err = withEnvEgress(s.kind(), net, hosts, envHosts)
+	if err != nil {
+		return nil, err
+	}
 	return openUnitProfile(s.PolicyDir, unitID, s.kind(), net, hosts)
+}
+
+// withEnvEgress adds a prepared environment's registry hosts to an agent-turn
+// allowlist. "" is the agent-turn default, which is allowlisted with
+// nono.DefaultEgressHosts, so it is resolved here the same way before the
+// hosts join.
+func withEnvEgress(kind string, net nono.NetworkEnforcement, hosts, envHosts []string) (nono.NetworkEnforcement, []string, error) {
+	if len(envHosts) == 0 || kind != nono.ProfileAgentTurn {
+		return net, hosts, nil
+	}
+	switch net {
+	case "":
+		if len(hosts) == 0 {
+			hosts = nono.DefaultEgressHosts()
+		}
+	case nono.NetworkAllowlisted:
+	default:
+		return net, hosts, nil
+	}
+	merged, err := nono.NormalizeEgressHosts(append(append([]string(nil), hosts...), envHosts...))
+	if err != nil {
+		return "", nil, err
+	}
+	return nono.NetworkAllowlisted, merged, nil
 }
 
 func (s *UnitService) kind() string {

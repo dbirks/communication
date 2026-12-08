@@ -245,6 +245,9 @@ func Sanitize(res Result, roots ...string) Result {
 	res.PathEntries = path
 	res.Env = env
 	res.ReadOnlyDirs = ToolchainDirs(path, roots...)
+	// Reported hosts are never trusted: the agent's registry hosts come from
+	// the worker's own table, keyed by the tools that resolved.
+	res.EgressHosts = AgentEgressHosts(res.Versions)
 	return res
 }
 
