@@ -86,6 +86,17 @@ type Config struct {
 	// from it read-only and uncoveredGrantPaths stops handing those paths a
 	// pod-private emptyDir; empty leaves the launcher's behaviour unchanged.
 	ToolchainClaim string
+	// WholeClaims is COMMUNICATION_AGENT_WHOLE_CLAIMS=1: a grant-scoped
+	// (conversation or environment) pod mounts each per-root claim it needs
+	// WHOLE instead of one subPath per grant, and nono's Landlock grants inside
+	// the pod are what confine the agent to its own chat's paths. It exists
+	// for platforms whose kubelet resolves subPaths in a mount namespace that
+	// is not the host's: on Talos the kubelet runs in its own container, so a
+	// subPath of a hostPath PV lands in the kubelet container's filesystem,
+	// and production's chat pods saw empty directories (chat 01a255c5, "nono:
+	// profile file not found"). Whole-volume mounts are resolved by the
+	// container runtime on the host and see the worker's real tree.
+	WholeClaims bool
 	// ClaimPaths are this worker's roots that live on Claim (workspace root,
 	// repos root, policy dir). They are mounted at the same absolute paths.
 	ClaimPaths []string
@@ -948,7 +959,36 @@ func claimGrantMountsFor(plan acp.LaunchPlan, cfg Config) ([]ClaimMount, error) 
 		})
 		kept = append(kept, p)
 	}
+	if cfg.WholeClaims && perRoot {
+		return wholeRootMounts(mounts, claimPaths), nil
+	}
 	return mounts, nil
+}
+
+// wholeRootMounts collapses grant-scoped mounts onto the per-root claims that
+// serve them, each mounted whole at its root (Config.WholeClaims). A root is
+// writable when any grant under it is.
+func wholeRootMounts(mounts []ClaimMount, claimPaths []string) []ClaimMount {
+	readOnly := map[string]bool{}
+	var order []string
+	for _, m := range mounts {
+		root, ok := coveringRoot(m.Path, claimPaths)
+		if !ok {
+			continue
+		}
+		if ro, seen := readOnly[root]; seen {
+			readOnly[root] = ro && m.ReadOnly
+			continue
+		}
+		readOnly[root] = m.ReadOnly
+		order = append(order, root)
+	}
+	sort.Strings(order)
+	out := make([]ClaimMount, 0, len(order))
+	for _, root := range order {
+		out = append(out, ClaimMount{Path: root, SubPath: "", ReadOnly: readOnly[root]})
+	}
+	return out
 }
 
 // coveringRoot is the claim root that serves p: p itself or a descendant of it.

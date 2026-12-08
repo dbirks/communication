@@ -1568,3 +1568,39 @@ func TestSweepOrphansDeletesOnlyWorkerPods(t *testing.T) {
 		t.Errorf("pods left = %v", left.Items)
 	}
 }
+
+// WholeClaims: a conversation pod mounts each per-root claim it needs whole
+// (no subPath), writable when any grant under it is; nono confines inside.
+func TestWholeClaimsMountsEachRootWhole(t *testing.T) {
+	plan := acp.LaunchPlan{Path: "/usr/local/bin/nono", Dir: "/workspaces/c1/work/repos/r", Args: []string{
+		"run", "-p", "/workspaces/.sandbox-policy/unit-x/communication-agent.json",
+		"--allow", "/workspaces/c1/work", "--read", "/repos/p/r.git", "--", "agent"}}
+	cfg := Config{ClaimPaths: []string{"/repos", "/workspaces"}, RootClaims: map[string]string{"/workspaces": "ws", "/repos": "rp"}, WholeClaims: true}
+	got, err := claimGrantMountsFor(plan, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ClaimMount{{Path: "/repos", ReadOnly: true}, {Path: "/workspaces", ReadOnly: false}}
+	if len(got) != len(want) {
+		t.Fatalf("mounts = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("mount %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	in := sampleInput()
+	in.AttemptID, in.Claim, in.ClaimPaths = "", "", nil
+	in.ConversationID = "01a255c5-052b-7fa4-99a5-ea20969a8cf6"
+	in.RootClaims = cfg.RootClaims
+	in.ClaimMounts = got
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if (m.MountPath == "/workspaces" || m.MountPath == "/repos") && m.SubPath != "" {
+			t.Errorf("%s mounted with subPath %q", m.MountPath, m.SubPath)
+		}
+	}
+}

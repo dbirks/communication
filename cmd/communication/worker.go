@@ -1645,6 +1645,7 @@ func agentPodConfig(opts workerOptions, getenv func(string) string) (k8s.Config,
 		LocalPaths:      []string{opts.sandboxLauncherHome},
 		SandboxHome:     opts.sandboxLauncherHome,
 		SandboxSelfTest: opts.sandboxSelfTest,
+		WholeClaims:     strings.TrimSpace(getenv("COMMUNICATION_AGENT_WHOLE_CLAIMS")) == "1",
 	}
 	if raw := strings.TrimSpace(getenv("COMMUNICATION_AGENT_CLAIMS")); raw != "" {
 		// Production keeps each root on its own PVC: the shared-claim layout above

@@ -64,3 +64,12 @@ workspace volume, so a pod sees every other chat's files and the shared mirror's
 - **Storage on Talos.** The agent namespace's PVs are `hostPath` PVs pointing at the worker's local-path
   directories. A `local` PV is mounted by the kubelet inside its own container on Talos, where the path is an
   empty stand-in (production chat 01a255c5 saw empty workspaces and no nono profile).
+- **Whole-claim mounts on Talos (deviation from Decision 3).** Talos's kubelet resolves `subPath` in its own
+  container, so a per-chat subPath of a hostPath PV is an empty directory there (reproduced with a debug pod;
+  the worker's own `/nix` subPath sits in that container's overlay, not the PVC's directory). With
+  `COMMUNICATION_AGENT_WHOLE_CLAIMS=1` a chat or environment pod mounts each per-root claim it needs whole, and
+  nono's Landlock grants in the pod — kept on purpose — confine the agent to its own chat's paths, the same
+  boundary the local launcher has. The pod still adds its own namespaces, no service-account token, dropped
+  capabilities and its own credentials. The per-chat subPath shape returns once the node mounts
+  `/var/lib/local-path-provisioner` into the kubelet (a Talos `kubelet.extraMounts` change, which affects every
+  workload on the node and is the operator's call).
