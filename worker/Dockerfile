@@ -78,6 +78,15 @@ RUN --mount=type=cache,target=/root/.npm \
 #   gh v2.104.0   — matches the release's own gh_2.104.0_checksums.txt (cli/cli
 #                   v2.104.0, published 2026-11-12); downloaded, `sha256sum`-ed
 #                   and cross-checked 2026-11-12, the same source the apm pin used.
+#   mise v2026.12.5 — matches the release's own SHASUMS256.txt (jdx/mise
+#                   v2026.12.5); downloaded, `sha256sum`-ed and cross-checked
+#                   2026-12-08 (the release's `latest` tag on that date).
+#   devbox v0.23.0 — matches the release's own checksums.txt (jetify-com/devbox
+#                   0.23.0); downloaded, `sha256sum`-ed and cross-checked
+#                   2026-12-08 (the release's `latest` tag on that date).
+#   mise and devbox are the environment-preparation binaries ADR-0093 points
+#   4-5 pins into the image; their data/cache live on the node toolchain volume,
+#   not in this image, and nix/devenv are deliberately NOT added here.
 #
 # The musl nono build is deliberately NOT used even though it would have no glibc
 # dependency at all: the probe matrix ran against the gnu build, and ADR-0019's
@@ -91,6 +100,10 @@ ARG APM_VERSION=0.34.0
 ARG APM_SHA256=4487af55604b4fa6f4587f3ee6e833b44ce99c491f11069790e4e13e297cde8c
 ARG GH_VERSION=2.104.0
 ARG GH_SHA256=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e
+ARG MISE_VERSION=2026.12.5
+ARG MISE_SHA256=5fb1852d53073644a6024edab1cb9740b71f4ed84fda402eb605f20e2ecc0db3
+ARG DEVBOX_VERSION=0.23.0
+ARG DEVBOX_SHA256=c6a853f6b7b4bb3d575299528459a534d5a70fa5ff84210c39dfc1899c32a108
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -146,7 +159,24 @@ RUN set -eu; \
     # into a tree no grant covers).
     mkdir -p /out/gh && tar -xzf gh.tgz -C /out/gh --strip-components=1; \
     test -x /out/gh/bin/gh; \
-    ls -l /out /out/apm /out/gh
+    fetch mise.tgz "mise-v${MISE_VERSION}-linux-x64.tar.gz" \
+      "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64.tar.gz"; \
+    printf '%s  mise.tgz\n' "${MISE_SHA256}" | sha256sum -c -; \
+    # The mise tarball carries a top-level directory (mise/, holding bin/mise,
+    # man pages and shell completions), so it is stripped the same way gh's is:
+    # /out/mise/bin/mise is the real binary and /usr/local/bin/mise in the runtime
+    # stage the PATH-visible one (a real file, not a symlink — same grant rule as gh).
+    mkdir -p /out/mise && tar -xzf mise.tgz -C /out/mise --strip-components=1; \
+    test -x /out/mise/bin/mise; \
+    fetch devbox.tgz "devbox_${DEVBOX_VERSION}_linux_amd64.tar.gz" \
+      "https://github.com/jetify-com/devbox/releases/download/${DEVBOX_VERSION}/devbox_${DEVBOX_VERSION}_linux_amd64.tar.gz"; \
+    printf '%s  devbox.tgz\n' "${DEVBOX_SHA256}" | sha256sum -c -; \
+    # Unlike mise and gh, the devbox tarball has NO top-level directory — the
+    # single `devbox` binary is its only member — so it extracts without
+    # --strip-components: /out/devbox-extract/devbox is the real binary.
+    mkdir -p /out/devbox-extract && tar -xzf devbox.tgz -C /out/devbox-extract; \
+    test -x /out/devbox-extract/devbox; \
+    ls -l /out /out/apm /out/gh /out/mise /out/devbox-extract
 
 # Stage 3: runtime only. The node image's own layers (base OS, node binary,
 # npm, corepack) are re-emitted as one squashed filesystem layer with the
@@ -223,6 +253,16 @@ RUN ln -s /opt/apm/apm /usr/local/bin/apm
 # the sandbox grants resolved paths and a symlink's own directory would not be
 # granted.
 COPY --from=executionbin /out/gh/bin/gh /usr/local/bin/gh
+# mise and devbox (ADR-0093 points 4-5): pinned environment-preparation
+# binaries. Only the binaries land here; nix, devenv and the /nix store do not
+# (ADR-0093 point 5 keeps them on the node toolchain volume). The data/cache
+# directories below are ENV defaults pointing at that volume — /toolchains is
+# deliberately NOT created in the image, it is a runtime mount.
+COPY --from=executionbin /out/mise/bin/mise /usr/local/bin/mise
+COPY --from=executionbin /out/devbox-extract/devbox /usr/local/bin/devbox
+ENV MISE_DATA_DIR=/toolchains/mise \
+    MISE_CACHE_DIR=/toolchains/mise-cache \
+    MISE_SAFE=1
 
 # Non-root: workspaces, mounted credentials and .env materialization all
 # need a stable uid (the dev harness mounts host configs readable by it).
