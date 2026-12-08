@@ -843,7 +843,15 @@ chat_turn_phase() {
     fi
     record "chat: agent profile create" PASS "launcher pi, model stub"
 
-    resp="$(chat_api_post "/api/v1/projects/${project_id}/conversations" "{\"agent_profile_id\":\"${profile_id}\",\"title\":\"kind chat turn\",\"prompt\":\"say hi\"}")"
+    # A chat with no repository has no workspace and no sandbox, so it never
+    # takes the pod path: bind it to a small public repository.
+    resp="$(chat_api_post "/api/v1/projects/${project_id}/repositories" '{"name":"hello","git_url":"https://github.com/octocat/Hello-World.git","default_branch":"master"}')"
+    if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
+        record "chat: repository add" FAIL "$(printf '%s' "$resp" | head -c 160)"
+        return 1
+    fi
+    record "chat: repository add" PASS "octocat/Hello-World as hello"
+    resp="$(chat_api_post "/api/v1/projects/${project_id}/conversations" "{\"agent_profile_id\":\"${profile_id}\",\"title\":\"kind chat turn\",\"prompt\":\"say hi\",\"repository\":\"hello\"}")"
     cnv_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
     if [ -z "$cnv_id" ]; then
         record "chat: conversation create" FAIL "$(printf '%s' "$resp" | head -c 120)"
@@ -862,7 +870,15 @@ chat_turn_phase() {
     # Which terminal event the journal actually holds — the diagnosis when a
     # turn ends failed/interrupted instead of completed.
     grep -E 'event: conversation\.turn\.' "$STATE/chat-events-1.txt" 2>/dev/null | sort | uniq -c | sed 's/^/    turn-1 journal: /' >&2 || true
-    check "chat: turn 1 status completed" grep -Eq 'event: conversation\.turn\.completed' "$STATE/chat-events-1.txt"
+    if ! grep -q 'conversation\.turn\.completed' "$STATE/chat-events-1.txt"; then
+        # Diagnosis before the verdict rows: what the journal and the worker said.
+        log "turn 1 did not complete; journal types, then failure text, then the worker log tail:"
+        grep -oE 'conversation\.[a-z._]+|agent\.session\.[a-z]+|sandbox\.[a-z_.]+|workspace\.[a-z_.]+' "$STATE/chat-events-1.txt" | sort | uniq -c | sed 's/^/    journal: /' >&2 || true
+        grep -oE '"(message|reason|detail|text|stop_reason|stderr_tail)":"[^"]{0,300}' "$STATE/chat-events-1.txt" | head -20 | sed 's/^/    said: /' >&2 || true
+        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=60 2>&1 | sed 's/^/    worker: /' >&2 || true
+        $KUBECTL -n "$AGENT_NS" get pods,events --sort-by=.metadata.creationTimestamp 2>&1 | tail -20 | sed 's/^/    agents-ns: /' >&2 || true
+    fi
+    check "chat: turn 1 status completed" grep -q 'conversation\.turn\.completed' "$STATE/chat-events-1.txt"
     check "chat: transcript holds kind-chat-ok" grep -q 'kind-chat-ok' "$STATE/chat-events-1.txt"
 
     # The pod itself: exactly one, named for the conversation, and locked down
