@@ -13,7 +13,8 @@
  * - `prepared` — NO card. One muted system-style line, the same
  *   `font-mono text-[11px] text-muted` shape the fold's system rows wear:
  *   the environment and its versions. A cached hit ends `· cached`; a cold
- *   run ends `· ready in <seconds> s` with the worker's own measured time.
+ *   run ends `· ready in <seconds> s` with the worker's own measured time,
+ *   and its install log tail sits under the line behind a collapsed `Log`.
  *   The full version list rides the `title` tooltip — the reading line shows
  *   at most six tools, because eight pinned tools are a table, not a line.
  * - `failed` — a card in `TurnFailureNotice`'s warning tone: the failure, the
@@ -139,7 +140,7 @@ export interface EnvironmentCardProps {
 export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
   if (item.state === "prepared") {
     const full = versionPairs(item.versions).join(" \u00b7 ");
-    return (
+    const line = (
       <p
         data-testid="environment-line"
         role="status"
@@ -148,6 +149,27 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
       >
         {environmentLineText(item)}
       </p>
+    );
+    // A cold run's install log rides under the line, collapsed (the failed
+    // card's `Log` treatment); a cached hit has no log and stays one line.
+    if (item.cached || item.logTail.length === 0) return line;
+    return (
+      <div>
+        {line}
+        <details className="pt-[2px]" data-testid="environment-line-log">
+          <summary className="w-fit cursor-pointer font-mono text-[11px] text-muted underline decoration-line-strong underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+            Log
+          </summary>
+          <pre
+            role="region"
+            tabIndex={0}
+            aria-label="Environment log tail"
+            className="mt-[2px] max-h-[240px] overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] text-faint focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          >
+            {item.logTail.join("\n")}
+          </pre>
+        </details>
+      </div>
     );
   }
 

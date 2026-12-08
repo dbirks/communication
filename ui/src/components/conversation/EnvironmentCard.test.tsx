@@ -167,3 +167,32 @@ describe("environmentVersionsText: Nix shells", () => {
     );
   });
 });
+
+describe("EnvironmentCard: prepared log", () => {
+  it("puts a cold run's log tail under the line, collapsed", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          versions: { go: "1.27.4" },
+          durationMs: 17000,
+          cached: false,
+          logTail: ["• Downloading go-1.27.4", "✓ Building shell"],
+        })}
+      />,
+    );
+    const log = screen.getByTestId("environment-line-log");
+    expect(log.hasAttribute("open")).toBe(false);
+    expect(within(log).getByText("Log")).toBeTruthy();
+    expect(log.textContent).toContain("✓ Building shell");
+  });
+
+  it("keeps a cached hit to one line, with no log", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({ versions: { go: "1.27.4" }, cached: true, logTail: ["stale"] })}
+      />,
+    );
+    expect(screen.getByTestId("environment-line")).toBeTruthy();
+    expect(screen.queryByTestId("environment-line-log")).toBeNull();
+  });
+});
