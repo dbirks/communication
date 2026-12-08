@@ -37,6 +37,9 @@ database:
 
 oidc:
   issuer: ""
+  # The issuer URL the BROWSER is sent to when it differs from the one serve
+  # reaches (a mock IdP behind a port-forward). Empty means issuer.
+  browserIssuer: ""
   clientId: ""
   clientSecret:
     # Empty name means a public client with PKCE (the dev/mock-IdP path).

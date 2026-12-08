@@ -155,6 +155,10 @@ Environment every Communication container needs. Only names, keys and fieldRefs
 {{- if .Values.oidc.issuer }}
 - name: COMMUNICATION_OIDC_ISSUER
   value: {{ .Values.oidc.issuer | quote }}
+{{- if .Values.oidc.browserIssuer }}
+- name: COMMUNICATION_OIDC_BROWSER_ISSUER
+  value: {{ .Values.oidc.browserIssuer | quote }}
+{{- end }}
 - name: COMMUNICATION_OIDC_CLIENT_ID
   value: {{ .Values.oidc.clientId | quote }}
 {{- if .Values.oidc.clientSecret.name }}

@@ -375,6 +375,14 @@ live_rbac() {
 }
 check "live split+local release has no RBAC" live_rbac
 fi # end of the ONLY_CHAT skip over configurations 1 and 2
+if [ "${ONLY_CHAT:-0}" = "1" ]; then
+    # The agent claim below mirrors the release's bound volume, and local-path
+    # binds a claim only when a pod first uses it: configurations 1 and 2 did
+    # that in the full run, so ONLY_CHAT installs split+local once to bind it.
+    log "ONLY_CHAT: installing split+local once so the release's claim binds"
+    check "ONLY_CHAT: helm install split+local (binds the data claim)" install_chart "$CHART/ci/split-local.yaml" --set devLogin=true
+    check "ONLY_CHAT: worker rollout (split+local)" $KUBECTL -n "$NS" rollout status deployment/"$RELEASE"-worker --timeout=300s
+fi
 
 # ------------------------------------------- configuration 3: split+kubernetes -
 log "rendering mode=split with launcher=kubernetes"
@@ -780,6 +788,7 @@ chat_turn_phase() {
     check "chat: helm upgrade (pi provider config + OIDC mock)" install_chart "$CHART/ci/split-kubernetes.yaml" \
         --set devLogin=true \
         --set "worker.piKeySecret=${PI_KEY_SECRET}" \
+        --set "oidc.browserIssuer=http://127.0.0.1:${CHAT_OIDC_PORT}/default" \
         --set "publicUrl=${CHAT_API}" \
         --set-json "extraEnv=${extra_env}"
     check "chat: serve rollout" $KUBECTL -n "$NS" rollout status deployment/"$RELEASE"-serve --timeout=300s
