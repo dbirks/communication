@@ -148,7 +148,8 @@ spec:
               text or simple "- " bullets, one planned change per line in order,
               no JSON, no braces or quotes, nothing that only makes sense next to
               the full steps array — aim for ~450 characters so there is margin
-              under the 600 the reply is checked against.
+              under the 600 asked for (the check itself allows 1200: flash-next
+              wrote 769-806 three times in a row on 2026-12-07/08 and failed the run).
             plan.steps — array with AT LEAST 1 item (minItems: 1; no upper limit).
               Each item is an object carrying BOTH `file` (a repository path,
               non-empty string) and `action` (the change to make, non-empty
@@ -177,7 +178,7 @@ spec:
               summary:
                 type: string
                 minLength: 1
-                maxLength: 600
+                maxLength: 1200
               steps:
                 type: array
                 minItems: 1
