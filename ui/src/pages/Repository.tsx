@@ -51,6 +51,7 @@ import { ProjectUnavailable } from "../components/ProjectUnavailable";
 import { Button } from "../components/ds/Button";
 import { NewRunForm } from "../components/m4/NewRunForm";
 import { GitHubAccess, type GitHubAccessHandle } from "../components/repo/GitHubAccess";
+import { RepoEnvironment } from "../components/repo/RepoEnvironment";
 import { RepoChatBox } from "../components/repo/RepoChatBox";
 import { RepoViewToggle } from "../components/repo/RepoViewToggle";
 import { buildActivityRows, RepoActivity } from "../components/repo/RepoActivity";
@@ -445,6 +446,7 @@ export default function Repository() {
               <span data-testid="repo-default-branch">{repositoryData.default_branch}</span>
             </div>
             <GitHubAccess ref={ghAccess} project={projectData} repository={repositoryData} />
+            <RepoEnvironment project={projectData} repository={repositoryData} />
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <RepoViewToggle repositoryName={repositoryData.name} />
