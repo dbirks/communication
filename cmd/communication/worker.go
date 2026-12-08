@@ -841,6 +841,21 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				log.Warn("agent login loop stopped", slog.String("error", err.Error()))
 			}
 		}()
+		// ADR-0093 §5: the node's one nix collector, beside the other worker
+		// loops. Off unless COMMUNICATION_NIX_BIN is set and /nix/var/nix
+		// exists; EnvPreparer.NixGCRootDir (newUnitService) gates the flag and
+		// marker side the same way, and logs which it settled on.
+		if nixBin := strings.TrimSpace(os.Getenv("COMMUNICATION_NIX_BIN")); nixBin != "" {
+			if _, statErr := os.Stat("/nix/var/nix"); statErr == nil {
+				gcRootsDir := filepath.Join("/nix/var/nix/gcroots/per-user", strconv.Itoa(os.Getuid()))
+				go (&worker.NixGC{
+					NixBin:   nixBin,
+					RootsDir: gcRootsDir,
+					LockPath: "/nix/var/nix/communication-gc.lock",
+					Logger:   log,
+				}).Run(ctx)
+			}
+		}
 		if err := loop.Start(ctx); err != nil {
 			log.Warn("turn loop stopped", slog.String("error", err.Error()))
 		}
@@ -1378,6 +1393,25 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 	unitStore := &postgres.WorkspaceStore{Pool: pool}
 	secretStore := &postgres.SecretStore{Pool: pool, Keys: keyring}
 	unitsSecrets := &postgres.UnitSecrets{Secrets: secretStore, Workspaces: unitStore}
+	// ADR-0093 §5: the per-user nix GC root dir is on only when the node
+	// carries a single-user nix store: COMMUNICATION_NIX_BIN is set (the
+	// production image and the chart set it) AND /nix/var/nix exists. The
+	// collector loop that ages the roots out starts beside the other worker
+	// loops once this worker registers.
+	nixBin := strings.TrimSpace(os.Getenv("COMMUNICATION_NIX_BIN"))
+	nixGCRootDir := ""
+	if nixBin != "" {
+		if _, err := os.Stat("/nix/var/nix"); err == nil {
+			nixGCRootDir = filepath.Join("/nix/var/nix/gcroots/per-user", strconv.Itoa(os.Getuid()))
+			log.Info("nix gc roots enabled for this worker",
+				slog.String("nix_bin", nixBin), slog.String("gc_roots_dir", nixGCRootDir))
+		} else {
+			log.Info("COMMUNICATION_NIX_BIN is set but /nix/var/nix is absent: nix gc roots stay off",
+				slog.String("error", err.Error()))
+		}
+	} else {
+		log.Info("COMMUNICATION_NIX_BIN is unset: nix gc roots stay off")
+	}
 	// ADR-0093: the environment preparer runs the worker's own env-prepare
 	// subcommand inside the chat's sandbox before the agent starts. Its cache
 	// directory is worker state — a sibling of the policy directory's parent,
@@ -1397,6 +1431,11 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 		// writable by the worker's uid, unlike its parent (/ in the chart).
 		CacheDir: filepath.Join(opts.policyDir, "env-cache"),
 		Timeout:  worker.DefaultEnvPrepareTimeout,
+		// ADR-0093 §5: per-chat nix GC roots when the node has a nix store
+		// (the collector loop starts beside the other worker loops in the
+		// worker's Registered callback); empty otherwise — no --gc-root flag,
+		// no use marker.
+		NixGCRootDir: nixGCRootDir,
 	}
 	svc := &worker.UnitService{
 		Store:             unitStore,

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dbirks/communication/internal/agent/acp"
 	"github.com/dbirks/communication/internal/domain"
@@ -696,5 +697,163 @@ func TestEnvStripLines(t *testing.T) {
 	got := envStripLines(in)
 	if len(got) != 3 || got[0] != "first" || got[1] != "second" || got[2] != "plain line" {
 		t.Errorf("envStripLines = %q", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0093 §5: the per-chat nix GC root. When NixGCRootDir is set, the
+// preparation carries --gc-root <dir>/chat-<conversation id> and every
+// Prepare that detects a kind writes/refreshes the chat-<id>.used marker;
+// when it is empty the flag and the marker never appear.
+
+// TestEnvPrepareGcRootArgAndMarker: the flag rides the argv only when the
+// root dir is set, and the use marker appears beside it.
+func TestEnvPrepareGcRootArgAndMarker(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	gcDir := procExecScratch(t, "envprep-gcroots")
+
+	var args []string
+	p := &EnvPreparer{
+		Enforcement:  domain.EnforceDisabled,
+		Binary:       envPrepBin(t),
+		CacheDir:     cacheDir,
+		NixGCRootDir: gcDir,
+		exec: func(_ context.Context, _ string, a, _ []string) ([]byte, []string, error) {
+			args = a
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	_, _, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-gc", RepoDir: repo, Home: home, Scratch: scratch,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	wantRoot := filepath.Join(gcDir, "chat-conv-gc")
+	if len(args) < 5 || args[3] != "--gc-root" || args[4] != wantRoot {
+		t.Errorf("args = %v, want ... --gc-root %s", args, wantRoot)
+	}
+	if _, err := os.Stat(filepath.Join(gcDir, "chat-conv-gc.used")); err != nil {
+		t.Errorf("the use marker was not written: %v", err)
+	}
+
+	// The feature off: no flag, no marker directory created.
+	offDir := procExecScratch(t, "envprep-gcroots-off")
+	var offArgs []string
+	p2 := &EnvPreparer{
+		Enforcement: domain.EnforceDisabled,
+		Binary:      envPrepBin(t),
+		CacheDir:    procExecScratch(t, "envprep-gcroots-off-cache"),
+		exec: func(_ context.Context, _ string, a, _ []string) ([]byte, []string, error) {
+			offArgs = a
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	if _, _, err := p2.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-gc-off", RepoDir: repo, Home: home, Scratch: scratch,
+	}); err != nil {
+		t.Fatalf("Prepare with the feature off: %v", err)
+	}
+	for _, a := range offArgs {
+		if a == "--gc-root" {
+			t.Errorf("args = %v carry --gc-root with NixGCRootDir empty", offArgs)
+		}
+	}
+	entries, err := os.ReadDir(offDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the off roots dir %s holds %d entries: the marker leaked", offDir, len(entries))
+	}
+}
+
+// TestEnvPrepareGcRootCacheHitRefreshesMarker: a cache hit still marks use —
+// the marker's mtime moves forward without a preparation process running.
+func TestEnvPrepareGcRootCacheHitRefreshesMarker(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	gcDir := procExecScratch(t, "envprep-gcrefresh")
+	marker := filepath.Join(gcDir, "chat-conv-hit.used")
+
+	var runs int
+	p := &EnvPreparer{
+		Enforcement:  domain.EnforceDisabled,
+		Binary:       envPrepBin(t),
+		CacheDir:     cacheDir,
+		NixGCRootDir: gcDir,
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			runs++
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	req := EnvRequest{ConversationID: "conv-hit", RepoDir: repo, Home: home, Scratch: scratch}
+
+	// Cold run: the marker appears with the process run's mtime.
+	if _, _, err := p.Prepare(context.Background(), req); err != nil {
+		t.Fatalf("cold Prepare: %v", err)
+	}
+	st1, err := os.Stat(marker)
+	if err != nil {
+		t.Fatalf("the cold run wrote no marker: %v", err)
+	}
+
+	// Age the marker into the past, then let the cache hit refresh it.
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(marker, past, past); err != nil {
+		t.Fatal(err)
+	}
+	res, outcome, err := p.Prepare(context.Background(), req)
+	if err != nil {
+		t.Fatalf("cached Prepare: %v", err)
+	}
+	if outcome.Ran || !res.Cached || runs != 1 {
+		t.Fatalf("second Prepare: outcome = %+v cached = %v runs = %d, want a cache hit that ran nothing", outcome, res.Cached, runs)
+	}
+	st2, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st2.ModTime().After(st1.ModTime()) && st2.ModTime().Equal(past) {
+		t.Errorf("the cache hit did not refresh the marker: mtime = %v, was aged to %v", st2.ModTime(), past)
+	}
+	if st2.ModTime().Before(time.Now().Add(-time.Minute)) {
+		t.Errorf("the refreshed marker is still stale: mtime = %v", st2.ModTime())
+	}
+}
+
+// TestEnvPrepareGcRootSandboxedLaunchCarriesFlag: under `required` the
+// sandboxed launch's AdapterArgs carry the same --gc-root flag.
+func TestEnvPrepareGcRootSandboxedLaunchCarriesFlag(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	gcDir := procExecScratch(t, "envprep-gcroots-sbx")
+	sbx := &recordingSandbox{}
+	p := &EnvPreparer{
+		Sandbox:      sbx,
+		LauncherHome: t.TempDir(),
+		PolicyDir:    t.TempDir(),
+		SandboxPath:  "/usr/local/bin/nono",
+		Enforcement:  domain.EnforceRequired,
+		Binary:       envPrepBin(t),
+		CacheDir:     cacheDir,
+		NixGCRootDir: gcDir,
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	if _, _, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-gc-sbx", RepoDir: repo, Home: home, Scratch: scratch,
+	}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	spec := sbx.lastSpec()
+	wantRoot := filepath.Join(gcDir, "chat-conv-gc-sbx")
+	found := false
+	for i, a := range spec.AdapterArgs {
+		if a == "--gc-root" && i+1 < len(spec.AdapterArgs) && spec.AdapterArgs[i+1] == wantRoot {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("AdapterArgs = %v, want ... --gc-root %s", spec.AdapterArgs, wantRoot)
 	}
 }

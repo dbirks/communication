@@ -383,3 +383,166 @@ func TestEnvPrepareMissingTool(t *testing.T) {
 		t.Errorf("stderr = %q, want the not-installed message", errOut)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// ADR-0093 §5: --gc-root roots the flake dev shell with `nix print-dev-env
+// --profile <path>` so the node's GC keeps it; every other kind ignores the
+// flag.
+
+// TestEnvPrepareFlakeGcRootProfileArg pins the profile argv: with --gc-root
+// the fake nix sees --profile <path> as the last two arguments.
+func TestEnvPrepareFlakeGcRootProfileArg(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	gcRoot := filepath.Join(base, "gcroots", "chat-abc")
+	for _, d := range []string{repo, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "flake.nix"), []byte("{ devShells.default = ... }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(base, "nix-args.txt")
+	writeFakeTool(t, binDir, "nix", fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+case "$1" in
+  print-dev-env)
+    printf '%%s' '{"variables":{"PATH":{"type":"exported","value":"/nix/store/abc123-go-1.22.5/bin:/usr/bin:/bin"}}}'
+    ;;
+  *)
+    echo "nix: unexpected args: $@" >&2
+    exit 2
+    ;;
+esac
+`, argsFile))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	res, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo, "--gc-root", gcRoot)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindFlake {
+		t.Fatalf("kind = %q, want flake", res.Kind)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("fake nix recorded no argv: %v", err)
+	}
+	want := "print-dev-env --json --no-write-lock-file --option accept-flake-config false --profile " + gcRoot
+	if got := strings.Join(strings.Fields(string(recorded)), " "); got != want {
+		t.Errorf("nix argv =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// TestEnvPrepareFlakeNoGcRootNoProfileArg: without the flag print-dev-env
+// keeps today's argv — no --profile at all.
+func TestEnvPrepareFlakeNoGcRootNoProfileArg(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "flake.nix"), []byte("{ devShells.default = ... }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(base, "nix-args.txt")
+	writeFakeTool(t, binDir, "nix", fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+case "$1" in
+  print-dev-env)
+    printf '%%s' '{"variables":{"PATH":{"type":"exported","value":"/nix/store/abc123-go-1.22.5/bin:/usr/bin:/bin"}}}'
+    ;;
+  *)
+    echo "nix: unexpected args: $@" >&2
+    exit 2
+    ;;
+esac
+`, argsFile))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	if _, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("fake nix recorded no argv: %v", err)
+	}
+	if strings.Contains(string(recorded), "--profile") {
+		t.Errorf("nix argv carries --profile without the flag:\n%s", recorded)
+	}
+}
+
+// TestEnvPrepareMiseIgnoresGcRoot: the mise kind keeps its own roots inside
+// the repository's toolchain volume — --gc-root never reaches mise's argv.
+func TestEnvPrepareMiseIgnoresGcRoot(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	dataDir := filepath.Join(base, "mise-data")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, dataDir, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(base, "mise-args.txt")
+	goBin := filepath.Join(dataDir, "installs", "go", "1.24", "bin")
+	writeFakeTool(t, binDir, "mise", fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+case "$1" in
+  install) ;;
+  env)
+    printf '%%s' '{"PATH":"%s:/usr/bin:/bin"}'
+    ;;
+  ls)
+    printf '%%s' '[]'
+    ;;
+esac
+`, argsFile, goBin))
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+	t.Setenv("MISE_DATA_DIR", dataDir)
+
+	_, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo, "--gc-root", filepath.Join(base, "gcroots", "chat-xyz"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("fake mise recorded no argv: %v", err)
+	}
+	if strings.Contains(string(recorded), "--profile") || strings.Contains(string(recorded), "gcroots") {
+		t.Errorf("mise argv carries the gc-root flag:\n%s", recorded)
+	}
+}
+
+// TestEnvPrepareGcRootMustBeAbsoluteClean refuses a relative or unclean
+// --gc-root with exit 1 and a clear stderr line, before anything runs.
+func TestEnvPrepareGcRootMustBeAbsoluteClean(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"relative/chat-1", "/abs/./chat-1", "/abs/x/../chat-1"} {
+		_, code, out, errOut := runEnvPrepareCLI(t, "--repo", repo, "--gc-root", bad)
+		if code != 1 {
+			t.Errorf("gc-root %q: exit = %d, want 1", bad, code)
+		}
+		if out != "" {
+			t.Errorf("gc-root %q: a refused flag wrote stdout: %q", bad, out)
+		}
+		if !strings.Contains(errOut, "--gc-root must be an absolute, clean path") {
+			t.Errorf("gc-root %q: stderr = %q, want the clear refusal line", bad, errOut)
+		}
+	}
+}

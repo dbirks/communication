@@ -151,6 +151,12 @@ type EnvPreparer struct {
 	// Result cache. It is NEVER granted to any agent: it is worker state, a
 	// sibling of the policy directory's parent, never inside a workspace.
 	CacheDir string
+	// NixGCRootDir is the directory of per-chat GC roots (ADR-0093 §5):
+	// chat-<conversation id> under it is a nix profile root for the flake
+	// kind, and chat-<conversation id>.used is the marker NixGC ages
+	// profiles out by. Empty means the feature is off: no --gc-root flag on
+	// the preparation, no marker.
+	NixGCRootDir string
 	// Transporter is the launcher seam (ADR-0082 §8, ADR-0093 Dogfood D3):
 	// nil means the preparation is exec'd as a local child of the worker —
 	// today's behaviour exactly. A non-nil one (the kubernetes PodTransporter)
@@ -208,6 +214,10 @@ func (p *EnvPreparer) Prepare(ctx context.Context, req EnvRequest) (environment.
 			res = environment.Sanitize(res, toolchainRoots()...)
 			res.Kind, res.File = det.Kind, det.File
 			res.DurationMS = time.Since(start).Milliseconds()
+			// Every Prepare that detects a kind marks use — a cache hit counts
+			// as use: the profile root stays out of the collector's reach while
+			// the chat keeps turning.
+			p.touchGCUsedMarker(req.ConversationID)
 			return res, EnvOutcome{}, nil
 		}
 	} else {
@@ -240,6 +250,9 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 	kindFile := environment.Result{Kind: det.Kind, File: det.File}
 	childEnv := p.childEnv(req)
 	args := []string{"env-prepare", "--repo", req.RepoDir}
+	if root := p.envPrepGCRoot(req.ConversationID); root != "" {
+		args = append(args, "--gc-root", root)
+	}
 
 	var execPath string
 	var execArgs, execEnv []string
@@ -284,6 +297,10 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 		execPath, execArgs, execEnv = bin, args, childEnv
 		stdout, lines, err = p.runExec(ctx, execPath, execArgs, execEnv)
 	}
+	// The run happened: mark the use now, success or failure — a preparation
+	// that failed still substituted into /nix, and a half-built profile must
+	// not be collectible while the chat lives.
+	p.touchGCUsedMarker(req.ConversationID)
 	outcome := EnvOutcome{Ran: true, LogTail: envLogTail(lines)}
 	if err != nil {
 		// The failure carries the log tail (bounded): the subcommand's
@@ -345,6 +362,12 @@ func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv 
 		{Role: wsgit.RoleAgentHome, Path: req.Home},
 		{Role: wsgit.RoleScratch, Path: req.Scratch},
 	}
+	// The preparation's own argv, including the per-chat GC root when the
+	// feature is on — the same args the plain path runs.
+	launchArgs := []string{"env-prepare", "--repo", req.RepoDir}
+	if root := p.envPrepGCRoot(req.ConversationID); root != "" {
+		launchArgs = append(launchArgs, "--gc-root", root)
+	}
 	// The toolchain roots are optional (ADR-0093: /toolchains and /nix may not
 	// exist on a node that has no toolchain volume yet): a grant on an absent
 	// path is refused by the plan check, so absent roots are skipped, not
@@ -368,7 +391,7 @@ func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv 
 		},
 		LauncherHome: p.LauncherHome,
 		AdapterPath:  binPath,
-		AdapterArgs:  []string{"env-prepare", "--repo", req.RepoDir},
+		AdapterArgs:  launchArgs,
 		// HOME is applied by the launcher's env hop (BuildLaunchArgv appends
 		// HOME=<agent home> and refuses a caller-supplied HOME), so the child
 		// env's HOME entry is dropped here — the same hop APMSandbox uses.
@@ -629,6 +652,48 @@ func (p *EnvPreparer) storeCache(conversationID, key string, res environment.Res
 			p.logger().Warn("environment prepare: the cache file could not be published",
 				slog.String("error", err.Error()))
 		}
+	}
+}
+
+// envPrepGCRoot is the per-conversation GC root path the preparation carries
+// in its argv, or "" when the feature is off or the conversation id is empty.
+// The conversation id is a control-plane-minted uuid; Clean keeps a stray
+// separator from turning the name into a path walk.
+func (p *EnvPreparer) envPrepGCRoot(conversationID string) string {
+	if p.NixGCRootDir == "" || conversationID == "" {
+		return ""
+	}
+	return filepath.Join(p.NixGCRootDir, "chat-"+filepath.Clean(conversationID))
+}
+
+// touchGCUsedMarker writes or refreshes the per-chat use marker (ADR-0093
+// §5): chat-<conversation id>.used under NixGCRootDir, mode 0644, mtime now.
+// NixGC collects a chat's profile root when the marker is older than MaxAge;
+// every Prepare that detects a kind (cache hit or cold run, success or
+// failure) refreshes it. Best effort: a failure is a warning, never a
+// preparation failure — an unrootable path costs a GC cycle, not a turn.
+func (p *EnvPreparer) touchGCUsedMarker(conversationID string) {
+	if p.NixGCRootDir == "" || conversationID == "" {
+		return
+	}
+	path := filepath.Join(p.NixGCRootDir, "chat-"+filepath.Clean(conversationID)+".used")
+	if err := os.MkdirAll(p.NixGCRootDir, 0o755); err != nil {
+		p.logger().Warn("environment prepare: the nix gc root directory could not be created",
+			slog.String("path", p.NixGCRootDir), slog.String("error", err.Error()))
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err == nil {
+		_ = f.Close()
+	} else {
+		p.logger().Warn("environment prepare: the nix gc use marker could not be created",
+			slog.String("path", path), slog.String("error", err.Error()))
+		return
+	}
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err != nil {
+		p.logger().Warn("environment prepare: the nix gc use marker could not be refreshed",
+			slog.String("path", path), slog.String("error", err.Error()))
 	}
 }
 

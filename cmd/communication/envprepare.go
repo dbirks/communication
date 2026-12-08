@@ -65,20 +65,26 @@ var envPreparePassThrough = []string{
 
 // runEnvPrepare is the `communication env-prepare` entry point.
 func runEnvPrepare(args []string, stdout, stderr io.Writer) int {
-	repo, override, timeout, err := parseEnvPrepareArgs(args)
+	repo, override, timeout, gcRoot, err := parseEnvPrepareArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "env-prepare: %v\n", err)
 		return 2
 	}
-	return envPrepare(context.Background(), repo, override, timeout, stdout, stderr)
+	return envPrepare(context.Background(), repo, override, timeout, gcRoot, stdout, stderr)
 }
 
 // parseEnvPrepareArgs reads --repo <dir> [--override auto|none|<kind>]
-// [--timeout <dur>]. Both --flag value and --flag=value are accepted.
-func parseEnvPrepareArgs(args []string) (repo, override string, timeout time.Duration, err error) {
+// [--timeout <dur>] [--gc-root <abs path>]. Both --flag value and
+// --flag=value are accepted. --gc-root is ADR-0093 §5: the optional absolute,
+// clean path under the node's GC roots the flake kind turns into a profile
+// (see prepareKind); every other kind ignores it.
+func parseEnvPrepareArgs(args []string) (repo, override string, timeout time.Duration, gcRoot string, err error) {
 	override = "auto"
 	timeout = envPrepareDefaultTimeout
 	repo = ""
+	fail := func(e error) (string, string, time.Duration, string, error) {
+		return "", "", 0, "", e
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		name, value := arg, ""
@@ -102,39 +108,54 @@ func parseEnvPrepareArgs(args []string) (repo, override string, timeout time.Dur
 		case "--repo":
 			v, e := get()
 			if e != nil {
-				return "", "", 0, e
+				return fail(e)
 			}
 			repo = v
 		case "--override":
 			v, e := get()
 			if e != nil {
-				return "", "", 0, e
+				return fail(e)
 			}
 			override = v
 		case "--timeout":
 			v, e := get()
 			if e != nil {
-				return "", "", 0, e
+				return fail(e)
 			}
 			d, e := time.ParseDuration(v)
 			if e != nil {
-				return "", "", 0, fmt.Errorf("invalid --timeout %q", v)
+				return fail(fmt.Errorf("invalid --timeout %q", v))
 			}
 			timeout = d
+		case "--gc-root":
+			v, e := get()
+			if e != nil {
+				return fail(e)
+			}
+			gcRoot = v
 		default:
-			return "", "", 0, fmt.Errorf("unknown flag %q", arg)
+			return fail(fmt.Errorf("unknown flag %q", arg))
 		}
 	}
 	if repo == "" {
-		return "", "", 0, fmt.Errorf("--repo is required")
+		return fail(fmt.Errorf("--repo is required"))
 	}
-	return repo, override, timeout, nil
+	return repo, override, timeout, gcRoot, nil
 }
 
 // envPrepare detects the repository's kind and prepares its environment. It
 // returns the process exit code: 0 with one Result line on stdout, or 1 with
 // the failure on stderr and NO stdout.
-func envPrepare(ctx context.Context, repo, override string, timeout time.Duration, stdout, stderr io.Writer) int {
+func envPrepare(ctx context.Context, repo, override string, timeout time.Duration, gcRoot string, stdout, stderr io.Writer) int {
+	if gcRoot != "" {
+		// The worker passes the per-chat root under the node's GC roots; a
+		// relative or unclean path would land the profile anywhere, so it is
+		// refused before anything runs.
+		if !filepath.IsAbs(gcRoot) || gcRoot != filepath.Clean(gcRoot) {
+			fmt.Fprintf(stderr, "env-prepare: --gc-root must be an absolute, clean path, got %q\n", gcRoot)
+			return 1
+		}
+	}
 	start := time.Now()
 	det, err := environment.Detect(repo, override)
 	if err != nil {
@@ -144,7 +165,7 @@ func envPrepare(ctx context.Context, repo, override string, timeout time.Duratio
 	if det.Kind == environment.KindNone {
 		return writeEnvResult(stdout, emptyEnvResult())
 	}
-	res, err := prepareKind(ctx, repo, det, timeout, start, stderr)
+	res, err := prepareKind(ctx, repo, det, timeout, gcRoot, start, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "env-prepare: %s %s: %v\n", det.Kind, det.File, err)
 		return 1
@@ -210,7 +231,7 @@ func scrubbedEnv(kind environment.Kind, repo string) []string {
 // prepareKind runs the tool for the detected kind under the scrubbed
 // environment and assembles the normalized Result. The tool's stderr lines are
 // flushed to stderr (prefixed, capped) before returning, success or failure.
-func prepareKind(ctx context.Context, repo string, det environment.Detection, timeout time.Duration, start time.Time, stderr io.Writer) (environment.Result, error) {
+func prepareKind(ctx context.Context, repo string, det environment.Detection, timeout time.Duration, gcRoot string, start time.Time, stderr io.Writer) (environment.Result, error) {
 	env := scrubbedEnv(det.Kind, repo)
 	log := &envLineLog{}
 	defer log.flush(stderr)
@@ -243,9 +264,21 @@ func prepareKind(ctx context.Context, repo string, det environment.Detection, ti
 		}
 		egress = miseEgressHosts
 	case environment.KindFlake:
-		out, err := runEnvStep(ctx, "nix", []string{
+		args := []string{
 			"print-dev-env", "--json", "--no-write-lock-file", "--option", "accept-flake-config", "false",
-		}, repo, env, timeout, log)
+		}
+		// ADR-0093 §5: with a GC root, the dev shell's path becomes a profile
+		// symlink that is itself a GC root when it lives under
+		// /nix/var/nix/gcroots — so the node's collector keeps it until the
+		// marker (written by the worker's EnvPreparer) goes stale. Other kinds
+		// keep their own roots inside the repository and never see gcRoot.
+		if gcRoot != "" {
+			if err := os.MkdirAll(filepath.Dir(gcRoot), 0o755); err != nil {
+				return environment.Result{}, err
+			}
+			args = append(args, "--profile", gcRoot)
+		}
+		out, err := runEnvStep(ctx, "nix", args, repo, env, timeout, log)
 		if err != nil {
 			return environment.Result{}, err
 		}
