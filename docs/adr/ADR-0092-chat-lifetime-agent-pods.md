@@ -55,7 +55,12 @@ workspace volume, so a pod sees every other chat's files and the shared mirror's
   the chat (idle timeout `COMMUNICATION_AGENT_POD_IDLE`, worker shutdown). Claude Code and Codex keep their
   process between turns, so their chats keep one pod. pi-acp exits cleanly after every turn (observed in the
   lab and in kind run 48066137759), so a pi chat gets a fresh pod per turn on the same chat volume; the turn
-  resumes from the clone and the parked branch exactly as after an eviction (Decision 4). Reusing a pod across
+  resumes from the clone and the parked branch exactly as after an eviction (Decision 4). The unit a session was launched
+  into (HOME, policy file, tree, materialized secrets) lives as long as that session: a turn that ends with its
+  harness still live captures the tree and leaves the unit in place, and closing the session (idle, shutdown,
+  process exit, agent switch, failed turn) releases it. Until 2026-12-08 the unit was released at every turn end,
+  under the live harness, which ended production chat 01a25616's pod with the turn. Secrets stay materialized for
+  the session's life, which is no wider than before: the live harness already holds them in its environment. Reusing a pod across
   harness processes would need each launch's environment delivered to a running pod (today the pod's Secret is
   copied once by the init container); that is not built.
 - **Startup sweep.** A starting worker deletes every pod labelled

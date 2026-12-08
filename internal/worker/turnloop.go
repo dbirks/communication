@@ -528,6 +528,12 @@ type liveSession struct {
 	handle         domain.AgentSession
 	info           domain.SessionInfo
 	bindingID      string
+	// unit is the workspace unit this process was launched into (nil without
+	// a unit service). It lives as long as the process does: a turn that ends
+	// with the session still live captures the unit and leaves it in place,
+	// and closeSession cleans it up (ADR-0092: the chat pod and the harness in
+	// it outlive the turn, so its HOME, policy file and worktree must too).
+	unit *Unit
 	// profileID is the agent profile this instance was launched on
 	// (ADR-0068). A turn that claims a different profile must not ride this
 	// process: the profile is the launcher, permission and packaged-context
@@ -599,6 +605,14 @@ func (s *liveSession) dispatch() {
 // (agent cwd = workspace root) and records the binding row.
 func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*liveSession, error) {
 	l.mu.Lock()
+	if s := l.live[c.ConversationID]; s != nil && s.dead.Load() {
+		// The process died between turns (an evicted or idle-killed pod, a
+		// harness that exits after its turn): retire it honestly and release
+		// the unit it held before a new one is prepared below.
+		l.mu.Unlock()
+		l.closeSession(ctx, s, "process_exited")
+		l.mu.Lock()
+	}
 	if s := l.live[c.ConversationID]; s != nil && !s.dead.Load() {
 		// ADR-0068: continue_live reuse is a same-profile decision. The
 		// controller switched the conversation's agent since this process
@@ -621,6 +635,12 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 			l.mu.Lock()
 		case sameProfile:
 			l.mu.Unlock()
+			if s.unit != nil {
+				// The turn rides the unit the process lives in: its capture at
+				// turn end reads this tree, and the sink redacts with its
+				// secrets.
+				l.rememberUnit(c.ConversationID, s.unit)
+			}
 			rt.session(s)
 			// Honest turn origin: this turn rides a session an earlier turn
 			// created — no new binding, no new agent.session.connected (04
@@ -844,6 +864,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		handle:         sess,
 		info:           info,
 		bindingID:      bindingID,
+		unit:           unit,
 		done:           make(chan struct{}),
 	}
 	// The idle clock starts at birth (ADR-0092): a session that is launched
@@ -892,6 +913,40 @@ func (l *TurnLoop) closeSession(ctx context.Context, s *liveSession, reason stri
 	if err := s.handle.Close(); err != nil {
 		l.log.Warn("agent process close", slog.String("error", err.Error()))
 	}
+	l.releaseSessionUnit(ctx, s)
+}
+
+// releaseSessionUnit cleans up the unit a closed session lived in, after its
+// process is gone. A unit the current turn still holds (a failed turn closes
+// its session after finish) is taken out of the live map first, so nothing
+// redacts with or captures a released tree. Cleanup is idempotent, and it runs
+// on a fresh deadline for captureAndRelease's reason: a cancelled caller must
+// not skip the secret-removal assertion.
+func (l *TurnLoop) releaseSessionUnit(ctx context.Context, s *liveSession) {
+	u := s.unit
+	if u == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.liveUnits[s.conversationID] == u {
+		delete(l.liveUnits, s.conversationID)
+	}
+	l.mu.Unlock()
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if _, err := u.Cleanup(cctx); err != nil {
+		l.log.Error("unit cleanup failed", slog.String("workspace_id", u.WorkspaceID), slog.String("error", err.Error()))
+	}
+}
+
+// keepsUnit reports whether u is the unit of the conversation's live session
+// and that session can carry another turn, in which case the turn end leaves
+// the unit in place for it (closeSession releases it later).
+func (l *TurnLoop) keepsUnit(conversationID string, u *Unit) bool {
+	l.mu.Lock()
+	s := l.live[conversationID]
+	l.mu.Unlock()
+	return s != nil && s.unit == u && !s.dead.Load() && !acp.PeerGone(s.handle)
 }
 
 // loop_workerID caches the loop's identity for session bookkeeping.

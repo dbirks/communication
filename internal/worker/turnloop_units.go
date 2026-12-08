@@ -280,6 +280,12 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 	// one row that says what this turn's allowlist did. It is a no-op unless this
 	// turn launched the unit and its profile committed to a host set.
 	l.journalTurnEgressAudit(cleanupCtx, c, u)
+	if l.keepsUnit(c.ConversationID, u) {
+		// ADR-0092: the harness process (and under the kubernetes launcher its
+		// chat pod) outlives this turn, so the tree, HOME and policy file it
+		// runs in stay until its session closes (closeSession releases them).
+		return
+	}
 	if _, err := u.Cleanup(cleanupCtx); err != nil {
 		l.log.Error("unit cleanup failed", slog.String("workspace_id", u.WorkspaceID), slog.String("error", err.Error()))
 	}
