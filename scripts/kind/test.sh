@@ -860,12 +860,31 @@ chat_turn_phase() {
     expected_pod="chat-$(printf '%s' "$cnv_id" | tr -d '-')"
     record "chat: conversation create" PASS "$cnv_id (prompt: say hi)"
 
+    # Diagnosis only: as soon as the chat pod runs, exec the same in-pod probe
+    # the worker runs, from outside, with a timeout. If this answers while the
+    # worker's own exec times out, the hang is in the worker's exec path; if it
+    # hangs too, it is the pod.
+    (
+        for _ in $(seq 1 120); do
+            phase="$($KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+            if [ "$phase" = "Running" ]; then
+                $KUBECTL -n "$AGENT_NS" get pod "$expected_pod" -o jsonpath='{range .spec.containers[*]}{.name}{" "}{end}{"| init: "}{range .spec.initContainers[*]}{.name}{" "}{end}{"\n"}' 2>&1 | sed 's/^/    probe-diag containers: /' >&2
+                timeout 100 $KUBECTL -n "$AGENT_NS" exec "$expected_pod" -- communication pod-verify 2>&1 | tail -8 | sed 's/^/    probe-diag exec: /' >&2
+                echo "    probe-diag exec exit: ${PIPESTATUS[0]}" >&2
+                break
+            fi
+            sleep 1
+        done
+    ) &
+    probe_diag_pid=$!
+
     # Turn 1: poll until terminal (300s), then read the journal back.
     if ! chat_poll_turn "$cnv_id" 300; then
         record "chat: first turn reached a terminal state" FAIL "still active after 300s, or the poll failed"
         return 1
     fi
     record "chat: first turn reached a terminal state" PASS "active_turn cleared within 300s"
+    wait "$probe_diag_pid" 2>/dev/null || true
     chat_capture_events "$cnv_id" "$STATE/chat-events-1.txt"
     # Which terminal event the journal actually holds — the diagnosis when a
     # turn ends failed/interrupted instead of completed.

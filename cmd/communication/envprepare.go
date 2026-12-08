@@ -58,9 +58,20 @@ var nixEgressHosts = []string{
 
 // envPreparePassThrough are the only variables carried from the process
 // environment into the tool's scrubbed environment, and only when set.
+//
+// The proxy variables are the sandbox's own: under an allowlisted network nono
+// blocks direct connects and hands the child HTTPS_PROXY (a CONNECT proxy that
+// enforces the setup allowlist), plus a CA file only when it intercepts TLS.
+// Dropping them made every download a direct connect, which Landlock refuses
+// (production chat 01a2555f: mise's go and node installs, "tcp connect error:
+// Permission denied"). They are set by the launcher, not by the repository, so
+// passing them on is not the repository's environment reaching the tool.
 var envPreparePassThrough = []string{
 	"PATH", "HOME", "TMPDIR",
 	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+	"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+	"https_proxy", "http_proxy", "all_proxy", "no_proxy",
+	"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 }
 
 // runEnvPrepare is the `communication env-prepare` entry point.

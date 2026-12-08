@@ -546,3 +546,22 @@ func TestEnvPrepareGcRootMustBeAbsoluteClean(t *testing.T) {
 		}
 	}
 }
+
+// TestScrubbedEnvKeepsTheSandboxProxy: the sandbox's proxy reaches the tool
+// (without it every download is a direct connect Landlock refuses), while
+// anything else from the process environment still does not.
+func TestScrubbedEnvKeepsTheSandboxProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:41234")
+	t.Setenv("https_proxy", "http://127.0.0.1:41234")
+	t.Setenv("GH_TOKEN", "not-for-the-tool")
+	env := scrubbedEnv(environment.KindMise, "/repo")
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:41234", "https_proxy=http://127.0.0.1:41234", "MISE_SAFE=1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("scrubbed env lacks %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "GH_TOKEN") {
+		t.Errorf("scrubbed env carries GH_TOKEN:\n%s", joined)
+	}
+}
