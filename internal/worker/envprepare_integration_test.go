@@ -295,7 +295,7 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 		if v := envIntVersion(res.Versions, []string{"go", "golang"}, "1.27."); v == "" {
 			t.Errorf("honest %s: no go 1.27.x in versions %v", kind, res.Versions)
 		}
-		if v := envIntVersion(res.Versions, []string{"node", "nodejs"}, "24."); v == "" {
+		if v := envIntVersion(res.Versions, []string{"node", "nodejs", "nodejs-slim"}, "24."); v == "" {
 			t.Errorf("honest %s: no node 24.x in versions %v", kind, res.Versions)
 		}
 	}

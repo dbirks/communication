@@ -570,6 +570,7 @@ func TestScrubbedEnvKeepsTheSandboxProxy(t *testing.T) {
 func TestApplyEnvPrepareHome(t *testing.T) {
 	t.Setenv("HOME", "/launcher-home")
 	t.Setenv("TMPDIR", "/tmp")
+	t.Setenv("XDG_RUNTIME_DIR", "/run/user/10001")
 	t.Setenv("XDG_STATE_HOME", "/launcher-home/.local/state")
 	rest, err := applyEnvPrepareHome([]string{"--repo", "/r", "--home", "/chat/home", "--tmpdir", "/unit/scratch", "--override", "flake"})
 	if err != nil {
@@ -581,7 +582,7 @@ func TestApplyEnvPrepareHome(t *testing.T) {
 	if os.Getenv("HOME") != "/chat/home" {
 		t.Errorf("HOME = %q", os.Getenv("HOME"))
 	}
-	if os.Getenv("TMPDIR") != "/unit/scratch" {
+	if os.Getenv("TMPDIR") != "/unit/scratch" || os.Getenv("XDG_RUNTIME_DIR") != "/unit/scratch" {
 		t.Errorf("TMPDIR = %q", os.Getenv("TMPDIR"))
 	}
 	if _, ok := os.LookupEnv("XDG_STATE_HOME"); ok {
@@ -629,5 +630,27 @@ func TestProfileBinVersions(t *testing.T) {
 	got := nixStoreVersions([]string{bin, "/usr/bin"})
 	if got["go"] != "1.27.4" || got["nodejs"] != "24.22.3" || len(got) != 2 {
 		t.Errorf("versions = %v", got)
+	}
+}
+
+// TestSplitStoreName follows Nix's parseDrvName and drops output suffixes.
+func TestSplitStoreName(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"abc-go-1.27.4":                    {"go", "1.27.4"},
+		"abc-nodejs-slim-24.22.3-corepack": {"nodejs-slim", "24.22.3"},
+		"abc-glibc-2.44-57-bin":            {"glibc", "2.44-57"},
+		"abc-gcc-wrapper-16.2.0":           {"gcc-wrapper", "16.2.0"},
+		"abc-python3-3.13.1":               {"python3", "3.13.1"},
+		"abc-bash-5.3p20":                  {"bash", "5.3p20"},
+	} {
+		name, version, ok := splitStoreName(in)
+		if !ok || name != want[0] || version != want[1] {
+			t.Errorf("splitStoreName(%q) = %q %q %v, want %q %q", in, name, version, ok, want[0], want[1])
+		}
+	}
+	for _, in := range []string{"abc-profile", "nodash", "abc-"} {
+		if _, _, ok := splitStoreName(in); ok {
+			t.Errorf("splitStoreName(%q) ok", in)
+		}
 	}
 }

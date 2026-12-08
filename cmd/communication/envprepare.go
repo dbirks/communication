@@ -76,7 +76,7 @@ var nixEgressHosts = []string{
 // passing them on is not the repository's environment reaching the tool.
 var envPreparePassThrough = []string{
 	"PATH", "HOME", "TMPDIR",
-	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
 	"https_proxy", "http_proxy", "all_proxy", "no_proxy",
 	"SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
@@ -253,8 +253,12 @@ func applyEnvPrepareHome(args []string) ([]string, error) {
 			return nil, fmt.Errorf("%s must be an absolute, clean path, got %q", flag, val)
 		}
 		if flag == "--tmpdir" {
-			if err := os.Setenv("TMPDIR", val); err != nil {
-				return nil, err
+			// devenv ignores TMPDIR by design and puts its runtime dir
+			// under $XDG_RUNTIME_DIR or /tmp (devenv-core paths.rs).
+			for _, x := range []string{"TMPDIR", "XDG_RUNTIME_DIR"} {
+				if err := os.Setenv(x, val); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
@@ -599,27 +603,36 @@ func profileStorePaths(binDir string) []string {
 	return out
 }
 
-// splitStoreName splits a store directory name "<hash>-<name>-<version>" at
-// the last "-" followed by a digit; the name keeps everything after the first
-// "-" of the prefix.
+// splitStoreName splits a store directory name "<hash>-<name>-<version>"
+// the way Nix's parseDrvName does: the name ends at the first "-" followed by
+// a non-letter. A trailing output suffix ("-bin", "-corepack", "-dev") is
+// dropped from the version: devbox's node links land in
+// nodejs-slim-24.22.3-corepack (environments run 48056864493).
 func splitStoreName(base string) (name, version string, ok bool) {
-	last := -1
-	for i := len(base) - 1; i >= 0; i-- {
-		if base[i] == '-' && i+1 < len(base) && base[i+1] >= '0' && base[i+1] <= '9' {
-			last = i
+	j := strings.IndexByte(base, '-')
+	if j < 0 || j+1 >= len(base) {
+		return "", "", false
+	}
+	rest := base[j+1:]
+	cut := -1
+	for i := 0; i+1 < len(rest); i++ {
+		if rest[i] == '-' && !isASCIILetter(rest[i+1]) {
+			cut = i
 			break
 		}
 	}
-	if last <= 0 {
+	if cut <= 0 {
 		return "", "", false
 	}
-	version = base[last+1:]
-	head := base[:last]
-	if j := strings.IndexByte(head, '-'); j >= 0 && j+1 < len(head) {
-		return head[j+1:], version, true
+	name, version = rest[:cut], rest[cut+1:]
+	for {
+		k := strings.LastIndexByte(version, '-')
+		if k <= 0 || k+1 >= len(version) || !isASCIILetter(version[k+1]) {
+			break
+		}
+		version = version[:k]
 	}
-	if head != "" {
-		return head, version, true
-	}
-	return "", "", false
+	return name, version, version != ""
 }
+
+func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
