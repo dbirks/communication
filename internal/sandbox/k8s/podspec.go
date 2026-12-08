@@ -902,15 +902,20 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 			})
 		}
 	}
-	// The prepared environment (ADR-0093) is read-only input: it is prepared
-	// before the agent starts, and a session that could rewrite /nix or the
-	// mise tree could poison the next environment prepared on the node.
+	// The prepared environment (ADR-0093) is read-only input for every pod but
+	// one: an agent or attempt pod that could rewrite /nix or the mise tree
+	// could poison the next environment prepared on the node. An
+	// environment-preparation pod (EnvironmentID set, ADR-0093 Dogfood D3) is
+	// the node's single installer — it is the one pod that installs into /nix
+	// and /toolchains — so its toolchain mounts are read-write and every other
+	// pod's stay read-only.
+	toolchainReadOnly := in.EnvironmentID == ""
 	for _, p := range in.toolchainMountPaths() {
 		mounts = append(mounts, corev1.VolumeMount{
 			Name:      VolumeToolchains,
 			MountPath: p,
 			SubPath:   path.Base(p),
-			ReadOnly:  true,
+			ReadOnly:  toolchainReadOnly,
 		})
 	}
 	for _, p := range in.LocalPaths {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -15,8 +16,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/dbirks/communication/internal/agent/acp"
 	"github.com/dbirks/communication/internal/domain"
 	"github.com/dbirks/communication/internal/environment"
 	"github.com/dbirks/communication/internal/sandbox/nono"
@@ -73,6 +76,18 @@ var defaultEnvEgressHosts = []string{
 // profile, then the base system directories. Nothing from the worker's own
 // environment rides along — no COMMUNICATION_*, no token, no credential.
 const envPrepareFixedPath = "/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
+
+// envPrepareIDEnv is the environment entry that names the preparation's pod
+// under the kubernetes launcher (the same key sandbox/k8s.EnvPrepareID reads
+// in PodKeyFromPlan). The id goes in Env ONLY, never argv: the preparation
+// launch is the worker's own, and nothing re-binds its identity into argv the
+// way nono does for a chat launch.
+const envPrepareIDEnv = "COMMUNICATION_ENV_PREPARE_ID"
+
+// envTransportStdoutCap bounds the preparation's stdout through a transport:
+// the subcommand's contract is exactly one Result line, so anything larger is
+// not an answer and is refused rather than buffered without bound.
+const envTransportStdoutCap = 1 << 20 // 1 MiB
 
 // EnvRequest is what a unit asks an EnvPreparer to prepare.
 type EnvRequest struct {
@@ -132,10 +147,18 @@ type EnvPreparer struct {
 	// Timeout bounds one preparation. A hung install would otherwise hold a
 	// lease doing nothing.
 	Timeout time.Duration
-	// CacheDir is the worker-only directory that holds the per-conversation
+	// CacheDir is the worker-only directory holds the per-conversation
 	// Result cache. It is NEVER granted to any agent: it is worker state, a
 	// sibling of the policy directory's parent, never inside a workspace.
 	CacheDir string
+	// Transporter is the launcher seam (ADR-0082 §8, ADR-0093 Dogfood D3):
+	// nil means the preparation is exec'd as a local child of the worker —
+	// today's behaviour exactly. A non-nil one (the kubernetes PodTransporter)
+	// starts the preparation as its own pod, because under that launcher the
+	// agent runs in a pod and the preparation must run where the chat runs.
+	// It is consulted only in the `required` enforcement mode and only when
+	// the exec seam is not replaced.
+	Transporter acp.Transporter
 	// Logger replaces the preparation logger; nil keeps slog.Default.
 	Logger *slog.Logger
 
@@ -220,17 +243,37 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 
 	var execPath string
 	var execArgs, execEnv []string
+	var verified *acp.Verification
+	var stdout []byte
+	var lines []string
+	var err error
 	if p.enforcement() == domain.EnforceRequired {
 		if p.Sandbox == nil {
 			return kindFile, EnvOutcome{}, errors.New("worker: environment prepare could not be sandboxed: enforcement is required but no sandbox backend is configured (ADR-0019 D6, no fallback exists)")
 		}
 		var closePolicy func()
-		var err error
-		execPath, execArgs, execEnv, closePolicy, err = p.buildLaunch(ctx, req, childEnv)
+		execPath, execArgs, execEnv, verified, closePolicy, err = p.buildLaunch(ctx, req, childEnv)
 		if err != nil {
 			return kindFile, EnvOutcome{}, err
 		}
 		defer closePolicy()
+		if p.Transporter != nil && p.exec == nil {
+			// The launcher owns the preparation (ADR-0093 Dogfood D3): under the
+			// kubernetes launcher the agent runs in a pod, so the preparation
+			// runs in a pod of its own, named from the id in Env — never argv.
+			plan := acp.LaunchPlan{
+				Path:     execPath,
+				Args:     execArgs,
+				Env:      append(execEnv, envPrepareIDEnv+"="+req.ConversationID),
+				Dir:      req.RepoDir,
+				Verified: verified,
+			}
+			p.logger().Info("environment prepare via launcher",
+				slog.String("conversation_id", req.ConversationID))
+			stdout, lines, err = p.runTransport(ctx, plan)
+		} else {
+			stdout, lines, err = p.runExec(ctx, execPath, execArgs, execEnv)
+		}
 	} else {
 		// The worker's mode does not demand a sandboxed preparation: answer
 		// plainly, exactly as APMSandbox answers a non-required resolve.
@@ -239,9 +282,8 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 			return kindFile, EnvOutcome{}, errors.New("worker: environment prepare: the worker's own executable could not be located")
 		}
 		execPath, execArgs, execEnv = bin, args, childEnv
+		stdout, lines, err = p.runExec(ctx, execPath, execArgs, execEnv)
 	}
-
-	stdout, lines, err := p.runExec(ctx, execPath, execArgs, execEnv)
 	outcome := EnvOutcome{Ran: true, LogTail: envLogTail(lines)}
 	if err != nil {
 		// The failure carries the log tail (bounded): the subcommand's
@@ -265,29 +307,31 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 // setup profile (its own egress allowlist), the repository/home/scratch grants
 // plus the optional toolchain roots, the worker binary's directory as a read
 // grant, and the from-scratch environment. It returns the exec tuple the
-// preparation execs and the releaser for the private profile slot.
-func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv []string) (string, []string, []string, func(), error) {
+// preparation execs, the verification the chain earned for this launch (nil
+// only if the chain produced none), and the releaser for the private profile
+// slot.
+func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv []string) (string, []string, []string, *acp.Verification, func(), error) {
 	noop := func() {}
 	hosts, err := p.egressAllow()
 	if err != nil {
-		return "", nil, nil, noop, err
+		return "", nil, nil, nil, noop, err
 	}
 	unitID := "env-" + req.ConversationID
 	up, err := openUnitProfile(p.PolicyDir, unitID, nono.ProfileAPMResolve, nono.NetworkAllowlisted, hosts)
 	if err != nil {
-		return "", nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: materializing the setup profile: %w", err)
+		return "", nil, nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: materializing the setup profile: %w", err)
 	}
 	closePolicy := func() { closeUnitProfile(p.logger(), "env_prepare", unitID, up) }
 
 	bin := p.binary()
 	if bin == "" {
 		closePolicy()
-		return "", nil, nil, noop, errors.New("worker: environment prepare could not be sandboxed: the worker's own executable could not be located")
+		return "", nil, nil, nil, noop, errors.New("worker: environment prepare could not be sandboxed: the worker's own executable could not be located")
 	}
 	binPath, err := exec.LookPath(bin)
 	if err != nil {
 		closePolicy()
-		return "", nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the worker's own executable %q is not runnable: %w", bin, err)
+		return "", nil, nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the worker's own executable %q is not runnable: %w", bin, err)
 	}
 	// Resolve before the launch is built, the same way the apm resolve does:
 	// Landlock checks exec/read on the RESOLVED target, so the read grant must
@@ -334,18 +378,22 @@ func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv 
 	}
 	if err := spec.Plan.Check(); err != nil {
 		closePolicy()
-		return "", nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the preparation launch plan is not grantable: %w", err)
+		return "", nil, nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the preparation launch plan is not grantable: %w", err)
 	}
-	if _, err := p.Sandbox.Verify(ctx, spec); err != nil {
+	vres, err := p.Sandbox.Verify(ctx, spec)
+	if err != nil {
 		closePolicy()
-		return "", nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the sandbox verification refused the preparation launch: %w", err)
+		return "", nil, nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the sandbox verification refused the preparation launch: %w", err)
 	}
 	launchArgv, err := spec.BuildLaunchArgv()
 	if err != nil {
 		closePolicy()
-		return "", nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the preparation launch argv: %w", err)
+		return "", nil, nil, nil, noop, fmt.Errorf("worker: environment prepare could not be sandboxed: the preparation launch argv: %w", err)
 	}
-	return p.sandboxBinary(), launchArgv, p.launcherEnv(), closePolicy, nil
+	// The chain's output travels with the plan in the same shape the turn
+	// loop attaches to an agent launch (verification(res, plan)): what the
+	// journal says and what the kernel saw are the same object.
+	return p.sandboxBinary(), launchArgv, p.launcherEnv(), verification(vres, spec.Plan), closePolicy, nil
 }
 
 // childEnv builds the preparation child's environment from scratch: the fixed
@@ -366,6 +414,72 @@ func (p *EnvPreparer) childEnv(req EnvRequest) []string {
 		}
 	}
 	return env
+}
+
+// runTransport starts the preparation through the launcher seam (ADR-0082 §8,
+// ADR-0093 Dogfood D3) and collects exactly what runExec collects: the
+// bounded stdout and the stderr lines with the "env: " prefix stripped. The
+// timeout applies exactly as the local path's: when the deadline passes the
+// transport is signalled (the same kill exec.CommandContext applies) and the
+// run answers with the timeout error. A non-nil Wait error is the failure
+// shape runExec's error produces, so the caller's handling is shared.
+func (p *EnvPreparer) runTransport(ctx context.Context, plan acp.LaunchPlan) ([]byte, []string, error) {
+	cctx, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+
+	t, err := p.Transporter.Start(cctx, plan)
+	if err != nil {
+		return nil, nil, fmt.Errorf("worker: environment prepare: the launcher refused the preparation: %w", err)
+	}
+	// The subcommand reads no stdin: hang the pipe up at once.
+	_ = t.Stdin().Close()
+
+	// The timeout watchdog: the local path's exec.CommandContext kills the
+	// child when its context is done; this is the same kill for a transport.
+	finished := make(chan struct{})
+	go func() {
+		select {
+		case <-cctx.Done():
+			_ = t.Signal(syscall.SIGKILL)
+		case <-finished:
+		}
+	}()
+
+	// stderr is read concurrently with stdout: a preparation that fills both
+	// pipes must not deadlock, and the log lines get the same "env: "
+	// stripping and tail shaping envStripLines applies to the local path.
+	var lines []string
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, t.Stderr())
+		lines = envStripLines(buf.String())
+	}()
+
+	stdout, rerr := io.ReadAll(io.LimitReader(t.Stdout(), envTransportStdoutCap+1))
+	if rerr != nil || len(stdout) > envTransportStdoutCap {
+		_ = t.Signal(syscall.SIGKILL)
+	}
+	werr := t.Wait()
+	close(finished)
+	wg.Wait()
+	_ = t.Close()
+
+	if len(stdout) > envTransportStdoutCap {
+		return nil, lines, fmt.Errorf("worker: environment prepare: the preparation's stdout exceeded the %d-byte cap: it is not one Result line", envTransportStdoutCap)
+	}
+	if rerr != nil {
+		return stdout, lines, fmt.Errorf("worker: environment prepare: reading the preparation's stdout: %w", rerr)
+	}
+	if werr != nil {
+		return stdout, lines, werr
+	}
+	if ctx.Err() == nil && cctx.Err() != nil {
+		return stdout, lines, fmt.Errorf("worker: environment prepare: timed out after %s", p.timeout())
+	}
+	return stdout, lines, nil
 }
 
 // runExec execs the preparation (the real exec, or the seam a test replaced)

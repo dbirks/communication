@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -427,6 +428,213 @@ func TestEnvPreparePlainRunExecsTheRealBinary(t *testing.T) {
 	}
 	if !strings.Contains(childEnv, "HOME="+home+"\n") || !strings.Contains(childEnv, "TMPDIR="+scratch+"\n") {
 		t.Errorf("the child HOME/TMPDIR are not the unit's:\n%s", childEnv)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0093 Dogfood D3: the transporter seam. Under the kubernetes launcher the
+// agent runs in a pod, so the preparation must run where the chat runs: the
+// plan goes through acp.Transporter instead of a local exec, and the id names
+// the pod from Env only.
+
+// fakeTransporter records the plan it was handed and serves canned stdio and
+// a Wait verdict.
+type fakeTransporter struct {
+	started int
+	plan    acp.LaunchPlan
+	stdout  string
+	stderr  string
+	waitErr error
+	last    *fakeTransport
+}
+
+func (f *fakeTransporter) Start(_ context.Context, plan acp.LaunchPlan) (acp.Transport, error) {
+	f.started++
+	f.plan = plan
+	f.last = &fakeTransport{stdout: f.stdout, stderr: f.stderr, waitErr: f.waitErr}
+	return f.last, nil
+}
+
+type fakeTransport struct {
+	stdout      string
+	stderr      string
+	waitErr     error
+	stdinClosed bool
+}
+
+func (t *fakeTransport) Stdin() io.WriteCloser  { return &fakeStdin{t: t} }
+func (t *fakeTransport) Stdout() io.Reader      { return strings.NewReader(t.stdout) }
+func (t *fakeTransport) Stderr() io.Reader      { return strings.NewReader(t.stderr) }
+func (t *fakeTransport) Wait() error            { return t.waitErr }
+func (t *fakeTransport) Signal(os.Signal) error { return nil }
+func (t *fakeTransport) Close() error           { return nil }
+
+type fakeStdin struct{ t *fakeTransport }
+
+func (s *fakeStdin) Write(p []byte) (int, error) { return len(p), nil }
+func (s *fakeStdin) Close() error                { s.t.stdinClosed = true; return nil }
+
+// TestEnvPrepareTransporterRunsThePlan pins the launcher path under `required`:
+// the plan carries COMMUNICATION_ENV_PREPARE_ID in Env and NOT in argv, stdin
+// is hung up, and everything after the run (Result parse, Sanitize, the
+// worker's own Kind/File, the stripped stderr log tail) is the shared path.
+func TestEnvPrepareTransporterRunsThePlan(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	bin := envPrepBin(t)
+	sbx := &recordingSandbox{}
+	tr := &fakeTransporter{
+		stdout: cannedEnvResult + "\n",
+		stderr: "env: installing node 22.14.0\nenv: done\n",
+	}
+	p := &EnvPreparer{
+		Sandbox:      sbx,
+		LauncherHome: t.TempDir(),
+		PolicyDir:    t.TempDir(),
+		SandboxPath:  "/usr/local/bin/nono",
+		Enforcement:  domain.EnforceRequired,
+		Binary:       bin,
+		CacheDir:     cacheDir,
+		Transporter:  tr,
+		// exec stays nil: the transporter owns the run.
+	}
+	res, outcome, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-t", RepoDir: repo, Home: home, Scratch: scratch,
+	})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if tr.started != 1 {
+		t.Fatalf("transporter starts = %d, want 1", tr.started)
+	}
+	foundID := false
+	for _, kv := range tr.plan.Env {
+		if kv == "COMMUNICATION_ENV_PREPARE_ID=conv-t" {
+			foundID = true
+		}
+	}
+	if !foundID {
+		t.Errorf("plan.Env = %v, want it to carry COMMUNICATION_ENV_PREPARE_ID=conv-t", tr.plan.Env)
+	}
+	for _, arg := range tr.plan.Args {
+		// The id entry itself must never be argv; the conversation id may
+		// legitimately appear inside the profile slot's path (buildLaunch's
+		// own unit naming), so only the id entry is refused.
+		if strings.Contains(arg, "COMMUNICATION_ENV_PREPARE_ID") {
+			t.Errorf("plan.Args carries the preparation id entry: %q (the id goes in Env only)", arg)
+		}
+	}
+	if tr.plan.Path != "/usr/local/bin/nono" {
+		t.Errorf("plan.Path = %q, want the sandboxed launch path buildLaunch produced", tr.plan.Path)
+	}
+	if tr.plan.Dir != repo {
+		t.Errorf("plan.Dir = %q, want the repository", tr.plan.Dir)
+	}
+	if tr.last == nil || !tr.last.stdinClosed {
+		t.Error("the transport's stdin was never closed: the subcommand reads no stdin")
+	}
+	if !outcome.Ran {
+		t.Error("the transported preparation must report Ran=true")
+	}
+	if len(outcome.LogTail) != 2 || outcome.LogTail[0] != "installing node 22.14.0" || outcome.LogTail[1] != "done" {
+		t.Errorf("log tail = %v, want the env: prefix stripped like the local path", outcome.LogTail)
+	}
+	if res.Kind != environment.KindMise || res.File != "mise.toml" || len(res.PathEntries) != 1 || res.PathEntries[0] != "/toolchains/node/bin" {
+		t.Errorf("result = %+v, want the sanitized canned Result with the worker's own Kind/File", res)
+	}
+}
+
+// TestEnvPrepareTransporterWaitErrorCarriesLogTail: a non-nil Wait error is the
+// same failure shape the local exec produces — the error carries the log tail,
+// and the outcome still reports Ran with the detected kind and file.
+func TestEnvPrepareTransporterWaitErrorCarriesLogTail(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	tr := &fakeTransporter{
+		stderr:  "env: mise install failed: exit status 1\n",
+		waitErr: errFakeFailure,
+	}
+	p := &EnvPreparer{
+		Sandbox:      &recordingSandbox{},
+		LauncherHome: t.TempDir(),
+		PolicyDir:    t.TempDir(),
+		SandboxPath:  "/usr/local/bin/nono",
+		Enforcement:  domain.EnforceRequired,
+		Binary:       envPrepBin(t),
+		CacheDir:     cacheDir,
+		Transporter:  tr,
+	}
+	res, outcome, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-tw", RepoDir: repo, Home: home, Scratch: scratch,
+	})
+	if err == nil {
+		t.Fatal("a failing preparation must return an error")
+	}
+	if !strings.Contains(err.Error(), "mise install failed") {
+		t.Errorf("err = %v, want it to carry the log tail", err)
+	}
+	if !outcome.Ran || len(outcome.LogTail) != 1 || outcome.LogTail[0] != "mise install failed: exit status 1" {
+		t.Errorf("outcome = %+v, want Ran with the stripped log tail", outcome)
+	}
+	if res.Kind != environment.KindMise || res.File != "mise.toml" {
+		t.Errorf("failed result = %+v, want the detected kind and file", res)
+	}
+}
+
+// TestEnvPrepareTransporterStdoutOverCap: the preparation's stdout is exactly
+// one Result line; anything over the cap is refused, not buffered.
+func TestEnvPrepareTransporterStdoutOverCap(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	tr := &fakeTransporter{stdout: strings.Repeat("x", (1<<20)+16)}
+	p := &EnvPreparer{
+		Sandbox:      &recordingSandbox{},
+		LauncherHome: t.TempDir(),
+		PolicyDir:    t.TempDir(),
+		SandboxPath:  "/usr/local/bin/nono",
+		Enforcement:  domain.EnforceRequired,
+		Binary:       envPrepBin(t),
+		CacheDir:     cacheDir,
+		Transporter:  tr,
+	}
+	_, outcome, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-big", RepoDir: repo, Home: home, Scratch: scratch,
+	})
+	if err == nil {
+		t.Fatal("a stdout over the cap must return an error")
+	}
+	if !strings.Contains(err.Error(), "cap") {
+		t.Errorf("err = %v, want it to name the stdout cap", err)
+	}
+	if !outcome.Ran {
+		t.Error("the over-cap preparation did run: Ran must be true")
+	}
+}
+
+// TestEnvPrepareTransporterNilUsesLocalExec: with no transporter the local
+// exec seam is used exactly as before — the fake transporter is never called.
+func TestEnvPrepareTransporterNilUsesLocalExec(t *testing.T) {
+	repo, home, scratch, cacheDir := envPrepFixture(t)
+	bin := envPrepBin(t)
+	unused := &fakeTransporter{}
+	var execCalls int
+	p := &EnvPreparer{
+		Enforcement: domain.EnforceDisabled,
+		Binary:      bin,
+		CacheDir:    cacheDir,
+		// Transporter stays nil.
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			execCalls++
+			return []byte(cannedEnvResult + "\n"), nil, nil
+		},
+	}
+	if _, _, err := p.Prepare(context.Background(), EnvRequest{
+		ConversationID: "conv-local", RepoDir: repo, Home: home, Scratch: scratch,
+	}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if execCalls != 1 {
+		t.Errorf("exec seam calls = %d, want 1", execCalls)
+	}
+	if unused.started != 0 {
+		t.Errorf("transporter starts = %d, want 0: the local path must not consult the transporter", unused.started)
 	}
 }
 

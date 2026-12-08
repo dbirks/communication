@@ -574,6 +574,74 @@ func TestBuildPodMountsTheToolchainClaimReadOnly(t *testing.T) {
 	}
 }
 
+// ADR-0093 Dogfood D3: the toolchain mounts are read-write for the ONE pod
+// that installs into them — the environment-preparation pod — and read-only
+// for conversation and attempt pods, which must never be able to poison the
+// next environment prepared on the node.
+func TestBuildPodMountsToolchainWritableOnlyForEnvironmentPods(t *testing.T) {
+	const ownerID = "01a25456-0000-7000-8000-00000000abcd"
+	grantScopedInput := func(mutate func(*PodInput)) PodInput {
+		in := sampleInput()
+		in.AttemptID = ""
+		in.ToolchainClaim = "node-toolchains-agent-1"
+		// A grant-scoped pod mounts only its own granted subtrees, never a
+		// claim root whole.
+		in.ClaimMounts = []ClaimMount{{
+			Path:     "/data/repos/" + ownerID,
+			SubPath:  "repos/" + ownerID,
+			ReadOnly: true,
+		}}
+		mutate(&in)
+		return in
+	}
+	toolchainMounts := func(t *testing.T, in PodInput) map[string]corev1.VolumeMount {
+		t.Helper()
+		pod, err := in.Pod()
+		if err != nil {
+			t.Fatalf("Pod: %v", err)
+		}
+		out := map[string]corev1.VolumeMount{}
+		for _, m := range pod.Spec.Containers[0].VolumeMounts {
+			if m.Name == VolumeToolchains {
+				out[m.MountPath] = m
+			}
+		}
+		if len(out) != 2 {
+			t.Fatalf("toolchain mounts = %v, want exactly the two claim paths", out)
+		}
+		return out
+	}
+
+	// The environment-preparation pod installs: its /nix and /toolchains are
+	// read-write.
+	env := grantScopedInput(func(in *PodInput) { in.EnvironmentID = ownerID })
+	for p, m := range toolchainMounts(t, env) {
+		if m.ReadOnly {
+			t.Errorf("environment pod mount at %s is read-only: the preparation pod is the node's single installer", p)
+		}
+		if m.SubPath != map[string]string{ToolchainNixPath: "nix", ToolchainDir: "toolchains"}[p] {
+			t.Errorf("mount at %s has subPath %q, want the claim's own name for the tree", p, m.SubPath)
+		}
+	}
+
+	// The conversation pod reads: read-only, as before.
+	conv := grantScopedInput(func(in *PodInput) { in.ConversationID = ownerID })
+	for p, m := range toolchainMounts(t, conv) {
+		if !m.ReadOnly {
+			t.Errorf("conversation pod mount at %s is writable: only the preparation pod installs", p)
+		}
+	}
+
+	// The attempt pod reads too: read-only, as before.
+	attempt := sampleInput()
+	attempt.ToolchainClaim = "node-toolchains-agent-1"
+	for p, m := range toolchainMounts(t, attempt) {
+		if !m.ReadOnly {
+			t.Errorf("attempt pod mount at %s is writable: only the preparation pod installs", p)
+		}
+	}
+}
+
 // Per-root claims (the production shape: /workspaces and /repos on separate
 // PVCs). An attempt pod mounts each root WHOLE from its own claim, with no
 // subPath — each PVC holds exactly that root's tree, so there is no

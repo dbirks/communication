@@ -1389,6 +1389,10 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 		PolicyDir:    opts.policyDir,
 		SandboxPath:  nonoPath(),
 		Enforcement:  opts.sandboxEnforcement,
+		// ADR-0093 Dogfood D3: under the kubernetes launcher the agent runs in
+		// a pod, so the preparation runs in a pod of its own through the same
+		// transporter seam (nil = the local exec of today's behaviour).
+		Transporter: opts.agentTransporter,
 		// Inside the policy root: worker-only (never granted to an agent) and
 		// writable by the worker's uid, unlike its parent (/ in the chart).
 		CacheDir: filepath.Join(opts.policyDir, "env-cache"),
