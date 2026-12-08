@@ -1,6 +1,8 @@
 package worker
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -50,5 +52,33 @@ func TestBoundRepos(t *testing.T) {
 	}
 	if got := boundRepos(all, "gone"); len(got) != 2 {
 		t.Fatalf("a binding that names no project repo got %d repos, want all 2", len(got))
+	}
+}
+
+func TestResolveUnderFollowsAliasesInsideRoots(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "installs", "node", "24.23.0")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "installs", "node", "24")
+	if err := os.Symlink("24.23.0", alias); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	escape := filepath.Join(root, "installs", "evil")
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Fatal(err)
+	}
+	rroot, _ := filepath.EvalSymlinks(root)
+	roots := []string{rroot}
+	if got, ok := resolveUnder(alias, roots); !ok || got != filepath.Join(rroot, "installs", "node", "24.23.0") {
+		t.Fatalf("alias resolved to %q, %v; want the versioned directory", got, ok)
+	}
+	if got, ok := resolveUnder(escape, roots); ok {
+		t.Fatalf("a symlink escaping the toolchain root was granted as %q", got)
+	}
+	if got, ok := resolveUnder("/does/not/exist", roots); !ok || got != "/does/not/exist" {
+		t.Fatalf("a path absent on this worker = %q, %v; want it kept as written", got, ok)
 	}
 }

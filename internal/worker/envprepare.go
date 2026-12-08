@@ -775,15 +775,48 @@ func cloneAlternates(repoDir string) []string {
 // "toolchain" role would have to travel through the wire vocabulary in
 // api/openapi.yaml and the generated UI schema, which is a contract change of
 // its own.
+//
+// Each directory is granted by its resolved path: nono resolves symlinks before
+// it asserts the grant list, so a mise alias (installs/node/24 ->
+// installs/node/24.23.0) granted as written was refused as a rule the plan
+// never asked for (production chat 01a2563a, grant_mismatch). The preparation
+// can write the toolchain cache, so a resolved target must still lie under a
+// toolchain root or the store; one that escapes is dropped, never granted.
 func toolchainGrants(res environment.Result) []wsgit.Grant {
+	roots := append(toolchainRoots(), nixStorePath)
 	var out []wsgit.Grant
+	seen := map[string]bool{}
 	for _, dir := range res.ReadOnlyDirs {
 		if dir == "" {
 			continue
 		}
-		out = append(out, wsgit.Grant{Role: wsgit.RoleMirrorRead, Path: dir, AccessLevel: wsgit.AccessReadOnly})
+		resolved, ok := resolveUnder(dir, roots)
+		if !ok || seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		out = append(out, wsgit.Grant{Role: wsgit.RoleMirrorRead, Path: resolved, AccessLevel: wsgit.AccessReadOnly})
 	}
 	return out
+}
+
+// nixStorePath is the Nix store the agent reads its toolchain from.
+const nixStorePath = "/nix/store"
+
+// resolveUnder resolves dir's symlinks and reports the result when it lies
+// under one of roots. A directory that cannot be resolved (not present on
+// this worker) is kept as written: nono resolves nothing there either.
+func resolveUnder(dir string, roots []string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir, true
+	}
+	for _, r := range roots {
+		if resolved == r || strings.HasPrefix(resolved, strings.TrimSuffix(r, "/")+"/") {
+			return resolved, true
+		}
+	}
+	return "", false
 }
 
 // applyEnvResult applies a prepared environment to the agent's launch env:
