@@ -278,7 +278,7 @@ func TestEnvPrepareDevenvRepo(t *testing.T) {
 	}
 
 	writeFakeTool(t, binDir, "devenv", `
-printf 'PATH=/opt/devenv-tools/bin:/usr/bin:/bin\x00LC_ALL=C.UTF-8\x00'
+printf 'PATH=/opt/devenv-tools/bin:/usr/bin:/bin\000LC_ALL=C.UTF-8\000'
 `)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
 
