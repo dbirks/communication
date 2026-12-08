@@ -180,8 +180,9 @@ jobs:
               -e COMMUNICATION_NONO_BIN=/usr/local/bin/nono \
               -e COMMUNICATION_TEST_CANARY=/run/communication-canary/secret \
               -e NIX_CONFIG \
+              --entrypoint /envint.test \
               communication-worker:envint \
-              /envint.test -test.run Integration -test.v -test.timeout 150m \
+              -test.run Integration -test.v -test.timeout 150m \
               > "$log" 2>&1
           }
           log=run-logs/envint-default-seccomp.log
