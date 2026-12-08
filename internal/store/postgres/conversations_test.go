@@ -1224,9 +1224,31 @@ func TestConversationListPendingPermission(t *testing.T) {
 		t.Fatalf("list = %d rows without conversation %s", len(items), chat.ID)
 		return false
 	}
+	// The cross-project list (the "All projects" Chats view) must carry the
+	// same flag: it used to scan no pending column at all, so the badge was
+	// missing there (production chat 01a256e5: project list true, all-projects
+	// list false).
+	pendingAcross := func() bool {
+		t.Helper()
+		views, _, err := APICrossProjectStore{Pool: f.pool}.ListVisibleConversations(ctx,
+			api.Caller{UserID: f.bob, OrganizationID: f.orgID}, 50, "")
+		if err != nil {
+			t.Fatalf("ListVisibleConversations: %v", err)
+		}
+		for _, v := range views {
+			if v.ID == chat.ID {
+				return v.PendingPermission
+			}
+		}
+		t.Fatalf("cross-project list = %d rows without conversation %s", len(views), chat.ID)
+		return false
+	}
 
 	if !pending() {
 		t.Fatalf("pending_permission = false while rpc-1 is pending, want true")
+	}
+	if !pendingAcross() {
+		t.Fatalf("cross-project pending_permission = false while rpc-1 is pending, want true")
 	}
 	// Answered: the answered row stops counting and the list row says idle.
 	f.exec(t, `
@@ -1236,6 +1258,9 @@ func TestConversationListPendingPermission(t *testing.T) {
 		WHERE conversation_id = $1::uuid AND acp_request_id = 'rpc-1'`, chat.ID, f.alice)
 	if pending() {
 		t.Errorf("pending_permission = true after rpc-1 is decided, want false")
+	}
+	if pendingAcross() {
+		t.Errorf("cross-project pending_permission = true after rpc-1 is decided, want false")
 	}
 	// A second request: pending among an answered one still counts.
 	f.exec(t, `

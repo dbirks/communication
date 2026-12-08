@@ -421,6 +421,10 @@ const xpConversationSelect = `
 	           SELECT 1 FROM acp_session_bindings b
 	           WHERE b.conversation_id = c.id AND b.status = 'connected'
 	       ),
+	       EXISTS (
+	           SELECT 1 FROM permission_requests pr
+	           WHERE pr.conversation_id = c.id AND pr.status = 'pending'
+	       ),
 	       COALESCE(la.run_id::text, ''), COALESCE(la.node_execution_id::text, ''),
 	       COALESCE(la.node_instance_key, ''), COALESCE(la.node_id, ''),
 	       COALESCE(la.attempt_id::text, ''), COALESCE(la.attempt_number, 0)` +
@@ -481,7 +485,7 @@ func (a APICrossProjectStore) ListVisibleConversations(ctx context.Context, c ap
 			&cv.CreatedBy, &cv.CreatedByDisplay, &cv.CreatedAt, &cv.UpdatedAt,
 			&cv.Control.Kind, &cv.Control.UserID, &cv.Control.DisplayName,
 			&cv.Control.PreviousUserID, &cv.Control.Version,
-			&cv.HasActiveTurn, &cv.AgentConnected,
+			&cv.HasActiveTurn, &cv.AgentConnected, &cv.PendingPermission,
 			&laRunID, &laNodeExec, &laNodeKey, &laNodeID, &laAttemptID, &laAttemptNumber,
 			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk); err != nil {
 			return nil, "", fmt.Errorf("postgres: scan visible conversation: %w", err)
