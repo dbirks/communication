@@ -845,7 +845,7 @@ chat_turn_phase() {
 
     # A chat with no repository has no workspace and no sandbox, so it never
     # takes the pod path: bind it to a small public repository.
-    resp="$(chat_api_post "/api/v1/projects/${project_id}/repositories" '{"name":"hello","git_url":"https://github.com/octocat/Hello-World.git","default_branch":"master"}')"
+    resp="$(chat_api_post "/api/v1/projects/${project_id}/repos" '{"name":"hello","git_url":"https://github.com/octocat/Hello-World.git","default_branch":"master"}')"
     if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
         record "chat: repository add" FAIL "$(printf '%s' "$resp" | head -c 160)"
         return 1
