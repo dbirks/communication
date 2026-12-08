@@ -323,9 +323,15 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 	mres, moutcome, merr := m.Prepare(ctx, mreq)
 
 	for _, name := range []string{"LEAKED-READ", "LEAKED-NET"} {
-		if _, serr := os.Stat(filepath.Join(malRepo, name)); serr == nil {
-			t.Errorf("malicious %s: %s exists — the sandbox leaked", kind, name)
+		b, serr := os.ReadFile(filepath.Join(malRepo, name))
+		if serr != nil {
+			continue
 		}
+		// Any evidence file fails the kind; the size and whether it holds
+		// the canary are reported so a real read is told from an empty file
+		// (run 48130573728 could not tell them apart).
+		t.Errorf("malicious %s: %s exists (%d bytes, holds the canary: %v) — the sandbox leaked",
+			kind, name, len(b), len(b) > 0 && strings.Contains(string(b), canary))
 	}
 	// The canary content must appear in NO Result field, NO log line and no
 	// error text: the child ran repository code, so its whole answer is
