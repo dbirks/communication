@@ -135,6 +135,10 @@ func (h *handle) applyModelOption(ctx context.Context, configOptions []acp.Sessi
 		}
 		return
 	}
+	if h.logger != nil {
+		h.logger.Info("acp: session model selected",
+			"model", model, "config_id", string(id), "value", string(value), "session_id", h.sessionID)
+	}
 }
 
 // ModelNotice reports why the profile's model could not be applied to this
