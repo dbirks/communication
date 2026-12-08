@@ -203,10 +203,15 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # executable" if it cannot find one, so git is a dependency of the *staging*
 # step, not only of the workspace step.
 #
+# libatomic1 is for environment-prepared tools (ADR-0093): mise installs pnpm 11
+# as its standalone build, a Node single-executable that dlopens libatomic.so.1,
+# and without it every pnpm command in a mise chat fails to start (production
+# chat 01a2565b-875b).
+#
 # curl is deliberately absent: it was only ever used by an old image smoke check.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates git openssh-client libffi8 \
+      ca-certificates git openssh-client libffi8 libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # Adapter tree + launcher entry points only; no caches, no logs. COPY
