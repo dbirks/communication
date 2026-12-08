@@ -731,7 +731,11 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// pinned to: the session setup offers it to the harness through the
 		// same context carrier the launch plan uses. "" means the profile
 		// names no model, and the harness runs its default.
-		ctx = acp.WithModel(ctx, unit.Profile.Model)
+		// pi takes its model from the provider config the unit wrote into its
+		// HOME (WriteProviderConfigModel), so no ACP option is asked for.
+		if !launcher.ModelFromProviderConfig() {
+			ctx = acp.WithModel(ctx, unit.Profile.Model)
+		}
 	}
 
 	sess, err := l.spawn.NewSession(ctx, req)

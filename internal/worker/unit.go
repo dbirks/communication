@@ -493,7 +493,7 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 	// It carries base URL + model only; the API key rides ADR-0040's
 	// environment channel (Unit.Verify), never this file.
 	if launcher, ok := acp.LookupLauncher(req.LauncherID); ok {
-		if _, err := launcher.WriteProviderConfig(unit.Layout.Home); err != nil {
+		if _, err := launcher.WriteProviderConfigModel(unit.Layout.Home, req.Axes.Model); err != nil {
 			return unit, err
 		}
 	}

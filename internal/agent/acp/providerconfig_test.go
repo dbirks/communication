@@ -212,3 +212,33 @@ func TestProviderEgressHostDerivesFromTheConfiguredBaseURL(t *testing.T) {
 		t.Fatal("ApiModelsJSON renders nothing with both env vars set")
 	}
 }
+
+// TestPiWriteProviderConfigModelPrefersTheProfileModel: a profile that pins a
+// model (ADR-0068) replaces the operator's default model in both models.json
+// and the settings.json pin; the base URL stays the operator's.
+func TestPiWriteProviderConfigModelPrefersTheProfileModel(t *testing.T) {
+	piProviderEnv(t)
+	l, _ := LookupLauncher("pi")
+	if !l.ModelFromProviderConfig() {
+		t.Fatal("pi must take its model from the provider config")
+	}
+	if c, _ := LookupLauncher("claude"); c.ModelFromProviderConfig() {
+		t.Fatal("claude takes its model from an ACP option, not a provider config")
+	}
+	home := t.TempDir()
+	path, err := l.WriteProviderConfigModel(home, "profile/qwen-picked")
+	if err != nil {
+		t.Fatalf("WriteProviderConfigModel: %v", err)
+	}
+	models, _ := os.ReadFile(path)
+	settings, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "settings.json"))
+	if !strings.Contains(string(models), "profile/qwen-picked") || strings.Contains(string(models), providerTestModel) {
+		t.Errorf("models.json should name the profile model only:\n%s", models)
+	}
+	if !strings.Contains(string(models), providerTestBase) {
+		t.Errorf("models.json lost the operator base URL:\n%s", models)
+	}
+	if !strings.Contains(string(settings), `"defaultModel": "profile/qwen-picked"`) {
+		t.Errorf("settings.json pin = %s, want the profile model", settings)
+	}
+}

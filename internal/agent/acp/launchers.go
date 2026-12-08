@@ -269,9 +269,25 @@ func (l Launcher) ApiKeyKV() (string, error) {
 // launcher writes no per-turn provider config. The API key itself is referenced
 // by environment-variable interpolation in the rendered document, so the key
 // never lands in a file the worker or the journal can see.
-func (l Launcher) ApiModelsJSON() string {
+func (l Launcher) ApiModelsJSON() string { return l.apiModelsJSON("") }
+
+// providerModel is the model a per-turn provider config names: the profile's
+// own model when it pins one (ADR-0068), else the operator's ApiModel env.
+func (l Launcher) providerModel(override string) string {
+	if m := strings.TrimSpace(override); m != "" && l.ApiModel != "" {
+		return m
+	}
+	return strings.TrimSpace(os.Getenv(l.ApiModel))
+}
+
+// ModelFromProviderConfig reports whether this launcher takes its model from
+// the per-turn provider config the worker writes (pi) rather than from an ACP
+// session config option (claude, codex).
+func (l Launcher) ModelFromProviderConfig() bool { return l.ApiModel != "" }
+
+func (l Launcher) apiModelsJSON(override string) string {
 	baseURL := strings.TrimSpace(os.Getenv(l.ApiBaseURL))
-	model := strings.TrimSpace(os.Getenv(l.ApiModel))
+	model := l.providerModel(override)
 	if baseURL == "" || model == "" {
 		return ""
 	}
@@ -307,9 +323,11 @@ const providerConfigID = "pi-collective"
 // OPENAI_API_KEY in the environment that is a request to api.openai.com, which
 // the agent egress allowlist denies (correctly). The pin is what makes the
 // documented "pi talks to the configured gateway" claim actually hold.
-func (l Launcher) ApiSettingsJSON() string {
+func (l Launcher) ApiSettingsJSON() string { return l.apiSettingsJSON("") }
+
+func (l Launcher) apiSettingsJSON(override string) string {
 	baseURL := strings.TrimSpace(os.Getenv(l.ApiBaseURL))
-	model := strings.TrimSpace(os.Getenv(l.ApiModel))
+	model := l.providerModel(override)
 	if baseURL == "" || model == "" {
 		return ""
 	}
@@ -346,7 +364,15 @@ func (l Launcher) ApiSettingsJSON() string {
 // JSON object is a refusal, not an overwrite target — silently destroying
 // staged configuration would be the worse lie.
 func (l Launcher) WriteProviderConfig(agentHome string) (string, error) {
-	doc := l.ApiModelsJSON()
+	return l.WriteProviderConfigModel(agentHome, "")
+}
+
+// WriteProviderConfigModel is WriteProviderConfig with the profile's pinned
+// model in place of the operator's ApiModel default ("" keeps the default).
+// The base URL stays the operator's: a profile picks a model on the
+// configured gateway, never a different endpoint.
+func (l Launcher) WriteProviderConfigModel(agentHome, model string) (string, error) {
+	doc := l.apiModelsJSON(model)
 	if doc == "" {
 		if strings.TrimSpace(os.Getenv(l.ApiBaseURL)) != "" || strings.TrimSpace(os.Getenv(l.ApiModel)) != "" {
 			return "", fmt.Errorf("agent %s: %s/%s are only partly set: both must name an operator variable value for a per-turn provider config to be written", l.ID, l.ApiBaseURL, l.ApiModel)
@@ -367,7 +393,7 @@ func (l Launcher) WriteProviderConfig(agentHome string) (string, error) {
 	if err := writeJSONMerging(modelsPath, doc); err != nil {
 		return "", fmt.Errorf("agent %s: write %s: %w", l.ID, modelsPath, err)
 	}
-	if settings := l.ApiSettingsJSON(); settings != "" {
+	if settings := l.apiSettingsJSON(model); settings != "" {
 		if err := writeJSONMerging(filepath.Join(dir, "settings.json"), settings); err != nil {
 			return "", fmt.Errorf("agent %s: write provider default into %s/settings.json: %w", l.ID, dir, err)
 		}
