@@ -10,7 +10,7 @@
  * - opening `HandToWorkflowDialog` via the "Run workflow" chip
  * - rendering controller/turn/archived explainers and errors in the footer
  */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconBuildingFactory2 } from "@tabler/icons-react";
 import { useAgentProfiles, useProject, useRepositories } from "../../api/queries";
 import { isGitHubRepository, useRepoIssues } from "../../api/issues";
@@ -182,8 +182,14 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
     setIssueQuery(null);
   };
 
-  const handleSubmit = (trimmed: string) => {
-    if (!isController || turnInProgress || data?.status === "archived") return;
+  // One queued follow-up while a turn runs (TODO Dogfood D1): Enter/send
+  // stores the trimmed prompt instead of refusing it; a second send replaces
+  // it. When the turn ends the queued prompt goes through the same path as a
+  // normal prompt, agent-mail parsing included.
+  const [queued, setQueued] = useState<string | null>(null);
+  const [queuedReplaced, setQueuedReplaced] = useState(false);
+
+  const submitPrompt = (trimmed: string) => {
     const ask = agentMailOn && isController ? mailAskFromPrompt(trimmed, otherRepos) : null;
     if (ask) {
       sendMessage.mutate(
@@ -194,6 +200,41 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
     }
     sendMessage.mutate({ prompt: trimmed }, { onSuccess: () => setPrompt("") });
   };
+
+  const handleSubmit = (trimmed: string) => {
+    if (!isController || data?.status === "archived") return;
+    if (turnInProgress) {
+      if (queued !== null) setQueuedReplaced(true);
+      setQueued(trimmed);
+      setPrompt("");
+      return;
+    }
+    submitPrompt(trimmed);
+  };
+
+  const cancelQueued = () => {
+    setQueued(null);
+    setQueuedReplaced(false);
+  };
+
+  // Send the queued prompt the moment the turn ends (true -> false).
+  const prevTurnInProgress = useRef(turnInProgress);
+  useEffect(() => {
+    const wasRunning = prevTurnInProgress.current;
+    prevTurnInProgress.current = turnInProgress;
+    if (!wasRunning || turnInProgress || queued === null) return;
+    const text = queued;
+    cancelQueued();
+    if (data?.status === "archived" || !isController) {
+      // No longer sendable: hand the text back to the input instead.
+      setPrompt(text);
+      return;
+    }
+    submitPrompt(text);
+    // The closure above is the render in which the turn ended; submitPrompt
+    // and the session fields it reads are current there.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnInProgress, queued]);
 
   const mentionMenuItems: MenuEntry[] =
     candidates.length > 0
@@ -295,7 +336,7 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
     : archived
       ? "This thread is archived — nothing more runs on it."
       : turnInProgress
-        ? `A turn is already open (${turnStatusText(transcript.turns, activeTurn)}). Wait for it to finish, or press Stop — a second prompt into the same turn is refused.`
+        ? `A turn is already open (${turnStatusText(transcript.turns, activeTurn)}). Send to queue your next prompt, or press Stop.`
         : null;
 
   const hasFooterContent = Boolean(
@@ -345,6 +386,27 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
     <div data-testid="chat-composer" className="shrink-0 bg-surface px-[20px] pb-[16px] pt-[6px]">
       <div className="mx-auto w-full max-w-[720px]">
         {aboveBox}
+        {queued !== null ? (
+          <div
+            data-testid="composer-queued"
+            className="mb-[6px] flex w-full items-center gap-[8px]"
+          >
+            <p className="min-w-0 flex-1 truncate text-[12.5px] text-muted">
+              <span className="font-semibold text-ink">Queued — sends when this turn ends:</span>{" "}
+              <span className="font-mono" data-testid="composer-queued-text">
+                {queued.split("\n")[0]}
+              </span>
+            </p>
+            <button
+              type="button"
+              data-testid="composer-queued-cancel"
+              onClick={cancelQueued}
+              className="shrink-0 text-[12.5px] text-muted underline hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
         <div ref={anchorRef} className="relative">
           <PromptBox
             value={prompt}
@@ -356,7 +418,10 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
             label="Prompt for the agent"
             rows={1}
             disabled={!isController || archived}
-            busy={sendMessage.isPending || turnInProgress}
+            // `turnInProgress` is deliberately NOT busy: the send button stays
+            // enabled so a controller can queue the next prompt while a turn
+            // runs (TODO Dogfood D1). The textarea is never disabled by a turn.
+            busy={sendMessage.isPending}
             chips={chips}
             trailing={trailing}
             footer={footer}
@@ -383,6 +448,13 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
         </div>
         <p className="sr-only" aria-live="polite">
           {sendMessage.isSuccess ? "Prompt queued." : ""}
+        </p>
+        <p className="sr-only" aria-live="polite" data-testid="composer-queued-live">
+          {queued === null
+            ? ""
+            : queuedReplaced
+              ? "Replaced the queued prompt with your new prompt."
+              : "Prompt queued. It sends when this turn ends."}
         </p>
       </div>
     </div>
