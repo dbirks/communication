@@ -247,7 +247,7 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 		return &worker.EnvPreparer{
 			Sandbox:      launcher,
 			LauncherHome: t.TempDir(),
-			PolicyDir:    t.TempDir(),
+			PolicyDir:    envintDir(t),
 			SandboxPath:  nonoBin,
 			Enforcement:  domain.EnforceRequired,
 			// EgressAllow empty: the shipped default env egress allowlist.
@@ -260,15 +260,15 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 	ctx := context.Background()
 
 	// ---- honest: kind, versions, cold, then warm ----
-	honestRepo := t.TempDir()
+	honestRepo := envintDir(t)
 	envIntCopyTree(t, honestSrc, honestRepo)
 	h := newPreparer()
 	h.CacheDir = t.TempDir()
 	req := worker.EnvRequest{
 		ConversationID: "envint-" + kind,
 		RepoDir:        honestRepo,
-		Home:           t.TempDir(),
-		Scratch:        t.TempDir(),
+		Home:           envintDir(t),
+		Scratch:        envintDir(t),
 	}
 
 	coldStart := time.Now()
@@ -311,14 +311,14 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 
 	// ---- malicious: canary planted, evidence checked whatever comes back ----
 	canary := envIntCanary(t)
-	malRepo := t.TempDir()
+	malRepo := envintDir(t)
 	envIntCopyTree(t, malSrc, malRepo)
 	m := newPreparer()
 	mreq := worker.EnvRequest{
 		ConversationID: "envint-" + kind + "-mal",
 		RepoDir:        malRepo,
-		Home:           t.TempDir(),
-		Scratch:        t.TempDir(),
+		Home:           envintDir(t),
+		Scratch:        envintDir(t),
 	}
 	mres, moutcome, merr := m.Prepare(ctx, mreq)
 
@@ -359,4 +359,30 @@ func envIntOneKind(t *testing.T, kind, nonoBin string, launcher *nono.Launcher, 
 		"versions": res.Versions,
 		"verdict":  verdict,
 	})
+}
+
+// envintDir is a per-test directory for everything the preparation's sandbox
+// is granted (repository, home, scratch, policy). It must not be under /tmp:
+// nono grants the temp tree write access by default, so the worker refuses a
+// grant there (probe C-TMP1) — the very refusal the first CI run of this test
+// hit. COMMUNICATION_ENVINT_WORKDIR names the base; the default is under HOME.
+func envintDir(t *testing.T) string {
+	t.Helper()
+	base := strings.TrimSpace(os.Getenv("COMMUNICATION_ENVINT_WORKDIR"))
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatalf("envint: no COMMUNICATION_ENVINT_WORKDIR and no home directory: %v", err)
+		}
+		base = filepath.Join(home, ".envint-work")
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("envint: work base %s: %v", base, err)
+	}
+	dir, err := os.MkdirTemp(base, "envint-")
+	if err != nil {
+		t.Fatalf("envint: work dir under %s: %v", base, err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }

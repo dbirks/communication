@@ -166,6 +166,8 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p run-logs
+          # Grants must live outside /tmp (probe C-TMP1): a writable work dir for uid 10001.
+          mkdir -p envint-work && sudo chown 10001:10001 envint-work
           run_matrix() {
             local log="$1"; shift
             docker run --rm "$@" \
@@ -175,6 +177,8 @@ jobs:
               -v "$PWD/testdata/environments:/fixtures:ro" \
               -v "$PWD/envint.test:/envint.test:ro" \
               -v "$PWD/canary:/run/communication-canary:ro" \
+              -v "$PWD/envint-work:/envint-work" \
+              -e COMMUNICATION_ENVINT_WORKDIR=/envint-work \
               -e COMMUNICATION_ENVINT=1 \
               -e COMMUNICATION_ENV_FIXTURES=/fixtures \
               -e COMMUNICATION_NONO_BIN=/usr/local/bin/nono \
