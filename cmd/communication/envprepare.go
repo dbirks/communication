@@ -1,0 +1,471 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dbirks/communication/internal/environment"
+)
+
+// env-prepare is the subcommand the worker runs INSIDE a chat sandbox (nono, or
+// the chat pod under ADR-0092) before the agent starts: it detects the
+// repository's declared toolchain (ADR-0093), runs the matching tool under a
+// scrubbed environment, and prints one normalized Result line on stdout.
+//
+// The security rules this carries:
+//   - the tool runs with an environment built from scratch — a fixed passlist
+//     plus the kind's own settings — so no COMMUNICATION_* variable, token or
+//     harness credential ever reaches repository hooks or plugin scripts;
+//   - the tool's stdout is parsed, never echoed; its stderr is forwarded with
+//     an "env: " prefix, capped, and variable VALUES are never logged;
+//   - stdout is exactly one machine-readable line, and on any failure there is
+//     no stdout at all.
+
+// envPrepareDefaultTimeout is the default per-tool timeout; --timeout overrides
+// it.
+const envPrepareDefaultTimeout = 15 * time.Minute
+
+// miseEgressHosts are the download hosts the mise kinds need (ADR-0093 setup
+// egress allowlist).
+var miseEgressHosts = []string{
+	"github.com",
+	"objects.githubusercontent.com",
+	"release-assets.githubusercontent.com",
+	"mise-versions.jdx.dev",
+	"nodejs.org",
+	"go.dev",
+	"dl.google.com",
+	"registry.npmjs.org",
+}
+
+// nixEgressHosts are the download hosts the nix-based kinds need.
+var nixEgressHosts = []string{
+	"cache.nixos.org",
+	"github.com",
+	"api.github.com",
+	"codeload.github.com",
+	"channels.nixos.org",
+}
+
+// envPreparePassThrough are the only variables carried from the process
+// environment into the tool's scrubbed environment, and only when set.
+var envPreparePassThrough = []string{
+	"PATH", "HOME", "TMPDIR",
+	"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+}
+
+// runEnvPrepare is the `communication env-prepare` entry point.
+func runEnvPrepare(args []string, stdout, stderr io.Writer) int {
+	repo, override, timeout, err := parseEnvPrepareArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "env-prepare: %v\n", err)
+		return 2
+	}
+	return envPrepare(context.Background(), repo, override, timeout, stdout, stderr)
+}
+
+// parseEnvPrepareArgs reads --repo <dir> [--override auto|none|<kind>]
+// [--timeout <dur>]. Both --flag value and --flag=value are accepted.
+func parseEnvPrepareArgs(args []string) (repo, override string, timeout time.Duration, err error) {
+	override = "auto"
+	timeout = envPrepareDefaultTimeout
+	repo = ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, value := arg, ""
+		hasValue := false
+		if strings.HasPrefix(arg, "--") {
+			if eq := strings.IndexByte(arg, '='); eq >= 0 {
+				name, value, hasValue = arg[:eq], arg[eq+1:], true
+			}
+		}
+		get := func() (string, error) {
+			if hasValue {
+				return value, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("flag %s needs a value", name)
+			}
+			i++
+			return args[i], nil
+		}
+		switch name {
+		case "--repo":
+			v, e := get()
+			if e != nil {
+				return "", "", 0, e
+			}
+			repo = v
+		case "--override":
+			v, e := get()
+			if e != nil {
+				return "", "", 0, e
+			}
+			override = v
+		case "--timeout":
+			v, e := get()
+			if e != nil {
+				return "", "", 0, e
+			}
+			d, e := time.ParseDuration(v)
+			if e != nil {
+				return "", "", 0, fmt.Errorf("invalid --timeout %q", v)
+			}
+			timeout = d
+		default:
+			return "", "", 0, fmt.Errorf("unknown flag %q", arg)
+		}
+	}
+	if repo == "" {
+		return "", "", 0, fmt.Errorf("--repo is required")
+	}
+	return repo, override, timeout, nil
+}
+
+// envPrepare detects the repository's kind and prepares its environment. It
+// returns the process exit code: 0 with one Result line on stdout, or 1 with
+// the failure on stderr and NO stdout.
+func envPrepare(ctx context.Context, repo, override string, timeout time.Duration, stdout, stderr io.Writer) int {
+	start := time.Now()
+	det, err := environment.Detect(repo, override)
+	if err != nil {
+		fmt.Fprintf(stderr, "env-prepare: %v\n", err)
+		return 1
+	}
+	if det.Kind == environment.KindNone {
+		return writeEnvResult(stdout, emptyEnvResult())
+	}
+	res, err := prepareKind(ctx, repo, det, timeout, start, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "env-prepare: %s %s: %v\n", det.Kind, det.File, err)
+		return 1
+	}
+	return writeEnvResult(stdout, res)
+}
+
+// emptyEnvResult is the normalized result for a repository that declares no
+// environment: the base image, nothing prepended, nothing granted.
+func emptyEnvResult() environment.Result {
+	return environment.Result{
+		Kind:           environment.KindNone,
+		Versions:       map[string]string{},
+		PathEntries:    []string{},
+		Env:            map[string]string{},
+		ReadOnlyDirs:   []string{},
+		WritableCaches: []string{},
+		EgressHosts:    []string{},
+	}
+}
+
+// writeEnvResult prints the single stdout line: the Result as JSON.
+func writeEnvResult(stdout io.Writer, res environment.Result) int {
+	b, err := json.Marshal(res)
+	if err != nil {
+		return 1
+	}
+	stdout.Write(append(b, '\n'))
+	return 0
+}
+
+// scrubbedEnv builds the tool's environment from scratch: the fixed passlist
+// (only when set in the process) plus the kind's own settings. Nothing else
+// from os.Environ() reaches the tool — no tokens, no COMMUNICATION_* values.
+func scrubbedEnv(kind environment.Kind, repo string) []string {
+	env := make([]string, 0, 8)
+	for _, name := range envPreparePassThrough {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	switch kind {
+	case environment.KindMise, environment.KindToolVersions:
+		env = append(env,
+			"MISE_SAFE=1",
+			"MISE_PARANOID=1",
+			"MISE_YES=1",
+			"MISE_TRUSTED_CONFIG_PATHS="+repo,
+		)
+		for _, name := range []string{"MISE_DATA_DIR", "MISE_CACHE_DIR"} {
+			if v, ok := os.LookupEnv(name); ok {
+				env = append(env, name+"="+v)
+			}
+		}
+	case environment.KindFlake:
+		if v, ok := os.LookupEnv("NIX_CONFIG"); ok {
+			env = append(env, "NIX_CONFIG="+v)
+		}
+	}
+	return env
+}
+
+// prepareKind runs the tool for the detected kind under the scrubbed
+// environment and assembles the normalized Result. The tool's stderr lines are
+// flushed to stderr (prefixed, capped) before returning, success or failure.
+func prepareKind(ctx context.Context, repo string, det environment.Detection, timeout time.Duration, start time.Time, stderr io.Writer) (environment.Result, error) {
+	env := scrubbedEnv(det.Kind, repo)
+	log := &envLineLog{}
+	defer log.flush(stderr)
+
+	var (
+		pathEntries []string
+		envVars     map[string]string
+		versions    = map[string]string{}
+		egress      []string
+		err         error
+	)
+	basePath := os.Getenv("PATH")
+
+	switch det.Kind {
+	case environment.KindMise, environment.KindToolVersions:
+		if _, err = runEnvStep(ctx, "mise", []string{"install"}, repo, env, timeout, log); err != nil {
+			return environment.Result{}, err
+		}
+		var out []byte
+		if out, err = runEnvStep(ctx, "mise", []string{"env", "--json"}, repo, env, timeout, log); err != nil {
+			return environment.Result{}, err
+		}
+		if pathEntries, envVars, err = environment.ParseMiseEnvJSON(out, basePath); err != nil {
+			return environment.Result{}, err
+		}
+		// Versions are best effort: a failed or unparseable `mise ls`
+		// leaves the map empty, it is never a preparation failure.
+		if ls, lerr := runEnvStep(ctx, "mise", []string{"ls", "--current", "--json"}, repo, env, timeout, log); lerr == nil {
+			versions = miseVersions(ls)
+		}
+		egress = miseEgressHosts
+	case environment.KindFlake:
+		out, err := runEnvStep(ctx, "nix", []string{
+			"print-dev-env", "--json", "--no-write-lock-file", "--option", "accept-flake-config", "false",
+		}, repo, env, timeout, log)
+		if err != nil {
+			return environment.Result{}, err
+		}
+		if pathEntries, envVars, err = environment.ParseNixDevEnvJSON(out, basePath); err != nil {
+			return environment.Result{}, err
+		}
+		versions = nixStoreVersions(pathEntries)
+		egress = nixEgressHosts
+	case environment.KindDevbox:
+		if _, err = runEnvStep(ctx, "devbox", []string{"install"}, repo, env, timeout, log); err != nil {
+			return environment.Result{}, err
+		}
+		var out []byte
+		if out, err = runEnvStep(ctx, "devbox", []string{"shellenv"}, repo, env, timeout, log); err != nil {
+			return environment.Result{}, err
+		}
+		if pathEntries, envVars, err = environment.ParseDevboxShellenv(out, basePath); err != nil {
+			return environment.Result{}, err
+		}
+		versions = nixStoreVersions(pathEntries)
+		egress = nixEgressHosts
+	case environment.KindDevenv:
+		out, err := runEnvStep(ctx, "devenv", []string{"shell", "--", "env", "-0"}, repo, env, timeout, log)
+		if err != nil {
+			return environment.Result{}, err
+		}
+		if pathEntries, envVars, err = environment.ParseEnvNUL(out, basePath); err != nil {
+			return environment.Result{}, err
+		}
+		versions = nixStoreVersions(pathEntries)
+		egress = nixEgressHosts
+	default:
+		return environment.Result{}, fmt.Errorf("unsupported kind %q", det.Kind)
+	}
+
+	if pathEntries == nil {
+		pathEntries = []string{}
+	}
+	if envVars == nil {
+		envVars = map[string]string{}
+	}
+
+	roots := []string{"/toolchains"}
+	writable := []string{}
+	if d := os.Getenv("MISE_DATA_DIR"); d != "" {
+		roots = append(roots, d)
+		for _, name := range []string{"MISE_DATA_DIR", "MISE_CACHE_DIR"} {
+			if v, ok := os.LookupEnv(name); ok && v != "" {
+				writable = append(writable, v)
+			}
+		}
+	}
+	if v, ok := os.LookupEnv("XDG_CACHE_HOME"); ok && v != "" {
+		writable = append(writable, v)
+	}
+
+	return environment.Result{
+		Kind:           det.Kind,
+		File:           det.File,
+		Versions:       versions,
+		PathEntries:    pathEntries,
+		Env:            envVars,
+		ReadOnlyDirs:   environment.ToolchainDirs(pathEntries, roots...),
+		WritableCaches: writable,
+		EgressHosts:    egress,
+		DurationMS:     time.Since(start).Milliseconds(),
+		Cached:         false,
+	}, nil
+}
+
+// runEnvStep runs one tool invocation with cwd = repo and the scrubbed
+// environment. A tool missing from PATH is reported as such; --timeout kills
+// the tool's whole process group. The tool's stdout is returned for parsing;
+// its stderr goes to the line log, never to the caller's stderr directly.
+func runEnvStep(ctx context.Context, name string, args []string, repo string, env []string, timeout time.Duration, log *envLineLog) ([]byte, error) {
+	if _, err := exec.LookPath(name); err != nil {
+		return nil, fmt.Errorf("%s is not installed in this image", name)
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(stepCtx, name, args...)
+	cmd.Dir = repo
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Kill the tool's process group, not just the tool: mise and nix fork
+	// helpers that would otherwise outlive the timeout.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = log
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// envLineLog collects a tool's stderr into complete lines and keeps only the
+// last 200, so a chatty install cannot flood the worker's log.
+type envLineLog struct {
+	buf   []byte
+	lines []string
+}
+
+const envLineLogCap = 200
+
+func (l *envLineLog) Write(p []byte) (int, error) {
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			break
+		}
+		l.push(string(l.buf[:i]))
+		l.buf = l.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+func (l *envLineLog) push(line string) {
+	l.lines = append(l.lines, line)
+	if len(l.lines) > envLineLogCap {
+		l.lines = l.lines[len(l.lines)-envLineLogCap:]
+	}
+}
+
+// flush writes the kept lines to stderr, each prefixed "env: ".
+func (l *envLineLog) flush(stderr io.Writer) {
+	if len(l.buf) > 0 {
+		l.push(string(l.buf))
+		l.buf = nil
+	}
+	for _, line := range l.lines {
+		fmt.Fprintf(stderr, "env: %s\n", line)
+	}
+	l.lines = nil
+}
+
+// miseVersions parses `mise ls --current --json`: an array of objects with
+// tool_version and version, or an object keyed by tool name. First version
+// per tool wins; unparseable output yields an empty map (best effort).
+func miseVersions(b []byte) map[string]string {
+	versions := map[string]string{}
+	var arr []struct {
+		ToolVersion string `json:"tool_version"`
+		Version     string `json:"version"`
+	}
+	if err := json.Unmarshal(b, &arr); err == nil {
+		for _, e := range arr {
+			if e.ToolVersion == "" || e.Version == "" {
+				continue
+			}
+			if _, ok := versions[e.ToolVersion]; !ok {
+				versions[e.ToolVersion] = e.Version
+			}
+		}
+		return versions
+	}
+	var obj map[string][]struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(b, &obj); err == nil {
+		for tool, list := range obj {
+			if len(list) > 0 && list[0].Version != "" {
+				versions[tool] = list[0].Version
+			}
+		}
+	}
+	return versions
+}
+
+// nixStoreVersions extracts tool versions from PATH entries of the form
+// /nix/store/<hash>-<name>-<version>/bin: the store directory name is split
+// on the LAST "-" followed by a digit. Best effort: entries that do not fit
+// are skipped, never an error.
+func nixStoreVersions(pathEntries []string) map[string]string {
+	versions := map[string]string{}
+	for _, e := range pathEntries {
+		e = filepath.Clean(e)
+		if !strings.HasSuffix(e, "/bin") {
+			continue
+		}
+		dir := filepath.Dir(e)
+		if !strings.HasPrefix(dir, "/nix/store/") {
+			continue
+		}
+		name, version, ok := splitStoreName(filepath.Base(dir))
+		if !ok {
+			continue
+		}
+		if _, exists := versions[name]; !exists {
+			versions[name] = version
+		}
+	}
+	return versions
+}
+
+// splitStoreName splits a store directory name "<hash>-<name>-<version>" at
+// the last "-" followed by a digit; the name keeps everything after the first
+// "-" of the prefix.
+func splitStoreName(base string) (name, version string, ok bool) {
+	last := -1
+	for i := len(base) - 1; i >= 0; i-- {
+		if base[i] == '-' && i+1 < len(base) && base[i+1] >= '0' && base[i+1] <= '9' {
+			last = i
+			break
+		}
+	}
+	if last <= 0 {
+		return "", "", false
+	}
+	version = base[last+1:]
+	head := base[:last]
+	if j := strings.IndexByte(head, '-'); j >= 0 && j+1 < len(head) {
+		return head[j+1:], version, true
+	}
+	if head != "" {
+		return head, version, true
+	}
+	return "", "", false
+}

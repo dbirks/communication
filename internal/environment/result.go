@@ -7,24 +7,24 @@ package environment
 // grants.
 type Result struct {
 	// Kind is the detected environment kind.
-	Kind Kind
+	Kind Kind `json:"kind"`
 	// File is the declaration file, repository-relative; "" for none.
-	File string
+	File string `json:"file"`
 	// Versions maps a tool name to the resolved version.
-	Versions map[string]string
+	Versions map[string]string `json:"versions"`
 	// PathEntries are directories to PREPEND to the agent's PATH, in order.
-	PathEntries []string
+	PathEntries []string `json:"path_entries"`
 	// Env holds the variables to set on the agent. It never contains PATH
 	// and never contains denylisted or credential-looking names.
-	Env map[string]string
+	Env map[string]string `json:"env"`
 	// ReadOnlyDirs are directories the agent may read but not write.
-	ReadOnlyDirs []string
+	ReadOnlyDirs []string `json:"read_only_dirs"`
 	// WritableCaches are cache directories the agent may write to.
-	WritableCaches []string
+	WritableCaches []string `json:"writable_caches"`
 	// EgressHosts are the hosts the agent may need to reach.
-	EgressHosts []string
+	EgressHosts []string `json:"egress_hosts"`
 	// DurationMS is the preparation wall time in milliseconds.
-	DurationMS int64
+	DurationMS int64 `json:"duration_ms"`
 	// Cached reports whether the preparation hit a warm cache.
-	Cached bool
+	Cached bool `json:"cached"`
 }

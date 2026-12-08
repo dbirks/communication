@@ -32,6 +32,10 @@ modes:
             [args…]. ADR-0082 Decision 6: this is the only way a process starts
             in an attempt pod, and the only reason a launch value never appears
             in an exec request.
+  env-prepare (inside a sandbox) prepare the repository's declared toolchain
+            environment and print the result as one JSON line:
+            env-prepare --repo <dir> [--override auto|none|<kind>] [--timeout 15m]
+            (ADR-0093)
   version   print the binary version
   help      show this help
 `
@@ -74,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runPodVerify(stdout, stderr)
 	case "pod-exec":
 		return runPodExec(args[1:], stdout, stderr)
+	case "env-prepare":
+		return runEnvPrepare(args[1:], stdout, stderr)
 	case "acp-echo":
 		// Deliberately absent from the usage text above: it is not a run mode, it is
 		// the ACP peer the Kubernetes launcher's spike S2 needs, and it refuses to

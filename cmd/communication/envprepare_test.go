@@ -1,0 +1,385 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dbirks/communication/internal/environment"
+)
+
+// writeFakeTool places an executable shell script named name in binDir.
+func writeFakeTool(t *testing.T, binDir, name, script string) {
+	t.Helper()
+	path := filepath.Join(binDir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatalf("write fake %s: %v", name, err)
+	}
+}
+
+// runEnvPrepareCLI runs the subcommand the way main does and returns the
+// parsed Result plus the exit code, stdout and stderr text.
+func runEnvPrepareCLI(t *testing.T, args ...string) (environment.Result, int, string, string) {
+	t.Helper()
+	var out, errOut strings.Builder
+	code := runEnvPrepare(args, &out, &errOut)
+	var res environment.Result
+	if out.Len() > 0 {
+		lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+		if len(lines) != 1 {
+			t.Fatalf("stdout must be exactly one line, got %q", out.String())
+		}
+		if err := json.Unmarshal([]byte(lines[0]), &res); err != nil {
+			t.Fatalf("stdout is not the Result JSON: %v (%q)", err, out.String())
+		}
+	}
+	return res, code, out.String(), errOut.String()
+}
+
+// TestEnvPrepareMiseRepo covers the mise kind end to end with a fake mise:
+// the result JSON is right, the tool sees its fixed safe-mode settings, and
+// the scrubbed environment carries neither the planted GITHUB_TOKEN nor the
+// harness's COMMUNICATION_DATABASE_URL.
+func TestEnvPrepareMiseRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	dataDir := filepath.Join(base, "mise-data")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, dataDir, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "mise.toml"), []byte("[tools]\ngo = \"1.24\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	envFile := filepath.Join(base, "mise-env.txt")
+	goBin := filepath.Join(dataDir, "installs", "go", "1.24", "bin")
+	nodeBin := filepath.Join(dataDir, "installs", "node", "22", "bin")
+	writeFakeTool(t, binDir, "mise", fmt.Sprintf(`
+env | sort > %q
+case "$1" in
+  install)
+    echo "mise: installed go 1.24.4"
+    ;;
+  env)
+    printf '%%s' '{"PATH":"%s:%s:/usr/bin:/bin","GOBIN":"/home/agent/go/bin","GITHUB_TOKEN":"parsed-but-must-be-dropped"}'
+    ;;
+  ls)
+    printf '%%s' '[{"tool_version":"go","version":"1.24.4"},{"tool_version":"node","version":"22.3.0"}]'
+    ;;
+esac
+`, envFile, goBin, nodeBin))
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+	t.Setenv("MISE_DATA_DIR", dataDir)
+	t.Setenv("GITHUB_TOKEN", "planted-secret-must-not-reach-the-tool")
+	t.Setenv("COMMUNICATION_DATABASE_URL", "postgres://ci:secret@127.0.0.1:55432/ci")
+
+	res, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindMise || res.File != "mise.toml" {
+		t.Errorf("kind/file = %q %q, want mise mise.toml", res.Kind, res.File)
+	}
+	if res.Cached {
+		t.Error("cached must be false")
+	}
+	if got := res.Versions["go"]; got != "1.24.4" {
+		t.Errorf("versions[go] = %q, want 1.24.4", got)
+	}
+	if got := res.Versions["node"]; got != "22.3.0" {
+		t.Errorf("versions[node] = %q, want 22.3.0", got)
+	}
+	// The two toolchain bins are prepended; anything else kept comes from
+	// the process's own base PATH.
+	if len(res.PathEntries) < 2 || res.PathEntries[0] != goBin || res.PathEntries[1] != nodeBin {
+		t.Errorf("path_entries = %v, want it to start with %s and %s", res.PathEntries, goBin, nodeBin)
+	}
+	baseSet := map[string]bool{}
+	for _, e := range strings.Split(os.Getenv("PATH"), ":") {
+		baseSet[e] = true
+	}
+	for _, e := range res.PathEntries[2:] {
+		if !baseSet[e] {
+			t.Errorf("path_entries keeps non-base entry %q", e)
+		}
+	}
+	// The mise data dir is a toolchain root: the go install dir becomes a
+	// read-only grant.
+	wantRO := filepath.Join(dataDir, "installs", "go", "1.24")
+	found := false
+	for _, d := range res.ReadOnlyDirs {
+		if d == wantRO {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("read_only_dirs = %v, want it to contain %s", res.ReadOnlyDirs, wantRO)
+	}
+	if len(res.WritableCaches) != 1 || res.WritableCaches[0] != dataDir {
+		t.Errorf("writable_caches = %v, want [%s]", res.WritableCaches, dataDir)
+	}
+	if len(res.EgressHosts) == 0 || res.EgressHosts[0] != "github.com" {
+		t.Errorf("egress_hosts = %v, want the mise list starting with github.com", res.EgressHosts)
+	}
+	if _, ok := res.Env["GOBIN"]; !ok {
+		t.Errorf("env = %v, want GOBIN kept", res.Env)
+	}
+	if _, ok := res.Env["GITHUB_TOKEN"]; ok {
+		t.Errorf("env carries a credential-looking name: %v", res.Env)
+	}
+
+	// The fake recorded its full environment: fixed safe settings present,
+	// planted secrets absent.
+	recorded, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("fake mise recorded no env: %v", err)
+	}
+	envText := string(recorded)
+	for _, want := range []string{
+		"MISE_SAFE=1", "MISE_PARANOID=1", "MISE_YES=1",
+		"MISE_TRUSTED_CONFIG_PATHS=" + repo,
+		"MISE_DATA_DIR=" + dataDir,
+	} {
+		if !strings.Contains(envText, want) {
+			t.Errorf("fake mise env missing %q:\n%s", want, envText)
+		}
+	}
+	for _, forbidden := range []string{"GITHUB_TOKEN", "COMMUNICATION_DATABASE_URL", "planted-secret"} {
+		if strings.Contains(envText, forbidden) {
+			t.Errorf("fake mise env leaked %q:\n%s", forbidden, envText)
+		}
+	}
+}
+
+// TestEnvPrepareFlakeRepo covers the nix kind: canned print-dev-env JSON
+// yields PATH entries, /nix/store read-only grant and store-dir versions.
+func TestEnvPrepareFlakeRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "flake.nix"), []byte("{ devShells.default = ... }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeTool(t, binDir, "nix", `
+case "$1" in
+  print-dev-env)
+    printf '%s' '{"variables":{"PATH":{"type":"exported","value":"/nix/store/abc123-go-1.22.5/bin:/nix/store/def456-nodejs-22.3.0/bin:/usr/bin:/bin"},"IN_NIX_SHELL":{"type":"exported","value":"1"},"ignored":{"type":"var","value":"not-exported"}}}'
+    ;;
+  *)
+    echo "nix: unexpected args: $@" >&2
+    exit 2
+    ;;
+esac
+`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	res, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindFlake || res.File != "flake.nix" {
+		t.Errorf("kind/file = %q %q, want flake flake.nix", res.Kind, res.File)
+	}
+	if res.Versions["go"] != "1.22.5" || res.Versions["nodejs"] != "22.3.0" {
+		t.Errorf("versions = %v, want go 1.22.5 and nodejs 22.3.0", res.Versions)
+	}
+	wantPath := "/nix/store/abc123-go-1.22.5/bin,/nix/store/def456-nodejs-22.3.0/bin"
+	if got := strings.Join(res.PathEntries, ","); got != wantPath {
+		t.Errorf("path_entries = %q, want %q", got, wantPath)
+	}
+	found := false
+	for _, d := range res.ReadOnlyDirs {
+		if d == "/nix/store" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("read_only_dirs = %v, want /nix/store", res.ReadOnlyDirs)
+	}
+	if _, ok := res.Env["IN_NIX_SHELL"]; ok {
+		t.Errorf("env carries a denylisted name: %v", res.Env)
+	}
+	if len(res.EgressHosts) == 0 || res.EgressHosts[0] != "cache.nixos.org" {
+		t.Errorf("egress_hosts = %v, want the nix list", res.EgressHosts)
+	}
+}
+
+// TestEnvPrepareDevboxRepo covers the devbox kind: install then shellenv.
+func TestEnvPrepareDevboxRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "devbox.json"), []byte(`{"packages": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeTool(t, binDir, "devbox", `
+case "$1" in
+  install)
+    echo "devbox: packages installed"
+    ;;
+  shellenv)
+    printf 'export PATH="/tmp/devbox-go/bin:/usr/bin:/bin"\nexport GREETING="hello \\"world\\""\nhash -r\n'
+    ;;
+  *)
+    echo "devbox: unexpected args: $@" >&2
+    exit 2
+    ;;
+esac
+`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	res, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindDevbox || res.File != "devbox.json" {
+		t.Errorf("kind/file = %q %q, want devbox devbox.json", res.Kind, res.File)
+	}
+	if len(res.PathEntries) != 1 || res.PathEntries[0] != "/tmp/devbox-go/bin" {
+		t.Errorf("path_entries = %v, want [/tmp/devbox-go/bin]", res.PathEntries)
+	}
+	if want := "hello \"world\""; res.Env["GREETING"] != want {
+		t.Errorf("env[GREETING] = %q, want %q", res.Env["GREETING"], want)
+	}
+}
+
+// TestEnvPrepareDevenvRepo covers the devenv kind: NUL-separated env from
+// `devenv shell -- env -0`.
+func TestEnvPrepareDevenvRepo(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "devenv.nix"), []byte("{ pkgs, ... }:\n{\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeTool(t, binDir, "devenv", `
+printf 'PATH=/opt/devenv-tools/bin:/usr/bin:/bin\x00LC_ALL=C.UTF-8\x00'
+`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	res, code, _, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindDevenv || res.File != "devenv.nix" {
+		t.Errorf("kind/file = %q %q, want devenv devenv.nix", res.Kind, res.File)
+	}
+	if len(res.PathEntries) != 1 || res.PathEntries[0] != "/opt/devenv-tools/bin" {
+		t.Errorf("path_entries = %v, want [/opt/devenv-tools/bin]", res.PathEntries)
+	}
+	if res.Env["LC_ALL"] != "C.UTF-8" {
+		t.Errorf("env[LC_ALL] = %q, want C.UTF-8", res.Env["LC_ALL"])
+	}
+}
+
+// TestEnvPrepareNone checks that a repository with no declaration (and the
+// "none" override) prints the none result and exits 0 without running a tool.
+func TestEnvPrepareNone(t *testing.T) {
+	repo := t.TempDir()
+
+	res, code, out, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errOut)
+	}
+	if res.Kind != environment.KindNone || res.File != "" {
+		t.Errorf("kind/file = %q %q, want none \"\"", res.Kind, res.File)
+	}
+	if !strings.Contains(out, `"kind":"none"`) {
+		t.Errorf("stdout = %q, want a \"kind\":\"none\" line", out)
+	}
+	if errOut != "" {
+		t.Errorf("stderr = %q, want empty", errOut)
+	}
+}
+
+// TestEnvPrepareToolFailure checks that a tool exiting non-zero fails the
+// preparation with exit 1, NO stdout, and the error naming kind, file and
+// the tool's stderr lines prefixed "env: ".
+func TestEnvPrepareToolFailure(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	binDir := filepath.Join(base, "bin")
+	for _, d := range []string{repo, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "mise.toml"), []byte("[tools]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeTool(t, binDir, "mise", `
+echo "mise: install blew up" >&2
+exit 3
+`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH")+string(os.PathListSeparator)+"/usr/bin:/bin")
+
+	res, code, out, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if out != "" {
+		t.Errorf("a failed preparation wrote stdout: %q", out)
+	}
+	if !strings.Contains(errOut, "env: mise: install blew up") {
+		t.Errorf("stderr missing the prefixed tool line: %q", errOut)
+	}
+	if !strings.Contains(errOut, "env-prepare: mise mise.toml:") {
+		t.Errorf("stderr missing the final error line: %q", errOut)
+	}
+	_ = res
+}
+
+// TestEnvPrepareMissingTool checks the image-without-the-tool message.
+func TestEnvPrepareMissingTool(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "devbox.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An empty bin dir on PATH: no devbox anywhere.
+	emptyBin := filepath.Join(base, "empty-bin")
+	if err := os.MkdirAll(emptyBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", emptyBin)
+
+	_, code, out, errOut := runEnvPrepareCLI(t, "--repo", repo)
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if out != "" {
+		t.Errorf("a failed preparation wrote stdout: %q", out)
+	}
+	if !strings.Contains(errOut, "devbox is not installed in this image") {
+		t.Errorf("stderr = %q, want the not-installed message", errOut)
+	}
+}
