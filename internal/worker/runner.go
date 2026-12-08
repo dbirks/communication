@@ -112,6 +112,13 @@ func (l *TurnLoop) runTurn(ctx context.Context, c Claim) {
 	}
 	progress()
 
+	// Lease renewal: every RenewInterval, fenced. Zero rows = lost. It starts
+	// before the session exists because getting one can outlast the lease: a
+	// kubernetes chat pod is scheduled, pulled and started first, and an
+	// environment may be prepared cold — kind's chat turn lost its 30 s lease
+	// to exactly that and was interrupted before the prompt was sent.
+	go l.renewLoop(tctx, base, c, rt)
+
 	sess, err := l.sessionFor(base, c, rt)
 	if err != nil {
 		l.log.Error("session unavailable",
@@ -159,8 +166,6 @@ func (l *TurnLoop) runTurn(ctx context.Context, c Claim) {
 		snk.notice(n.kind, n.text)
 	}
 
-	// Lease renewal: every RenewInterval, fenced. Zero rows = lost.
-	go l.renewLoop(tctx, base, c, rt)
 	// Cancel watch: ≤ CancelPoll plus optional journal wake-ups.
 	wake := l.turnWake(tctx)
 	go l.cancelWatch(tctx, base, c, rt, wake)
