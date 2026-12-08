@@ -595,7 +595,6 @@ func TestApplyEnvPrepareHome(t *testing.T) {
 	}
 }
 
-
 // TestProfileBinVersions: a devbox-style profile bin of symlinks into the
 // store yields the packages' versions (environments run 48055274632).
 func TestProfileBinVersions(t *testing.T) {
