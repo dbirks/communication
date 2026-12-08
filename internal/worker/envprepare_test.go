@@ -730,8 +730,19 @@ func TestEnvPrepareGcRootArgAndMarker(t *testing.T) {
 		t.Fatalf("Prepare: %v", err)
 	}
 	wantRoot := filepath.Join(gcDir, "chat-conv-gc")
-	if len(args) < 5 || args[3] != "--gc-root" || args[4] != wantRoot {
+	flagValue := func(name string) string {
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == name {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	if got := flagValue("--gc-root"); got != wantRoot {
 		t.Errorf("args = %v, want ... --gc-root %s", args, wantRoot)
+	}
+	if got := flagValue("--home"); got != home {
+		t.Errorf("args = %v, want ... --home %s (the chat's home, not nono's)", args, home)
 	}
 	if _, err := os.Stat(filepath.Join(gcDir, "chat-conv-gc.used")); err != nil {
 		t.Errorf("the use marker was not written: %v", err)
@@ -855,5 +866,18 @@ func TestEnvPrepareGcRootSandboxedLaunchCarriesFlag(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("AdapterArgs = %v, want ... --gc-root %s", spec.AdapterArgs, wantRoot)
+	}
+}
+
+// TestEnvPrepareArgsCarryHomeAndOverride: the subcommand must prepare what the
+// worker detected (a repository set to flake must not re-detect mise.toml) in
+// the chat's own home (nono's launcher home is not granted).
+func TestEnvPrepareArgsCarryHomeAndOverride(t *testing.T) {
+	got := strings.Join(envPrepareArgs(EnvRequest{RepoDir: "/w/repo", Home: "/w/home", Override: "flake"}), " ")
+	if want := "env-prepare --repo /w/repo --home /w/home --override flake"; got != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	if got := strings.Join(envPrepareArgs(EnvRequest{RepoDir: "/w/repo"}), " "); got != "env-prepare --repo /w/repo" {
+		t.Errorf("args without home/override = %q", got)
 	}
 }

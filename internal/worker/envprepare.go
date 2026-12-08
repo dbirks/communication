@@ -70,6 +70,9 @@ var defaultEnvEgressHosts = []string{
 	"api.github.com",
 	"codeload.github.com",
 	"channels.nixos.org",
+	// devbox resolves `nodejs@24`-style package versions through this search
+	// API before it touches Nix (environments run 48053728958).
+	"www.nixsearch.com",
 }
 
 // envPrepareFixedPath is the PATH the preparation child sees: the nix
@@ -249,7 +252,7 @@ func (p *EnvPreparer) Prepare(ctx context.Context, req EnvRequest) (environment.
 func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det environment.Detection) (environment.Result, EnvOutcome, error) {
 	kindFile := environment.Result{Kind: det.Kind, File: det.File}
 	childEnv := p.childEnv(req)
-	args := []string{"env-prepare", "--repo", req.RepoDir}
+	args := envPrepareArgs(req)
 	if root := p.envPrepGCRoot(req.ConversationID); root != "" {
 		args = append(args, "--gc-root", root)
 	}
@@ -364,7 +367,7 @@ func (p *EnvPreparer) buildLaunch(ctx context.Context, req EnvRequest, childEnv 
 	}
 	// The preparation's own argv, including the per-chat GC root when the
 	// feature is on — the same args the plain path runs.
-	launchArgs := []string{"env-prepare", "--repo", req.RepoDir}
+	launchArgs := envPrepareArgs(req)
 	if root := p.envPrepGCRoot(req.ConversationID); root != "" {
 		launchArgs = append(launchArgs, "--gc-root", root)
 	}
@@ -876,4 +879,20 @@ func envLogTail(lines []string) []string {
 		return lines
 	}
 	return lines[len(lines)-envLogTailCap:]
+}
+
+// envPrepareArgs is the subcommand's argv: the repository, the chat's own home
+// (inside the sandbox the process HOME is nono's launcher home, which is not
+// granted, so the tools could not create ~/.local), and the repository's
+// override — without it the subcommand re-detected on its own and prepared
+// mise.toml for a repository set to flake.
+func envPrepareArgs(req EnvRequest) []string {
+	args := []string{"env-prepare", "--repo", req.RepoDir}
+	if req.Home != "" {
+		args = append(args, "--home", req.Home)
+	}
+	if o := strings.TrimSpace(req.Override); o != "" {
+		args = append(args, "--override", o)
+	}
+	return args
 }

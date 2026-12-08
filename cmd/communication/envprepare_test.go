@@ -565,3 +565,25 @@ func TestScrubbedEnvKeepsTheSandboxProxy(t *testing.T) {
 		t.Errorf("scrubbed env carries GH_TOKEN:\n%s", joined)
 	}
 }
+
+// TestApplyEnvPrepareHome: --home becomes the tools' HOME and leaves argv.
+func TestApplyEnvPrepareHome(t *testing.T) {
+	t.Setenv("HOME", "/launcher-home")
+	t.Setenv("XDG_STATE_HOME", "/launcher-home/.local/state")
+	rest, err := applyEnvPrepareHome([]string{"--repo", "/r", "--home", "/chat/home", "--override", "flake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(rest, " "); got != "--repo /r --override flake" {
+		t.Errorf("rest = %q", got)
+	}
+	if os.Getenv("HOME") != "/chat/home" {
+		t.Errorf("HOME = %q", os.Getenv("HOME"))
+	}
+	if _, ok := os.LookupEnv("XDG_STATE_HOME"); ok {
+		t.Errorf("XDG_STATE_HOME still set")
+	}
+	if _, err := applyEnvPrepareHome([]string{"--home", "relative"}); err == nil {
+		t.Errorf("a relative --home was accepted")
+	}
+}

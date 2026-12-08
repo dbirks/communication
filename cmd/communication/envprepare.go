@@ -54,6 +54,9 @@ var nixEgressHosts = []string{
 	"api.github.com",
 	"codeload.github.com",
 	"channels.nixos.org",
+	// devbox resolves `nodejs@24`-style package versions through this search
+	// API before it touches Nix (environments run 48053728958).
+	"www.nixsearch.com",
 }
 
 // envPreparePassThrough are the only variables carried from the process
@@ -76,6 +79,11 @@ var envPreparePassThrough = []string{
 
 // runEnvPrepare is the `communication env-prepare` entry point.
 func runEnvPrepare(args []string, stdout, stderr io.Writer) int {
+	args, err := applyEnvPrepareHome(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "env-prepare: %v\n", err)
+		return 2
+	}
 	repo, override, timeout, gcRoot, err := parseEnvPrepareArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "env-prepare: %v\n", err)
@@ -206,6 +214,43 @@ func writeEnvResult(stdout io.Writer, res environment.Result) int {
 	}
 	stdout.Write(append(b, '\n'))
 	return 0
+}
+
+// applyEnvPrepareHome takes `--home <abs dir>` out of args and makes it the
+// tools' HOME, dropping the XDG overrides so their state, data and cache
+// default under it. The worker passes the chat's own home: inside the sandbox
+// the process HOME is nono's launcher home, which is deliberately not granted
+// (probe C-H1), so mise, devenv and devbox failed creating ~/.local there
+// (environments run 48053728958, "Permission denied").
+func applyEnvPrepareHome(args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var home string
+		switch {
+		case a == "--home":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("flag --home needs a value")
+			}
+			i++
+			home = args[i]
+		case strings.HasPrefix(a, "--home="):
+			home = strings.TrimPrefix(a, "--home=")
+		default:
+			out = append(out, a)
+			continue
+		}
+		if !filepath.IsAbs(home) || filepath.Clean(home) != home {
+			return nil, fmt.Errorf("--home must be an absolute, clean path, got %q", home)
+		}
+		if err := os.Setenv("HOME", home); err != nil {
+			return nil, err
+		}
+		for _, x := range []string{"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
+			_ = os.Unsetenv(x)
+		}
+	}
+	return out, nil
 }
 
 // scrubbedEnv builds the tool's environment from scratch: the fixed passlist
