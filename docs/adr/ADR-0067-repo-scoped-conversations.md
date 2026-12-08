@@ -267,3 +267,11 @@ worn as a fact). The Down section drops the constraint and the column for
 test resets only. API members are additive (`repository` query + body); a
 browser that sends neither sees exactly the ADR-0065/0043 contract. Roll back
 by reverting the code: the column stays, unread, NULL-or-not, harmlessly.
+
+## Implementation note (2026-12-08)
+The binding now also scopes the workspace: a conversation created bound to a repository gets that repository alone
+in its workspace (the claim carries `conversations.repository_id`; `boundRepos` narrows the project's list), where
+the worker used to check out every project repository. The design scopes a chat to one repository, and ADR-0093
+prepares a declared environment only for a one-repository unit, so a bound chat in a multi-repository project
+never got its environment (production chats 01a25623: five repositories, no preparation). An unbound chat, or a
+binding that no longer names a project repository, keeps every repository.

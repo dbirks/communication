@@ -660,6 +660,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	if err != nil {
 		return nil, err
 	}
+	repos = boundRepos(repos, c.RepositoryID)
 	var (
 		workDir string
 		notes   []string
@@ -1022,4 +1023,19 @@ type errAutonomousWithoutSandbox struct {
 
 func (e errAutonomousWithoutSandbox) Error() string {
 	return "worker: permission mode autonomous_within_sandbox is only honest under sandbox enforcement \"required\" (ADR-0069); launcher " + e.launcher + " runs on a worker with enforcement " + e.mode + ", so the attempt is refused"
+}
+
+// boundRepos narrows a project's repositories to the one a conversation was
+// created bound to (ADR-0067). An unbound chat, or a binding that no longer
+// names a project repository, keeps every repository as before.
+func boundRepos(repos []Repo, repositoryID string) []Repo {
+	if repositoryID == "" {
+		return repos
+	}
+	for _, r := range repos {
+		if r.ID == repositoryID {
+			return []Repo{r}
+		}
+	}
+	return repos
 }

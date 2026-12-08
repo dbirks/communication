@@ -55,6 +55,12 @@ type Claim struct {
 	// link (depth 1 — a mailed chat never asks). It is resolved at claim
 	// time; DispatchMail re-checks the setting at dispatch.
 	MailAllowed bool
+
+	// RepositoryID is the repository the conversation was created bound to
+	// (ADR-0067), "" for an unbound chat. A bound chat's workspace holds that
+	// repository alone: the design scopes a chat to one repository, and with
+	// one repository its declared environment can be prepared (ADR-0093).
+	RepositoryID string
 }
 
 // TurnEvent is one journal append made on behalf of a turn or conversation.

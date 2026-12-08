@@ -108,13 +108,14 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		         AND NOT EXISTS (
 		             SELECT 1 FROM conversation_links ml
 		             WHERE ml.to_conversation_id = c.id
-		         )
+		         ),
+		       COALESCE(c.repository_id::text, '')
 		FROM conversation_turns t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = c.project_id
 		JOIN agent_profiles ap ON ap.id = COALESCE(t.agent_profile_id, c.agent_profile_id)
 		WHERE t.id = $1`, turnID).
-		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed)
+		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed, &c.RepositoryID)
 	if err != nil {
 		return worker.Claim{}, false, fmt.Errorf("postgres: read claimed turn %s: %w", turnID, err)
 	}

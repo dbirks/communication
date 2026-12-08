@@ -39,3 +39,16 @@ func TestWithEnvEgress(t *testing.T) {
 		t.Fatalf("no env hosts must leave the axis alone, got %q %v", net, hosts)
 	}
 }
+
+func TestBoundRepos(t *testing.T) {
+	all := []Repo{{ID: "a", Name: "api"}, {ID: "b", Name: "web"}}
+	if got := boundRepos(all, ""); len(got) != 2 {
+		t.Fatalf("unbound chat got %d repos, want 2", len(got))
+	}
+	if got := boundRepos(all, "b"); len(got) != 1 || got[0].Name != "web" {
+		t.Fatalf("bound chat got %+v, want only web", got)
+	}
+	if got := boundRepos(all, "gone"); len(got) != 2 {
+		t.Fatalf("a binding that names no project repo got %d repos, want all 2", len(got))
+	}
+}
