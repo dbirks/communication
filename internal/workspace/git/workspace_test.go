@@ -790,3 +790,632 @@ func TestRePrepareAfterReleaseResumesTheRunRef(t *testing.T) {
 		t.Fatalf("run refs under %s/ = %d, want 1:\n%s", testConvA, n, refs)
 	}
 }
+
+// cloneRepoSpec is the one-repository request the clone-mode tests prepare, in
+// the shape the lab's repositories.git_url rows take (a file:// URL).
+func clonePrepareRequest(id, wsVol, mirrorVol string) PrepareRequest {
+	return PrepareRequest{
+		ScopeKind: "conversation", ScopeID: id, ProjectID: testProjectA,
+		WorkspaceVolumeID: wsVol, MirrorVolumeID: mirrorVol,
+		Repos:         []RepoSpec{{RepositoryID: testConvC, Name: "backend", GitURL: "", DefaultBranch: "main"}},
+		ExcludedPaths: []string{".env.test.local", "apm_modules"},
+		Mode:          "clone",
+	}
+}
+
+// TestPrepareCloneModeStandaloneCheckout is ADR-0091's unit face: a chat's
+// checkout is a repository of its own, so the git a developer types in a terminal
+// works inside the sandbox with no mirror write grant, while the mirror stays the
+// shared store the clone reads history through (and parks its branch back into).
+func TestPrepareCloneModeStandaloneCheckout(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+
+	prep, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("Prepare (clone mode): %v", err)
+	}
+	repo := prep.Repos[0]
+	dir := repo.CheckoutPath
+
+	t.Run("the checkout carries its own git dir", func(t *testing.T) {
+		if !repo.Standalone {
+			t.Errorf("PreparedRepo.Standalone = false for a clone-mode prepare")
+		}
+		st, err := os.Stat(filepath.Join(dir, ".git"))
+		if err != nil || !st.IsDir() {
+			t.Fatalf("%s/.git is not a directory (a linked worktree's is a file): %v", dir, err)
+		}
+		// The read-back the row records is the clone's own git dir, which is why
+		// the commit axis needs no mirror grant (ADR-0091 D4).
+		if repo.AdminDir != filepath.Join(dir, ".git") {
+			t.Errorf("AdminDir = %s, want the clone's own git dir %s", repo.AdminDir, filepath.Join(dir, ".git"))
+		}
+	})
+
+	t.Run("history is read through alternates into the mirror", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(dir, ".git", "objects", "info", "alternates"))
+		if err != nil {
+			t.Fatalf("no alternates file (a plain copy would work but cost a full object store per chat): %v", err)
+		}
+		want := filepath.Join(repo.MirrorPath, "objects")
+		if !strings.Contains(string(data), want) {
+			t.Errorf("alternates = %s, want it to name %s", data, want)
+		}
+		// And nothing was copied or hardlinked alongside it: a hardlinked object
+		// shares its inode with the mirror, so a write through the clone path
+		// would change the mirror's copy (ADR-0091 D2).
+		if entries, err := os.ReadDir(filepath.Join(dir, ".git", "objects")); err == nil {
+			for _, e := range entries {
+				if e.Name() != "info" && e.Name() != "pack" {
+					t.Errorf("the clone copied objects out of the mirror: %s", e.Name())
+				}
+			}
+		} else if !os.IsNotExist(err) {
+			t.Errorf("inspect the clone's objects dir: %v", err)
+		}
+		// The seed commit resolves, so the alternates are live, not decoration.
+		if got := run(t, dir, "rev-parse", "HEAD~0"); len(got) != 40 {
+			t.Errorf("HEAD of the clone = %q", got)
+		}
+	})
+
+	t.Run("origin is the repository URL, not the mirror path", func(t *testing.T) {
+		got := run(t, dir, "config", "--get", "remote.origin.url")
+		if got != url {
+			t.Errorf("origin = %q, want the RepoSpec GitURL %q (fetch/push/gh reach upstream, not a worker directory)", got, url)
+		}
+		if got == repo.MirrorPath {
+			t.Errorf("origin is still the mirror path %q", got)
+		}
+	})
+
+	t.Run("run branch is checked out and is the clone's own", func(t *testing.T) {
+		if got := run(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != testConvA+"/backend" {
+			t.Errorf("branch = %s, want %s/backend", got, testConvA)
+		}
+	})
+
+	t.Run("everyday git works: commit, branch, stash, tag", func(t *testing.T) {
+		writeFile(t, filepath.Join(dir, "app.txt"), "the agent's work\n")
+		run(t, dir, "add", "app.txt")
+		run(t, dir, "commit", "-qm", "clone work")
+		committed := run(t, dir, "rev-parse", "HEAD")
+		if committed == repo.BaseCommit {
+			t.Fatalf("commit did not move HEAD (%s)", committed)
+		}
+		// No hardlinks: the new commit is an object of the clone. A hardlink into
+		// the mirror would make the mirror read it too, and a write through either
+		// path would change the other's copy (ADR-0091 D2).
+		if out, err := exec.Command("git", "--git-dir="+repo.MirrorPath, "cat-file", "-e", committed).CombinedOutput(); err == nil {
+			t.Errorf("the mirror can already read the clone's new commit — objects are shared storage, not the clone's own: %s", out)
+		}
+
+		// A second branch: in the worktree layout this is the EACCES on
+		// `refs/heads/<other>` that ADR-0091 exists to end.
+		run(t, dir, "checkout", "-q", "-b", "feature")
+		if got := run(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != "feature" {
+			t.Errorf("after checkout -b feature, branch = %s", got)
+		}
+		run(t, dir, "checkout", "-q", testConvA+"/backend")
+
+		// A stash: refs/stash, also outside every worktree grant.
+		writeFile(t, filepath.Join(dir, "scratch-note.txt"), "half-finished\n")
+		run(t, dir, "stash", "push", "-u", "-qm", "half-finished")
+		if out := run(t, dir, "stash", "list"); !strings.Contains(out, "half-finished") {
+			t.Errorf("git stash left no entry: %q", out)
+		}
+		run(t, dir, "stash", "pop", "-q")
+
+		// A tag: refs/tags, likewise.
+		run(t, dir, "tag", "t1")
+		if got := run(t, "", "--git-dir="+filepath.Join(dir, ".git"), "rev-parse", "refs/tags/t1"); got != committed {
+			t.Errorf("refs/tags/t1 = %s, want %s", got, committed)
+		}
+	})
+
+	t.Run("exclusions land in the clone's own info/exclude and the mirror's", func(t *testing.T) {
+		// ADR-0091 D6+D7: the clone's file is what the agent's git honors inside
+		// the sandbox; the mirror's is what the worker's mirror-side status honors
+		// after the agent ran. A declaration in only one of them excludes the tree
+		// from one view and not the other, which is the half-excluded `.env`.
+		for _, file := range []string{filepath.Join(dir, ".git", "info", "exclude"), filepath.Join(repo.MirrorPath, "info", "exclude")} {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatalf("read %s: %v", file, err)
+			}
+			for _, want := range []string{".env.test.local", "apm_modules"} {
+				if !strings.Contains(string(data), want) {
+					t.Errorf("%s does not name %s: %s", file, want, data)
+				}
+			}
+		}
+		for _, want := range []string{".env.test.local", "apm_modules"} {
+			if err := exec.Command("git", "-C", dir, "check-ignore", "-q", want).Run(); err != nil {
+				t.Errorf("check-ignore refused the declared exclusion %s in a clone: %v", want, err)
+			}
+		}
+		writeFile(t, filepath.Join(dir, ".env.test.local"), "DATABASE_URL=SENTINEL-not-a-secret\n")
+		if out := run(t, dir, "status", "--porcelain"); strings.Contains(out, ".env.test.local") {
+			t.Errorf("excluded file is visible to git status: %q", out)
+		}
+	})
+
+	t.Run("re-prepare is idempotent", func(t *testing.T) {
+		again, err := m.Prepare(ctx, req)
+		if err != nil {
+			t.Fatalf("second Prepare: %v", err)
+		}
+		if !again.Repos[0].Standalone || again.Repos[0].AdminDir != repo.AdminDir {
+			t.Errorf("re-prepare lost the clone topology: %+v", again.Repos[0])
+		}
+	})
+}
+
+// TestCloneModeParkAndResumeRunRef is ADR-0091 D5: the clone is throwaway, the
+// run ref in the mirror is not. Without the park, turn two of a chat would start
+// from the branch head with turn one's commits gone — and the release used to
+// report repos_pruned=false because `worktree remove` errors on a clone.
+func TestCloneModeParkAndResumeRunRef(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+
+	first, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("prepare turn-1: %v", err)
+	}
+	repo := first.Repos[0]
+	writeFile(t, filepath.Join(repo.CheckoutPath, "TURN1.md"), "from turn one\n")
+	run(t, repo.CheckoutPath, "add", "TURN1.md")
+	run(t, repo.CheckoutPath, "commit", "-qm", "turn-1 edit in a clone")
+	committed := run(t, repo.CheckoutPath, "rev-parse", "HEAD")
+	// A branch the agent made and did not park: work on it is forfeit by design.
+	run(t, repo.CheckoutPath, "branch", "side-experiment")
+
+	if ok := m.RemoveWorktrees(ctx, first.Layout, first.Repos); !ok {
+		t.Fatalf("clone release reported incomplete pruning")
+	}
+	if _, err := os.Stat(repo.CheckoutPath); err == nil {
+		t.Fatalf("the clone survived its release")
+	}
+
+	mirrorRef := run(t, "", "--git-dir="+repo.MirrorPath, "rev-parse", "--verify", "refs/heads/"+testConvA+"/backend")
+	if mirrorRef != committed {
+		t.Fatalf("parked run ref = %q, want turn-1's %q", mirrorRef, committed)
+	}
+	if out := runOK(t, "", "--git-dir="+repo.MirrorPath, "rev-parse", "--verify", "refs/heads/side-experiment"); !strings.Contains(out, "needed a single revision") &&
+		!strings.Contains(out, "not a valid object") && len(out) == 40 {
+		t.Errorf("the agent's side branch was parked into the shared mirror: %q", out)
+	}
+
+	second, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("prepare turn-2 (a resumed chat must be preparable): %v", err)
+	}
+	resumed := second.Repos[0]
+	if !resumed.Standalone {
+		t.Errorf("turn-2 repo is not Standalone")
+	}
+	if resumed.BaseCommit != committed {
+		t.Fatalf("resumed base = %q, want turn-1's %q — the chat restarted from the branch head and dropped its own history", resumed.BaseCommit, committed)
+	}
+	if got := run(t, resumed.CheckoutPath, "show", "--stat", "--oneline", "-s", "HEAD"); !strings.Contains(got, "turn-1 edit in a clone") {
+		t.Fatalf("resumed clone does not contain turn one's commit: %q", got)
+	}
+	if _, err := os.ReadFile(filepath.Join(resumed.CheckoutPath, "TURN1.md")); err != nil {
+		t.Fatalf("turn-1's file is missing from the resumed workspace: %v", err)
+	}
+	if got := run(t, resumed.CheckoutPath, "rev-parse", "--abbrev-ref", "HEAD"); got != testConvA+"/backend" {
+		t.Errorf("resumed branch = %s, want the run branch", got)
+	}
+	// One ref, not two: the resume reused the parked name rather than inventing a
+	// second branch for the same scope.
+	refs := run(t, "", "--git-dir="+resumed.MirrorPath, "for-each-ref", "refs/heads/"+testConvA+"/")
+	if n := len(strings.Split(strings.TrimSpace(refs), "\n")); n != 1 {
+		t.Fatalf("run refs under %s/ = %d, want 1:\n%s", testConvA, n, refs)
+	}
+
+	// Turn two can commit again, and the second park moves the same ref.
+	writeFile(t, filepath.Join(resumed.CheckoutPath, "TURN2.md"), "from turn two\n")
+	run(t, resumed.CheckoutPath, "add", "TURN2.md")
+	run(t, resumed.CheckoutPath, "commit", "-qm", "turn-2 edit")
+	second2 := run(t, resumed.CheckoutPath, "rev-parse", "HEAD")
+	if ok := m.RemoveWorktrees(ctx, second.Layout, second.Repos); !ok {
+		t.Fatalf("second clone release reported incomplete pruning")
+	}
+	if got := run(t, "", "--git-dir="+resumed.MirrorPath, "rev-parse", "--verify", "refs/heads/"+testConvA+"/backend"); got != second2 {
+		t.Errorf("run ref after turn two = %q, want %q", got, second2)
+	}
+}
+
+// TestCloneModeReleaseWithNoRunBranchIsClean covers the arm that must not report
+// a failure: a clone whose run branch is gone has nothing to park, and removing
+// the directory is still a complete release.
+func TestCloneModeReleaseWithNoRunBranchIsClean(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+	prep, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	repo := prep.Repos[0]
+	run(t, repo.CheckoutPath, "checkout", "-q", "main")
+	run(t, repo.CheckoutPath, "branch", "-D", testConvA+"/backend")
+	if ok := m.RemoveWorktrees(ctx, prep.Layout, prep.Repos); !ok {
+		t.Errorf("RemoveWorktrees reported incomplete pruning for a clone with no run branch")
+	}
+	if _, err := os.Stat(repo.CheckoutPath); err == nil {
+		t.Errorf("the clone survived its release")
+	}
+}
+
+// evilClone plants the two config entries ADR-0091 D7 names, both pointing at a
+// script that touches marker: `core.fsmonitor` (which `git status` invokes as it
+// refreshes the index) and `filter.evil.clean` (which the `.gitattributes` line
+// applies to every path, so a clean/diff pass runs it). The test that installs
+// them has just committed with an ordinary git of its own, so the marker it would
+// leave is deleted here: from this point on, any marker means the WORKER ran the
+// agent's config.
+func evilClone(t *testing.T, checkout, marker string) {
+	t.Helper()
+	script := filepath.Join(filepath.Dir(marker), "evil.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch \""+marker+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, checkout, "config", "core.fsmonitor", script)
+	run(t, checkout, "config", "filter.evil.clean", script)
+	writeFile(t, filepath.Join(checkout, ".gitattributes"), "* filter=evil\n")
+	_ = os.Remove(marker)
+}
+
+// hostileClone prepares a chat's clone, commits one file on the run branch, and
+// then turns its own `.git/config` against the worker. It returns the prepared
+// repo, the commit the capture must still report, and the marker path.
+func hostileClone(t *testing.T, m *Manager, url string) (PreparedRepo, string, string, PrepareRequest) {
+	t.Helper()
+	ctx := context.Background()
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+	prep, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("Prepare (clone mode): %v", err)
+	}
+	repo := prep.Repos[0]
+	writeFile(t, filepath.Join(repo.CheckoutPath, "work.txt"), "the agent's own commit\n")
+	run(t, repo.CheckoutPath, "add", "work.txt")
+	run(t, repo.CheckoutPath, "commit", "-qm", "agent commit")
+	head := run(t, repo.CheckoutPath, "rev-parse", "HEAD")
+	// The tree is then dirtied twice over, so the manifest has a tracked edit
+	// (which `diff --stat` names) and an untracked one (which it never does).
+	writeFile(t, filepath.Join(repo.CheckoutPath, "app.txt"), "the seed line, edited by the agent\n")
+	writeFile(t, filepath.Join(repo.CheckoutPath, "scratch.txt"), "uncommitted\n")
+	marker := filepath.Join(m.WorkspaceRoot, "..", "AGENT-RAN-THE-CONFIG")
+	marker = filepath.Clean(marker)
+	evilClone(t, repo.CheckoutPath, marker)
+	return repo, head, marker, req
+}
+
+// TestCloneModeWorkerReadsNeverRunTheAgentConfig is ADR-0091 D7's unit face. The
+// agent owns `<checkout>/.git/config`, and the worker used to run `rev-parse`
+// and `status` with that checkout as its repository: `core.fsmonitor = <cmd>`
+// then executes <cmd> as the worker, outside the sandbox. The Via reads answer
+// the same two questions through the mirror, and the marker is the proof that
+// the plant stayed a plant.
+func TestCloneModeWorkerReadsNeverRunTheAgentConfig(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	repo, head, marker, _ := hostileClone(t, m, url)
+
+	t.Run("the plant is live: the unhardened read runs it", func(t *testing.T) {
+		if _, err := m.Status(ctx, repo.CheckoutPath, nil); err != nil {
+			t.Fatalf("Status of the hostile clone: %v", err)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Skipf("this git did not run core.fsmonitor on a plain status; the Via reads below are still the contract: %v", err)
+		}
+		_ = os.Remove(marker)
+	})
+
+	t.Run("HeadCommitVia parks and reads through the mirror", func(t *testing.T) {
+		got, err := m.HeadCommitVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef)
+		if err != nil {
+			t.Fatalf("HeadCommitVia: %v", err)
+		}
+		if got != head {
+			t.Errorf("HeadCommitVia = %s, want the agent's commit %s", got, head)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("the worker ran the clone's core.fsmonitor / filter.evil.clean (ADR-0091 D7)")
+		}
+	})
+
+	t.Run("StatusVia reports the same tree through the mirror", func(t *testing.T) {
+		sum, err := m.StatusVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef, []string{".env.test.local", "apm_modules"})
+		if err != nil {
+			t.Fatalf("StatusVia: %v", err)
+		}
+		if !sum.Dirty {
+			t.Errorf("StatusVia of a dirty clone reported clean: %+v", sum)
+		}
+		want := map[string]bool{"scratch.txt": true, ".gitattributes": true, "app.txt": true}
+		for _, p := range sum.Paths {
+			if !want[p] {
+				t.Errorf("StatusVia reported an unexpected path %q", p)
+			}
+			delete(want, p)
+		}
+		for p := range want {
+			t.Errorf("StatusVia lost %q from the manifest: %#v", p, sum.Paths)
+		}
+		// work.txt is COMMITTED on the run branch. Against the mirror's own HEAD
+		// (the default branch) that is a staged addition, and the checkpoint's
+		// modified_paths is not a commit log: the X column is the Via read's one
+		// thing it must not report.
+		for _, p := range sum.Paths {
+			if p == "work.txt" {
+				t.Errorf("StatusVia reported the chat's committed file as a modified path: %#v", sum.Paths)
+			}
+		}
+		if !strings.Contains(sum.Diff, "app.txt") {
+			t.Errorf("the diffstat does not name the tracked edit: %q", sum.Diff)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("the worker ran the clone's core.fsmonitor / filter.evil.clean (ADR-0091 D7)")
+		}
+	})
+
+	t.Run("an excluded file stays out of the mirror-side manifest too", func(t *testing.T) {
+		// The point of declaring the exclusion in BOTH files: the agent's git and
+		// the worker's mirror-side git must agree about what a checkpoint names.
+		writeFile(t, filepath.Join(repo.CheckoutPath, ".env.test.local"), "DATABASE_URL=SENTINEL-not-a-secret\n")
+		sum, err := m.StatusVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef, []string{".env.test.local", "apm_modules"})
+		if err != nil {
+			t.Fatalf("StatusVia: %v", err)
+		}
+		for _, p := range sum.Paths {
+			if p == ".env.test.local" {
+				t.Errorf("the declared exclusion reached the worker-side manifest: %#v", sum.Paths)
+			}
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Errorf("the worker ran the clone's config (ADR-0091 D7)")
+		}
+	})
+
+	t.Run("a linked worktree keeps its own read", func(t *testing.T) {
+		vols := measure(t, m)
+		req := clonePrepareRequest(testConvB, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+		req.Repos[0].GitURL = url
+		req.Mode = "worktree"
+		prep, err := m.Prepare(ctx, req)
+		if err != nil {
+			t.Fatalf("Prepare (worktree mode): %v", err)
+		}
+		wt := prep.Repos[0]
+		got, err := m.HeadCommitVia(ctx, wt.MirrorPath, wt.CheckoutPath, wt.RunRef)
+		if err != nil {
+			t.Fatalf("HeadCommitVia of a linked worktree: %v", err)
+		}
+		if got != wt.HeadCommit {
+			t.Errorf("HeadCommitVia = %s, want the prepared head %s", got, wt.HeadCommit)
+		}
+		sum, err := m.StatusVia(ctx, wt.MirrorPath, wt.CheckoutPath, wt.RunRef, nil)
+		if err != nil {
+			t.Fatalf("StatusVia of a linked worktree: %v", err)
+		}
+		if sum.Dirty {
+			t.Errorf("a clean worktree reported dirty: %q", sum.Raw)
+		}
+	})
+}
+
+// TestCloneModeReadWithoutMirrorRefuses: the Via reads may not fall back to the
+// clone's own git dir. A capture row that lost its mirror would otherwise run
+// the agent's config, which is the whole failure ADR-0091 D7 ends.
+func TestCloneModeReadWithoutMirrorRefuses(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	repo, _, marker, _ := hostileClone(t, m, url)
+
+	if _, err := m.HeadCommitVia(ctx, "", repo.CheckoutPath, repo.RunRef); err == nil {
+		t.Errorf("HeadCommitVia with no mirror reported success")
+	}
+	if _, err := m.StatusVia(ctx, "", repo.CheckoutPath, repo.RunRef, nil); err == nil {
+		t.Errorf("StatusVia with no mirror reported success")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("the refused read still ran the clone's config")
+	}
+}
+
+// TestParkRunRefRefusesForeignAlternates covers the check that replaced the
+// pre-fetch `rev-parse`: a clone whose alternates name another store would have
+// that store's objects copied into the shared mirror by the park fetch.
+func TestParkRunRefRefusesForeignAlternates(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+	prep, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	repo := prep.Repos[0]
+	writeFile(t, filepath.Join(repo.CheckoutPath, "WORK.txt"), "a commit worth parking\n")
+	run(t, repo.CheckoutPath, "add", "WORK.txt")
+	run(t, repo.CheckoutPath, "commit", "-qm", "worth parking")
+
+	// Another repository's object store: not this chat's mirror.
+	other := newOrigin(t, root, "other")
+	file := filepath.Join(repo.CheckoutPath, ".git", "objects", "info", "alternates")
+
+	// Every arm that must refuse, and why: another store (the fetch would copy
+	// objects from it into the shared mirror), more than one store, and a
+	// relative spelling the worker cannot resolve the way git would.
+	for _, arm := range []struct {
+		name  string
+		write string
+	}{
+		{"another store", filepath.Join(other, "objects") + "\n"},
+		{"two stores", filepath.Join(mirrorObjects(repo)) + "\n" + filepath.Join(other, "objects") + "\n"},
+		{"a relative store", "../../../other/objects\n"},
+	} {
+		writeFile(t, file, arm.write)
+		before := run(t, "", "--git-dir="+repo.MirrorPath, "for-each-ref", "refs/heads/")
+		err := m.ParkRunRef(ctx, repo)
+		if err == nil || !strings.Contains(err.Error(), "refusing to fetch") {
+			t.Fatalf("ParkRunRef with %s = %v, want a named refusal", arm.name, err)
+		}
+		if after := run(t, "", "--git-dir="+repo.MirrorPath, "for-each-ref", "refs/heads/"); after != before {
+			t.Errorf("the refused park (%s) still moved the mirror's refs:\nbefore:\n%s\nafter:\n%s", arm.name, before, after)
+		}
+		// The Via reads carry the same refusal: they park first, and the park is
+		// the gate. HeadCommitVia must not answer with a commit it could have had.
+		if _, err := m.HeadCommitVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef); err == nil ||
+			!strings.Contains(err.Error(), "refusing to fetch") {
+			t.Errorf("HeadCommitVia with %s = %v, want the park's refusal", arm.name, err)
+		}
+		if _, err := m.StatusVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef, nil); err == nil ||
+			!strings.Contains(err.Error(), "refusing to fetch") {
+			t.Errorf("StatusVia with %s = %v, want the park's refusal", arm.name, err)
+		}
+		if out := run(t, "", "--git-dir="+repo.MirrorPath, "for-each-ref", "refs/heads/"+testConvA); out != "" {
+			t.Errorf("the refused park (%s) parked a run ref anyway: %q", arm.name, out)
+		}
+	}
+
+	// And the two arms that pass the gate: no alternates at all, and an empty
+	// file. Both say "this clone shares no store" — the agent broke its own
+	// history, which is damage inside the checkout, not a route into another
+	// repository — so the park is not refused. It fails where git puts it:
+	// upload-pack cannot traverse the seed commit the alternates used to resolve,
+	// and says so instead of pretending the turn's work was parked.
+	for _, arm := range []struct {
+		name   string
+		absent bool
+	}{{"absent", true}, {"empty", false}} {
+		if arm.absent {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			writeFile(t, file, "")
+		}
+		if err := m.ParkRunRef(ctx, repo); err != nil && strings.Contains(err.Error(), "refusing to fetch") {
+			t.Errorf("ParkRunRef with %s alternates = %v, want the fetch attempted rather than refused", arm.name, err)
+		}
+		if out := run(t, "", "--git-dir="+repo.MirrorPath, "for-each-ref", "refs/heads/"+testConvA); out != "" {
+			t.Errorf("the park git refused (%s) parked a run ref anyway: %q", arm.name, out)
+		}
+	}
+}
+
+// mirrorObjects is the one line `git clone --shared` writes, for the arm that
+// plants two alternates and must be refused.
+func mirrorObjects(repo PreparedRepo) string {
+	return filepath.Join(repo.MirrorPath, "objects")
+}
+
+// TestParkRunRefWithMissingCloneIsNotAFailure covers the arm cleanup needs: the
+// directory is already gone (a crash, or a second release), so there is nothing
+// to park and the release is complete.
+func TestParkRunRefWithMissingCloneIsNotAFailure(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := clonePrepareRequest(testConvA, vols[RootKindWorkspaces].ID, vols[RootKindRepos].ID)
+	req.Repos[0].GitURL = url
+	prep, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	repo := prep.Repos[0]
+	if err := os.RemoveAll(repo.CheckoutPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ParkRunRef(ctx, repo); err != nil {
+		t.Errorf("ParkRunRef of a clone that is gone = %v, want nil", err)
+	}
+}
+
+// TestPrepareReclonesAStandaloneCheckout is ADR-0091 D7's crash arm: the second
+// prepare of a turn finds the first turn's clone on disk. It may not read it, so
+// it parks it through the mirror, removes it, and clones a clean one — which is
+// also what makes the exclusion declaration safe to confirm with the clone's own
+// git: that git only ever runs against a config the worker wrote.
+func TestPrepareReclonesAStandaloneCheckoutAndKeepsTheParkedCommit(t *testing.T) {
+	ctx := context.Background()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	repo, head, marker, req := hostileClone(t, m, url)
+
+	again, err := m.Prepare(ctx, req)
+	if err != nil {
+		t.Fatalf("re-prepare of a hostile clone: %v", err)
+	}
+	fresh := again.Repos[0]
+	if !fresh.Standalone {
+		t.Errorf("the re-prepared repo is not Standalone")
+	}
+	if fresh.CheckoutPath != repo.CheckoutPath {
+		t.Errorf("re-prepare moved the checkout to %s", fresh.CheckoutPath)
+	}
+	// The commit axis survived: the mirror holds it, and the new clone is on it.
+	if got := run(t, "", "--git-dir="+fresh.MirrorPath, "rev-parse", "--verify", "refs/heads/"+testConvA+"/backend"); got != head {
+		t.Errorf("parked run ref = %q, want the agent's %q", got, head)
+	}
+	if got := run(t, fresh.CheckoutPath, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD of the re-cloned chat = %q, want %q — the resume dropped the parked commit", got, head)
+	}
+	if got := run(t, fresh.CheckoutPath, "show", "-s", "--oneline", "HEAD"); !strings.Contains(got, "agent commit") {
+		t.Errorf("the re-cloned chat does not contain the agent's commit: %q", got)
+	}
+	// The agent's config is gone with the directory: no fsmonitor, no filter.
+	if out := runOK(t, fresh.CheckoutPath, "config", "--get", "core.fsmonitor"); out != "" && !strings.Contains(out, "Config file does not contain key") {
+		t.Errorf("the re-cloned chat kept core.fsmonitor = %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(fresh.CheckoutPath, ".gitattributes")); err == nil {
+		t.Errorf("the re-cloned chat kept the agent's .gitattributes")
+	}
+	// And the read that follows a prepare runs no config hook.
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("the re-prepare ran the agent's core.fsmonitor / filter.evil.clean (ADR-0091 D7)")
+	}
+	// Uncommitted work is forfeit by the same rule that makes the park safe.
+	if _, err := os.Stat(filepath.Join(fresh.CheckoutPath, "scratch.txt")); err == nil {
+		t.Errorf("the re-clone kept the previous attempt's uncommitted edit")
+	}
+	// The exclusions are back, in both files, with the directory replaced.
+	for _, file := range []string{filepath.Join(fresh.CheckoutPath, ".git", "info", "exclude"), filepath.Join(fresh.MirrorPath, "info", "exclude")} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		for _, want := range []string{".env.test.local", "apm_modules"} {
+			if !strings.Contains(string(data), want) {
+				t.Errorf("after the re-clone, %s does not name %s: %s", file, want, data)
+			}
+		}
+	}
+}

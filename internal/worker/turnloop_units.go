@@ -98,15 +98,16 @@ func (s *UnitService) profileName(ctx context.Context, c Claim) (ProfileAxes, er
 		// less capable.
 		s.logger().Warn("no profile source configured; the unit runs with default axes",
 			slog.String("launcher_id", c.LauncherID))
-		return ProfileAxes{LauncherID: c.LauncherID, WorkspaceMode: "worktree"}, nil
+		return ProfileAxes{LauncherID: c.LauncherID, WorkspaceMode: "clone"}, nil
 	}
 	axes, err := s.Profiles.ProfileFor(ctx, c.ConversationID)
 	if err != nil {
 		return ProfileAxes{}, err
 	}
-	if axes.WorkspaceMode == "" {
-		axes.WorkspaceMode = "worktree"
-	}
+	// ADR-0091: a chat always gets its own clone, so ordinary git (branches,
+	// stash, fetch, push -u) works inside the sandbox; the profile's mode
+	// governs runs only.
+	axes.WorkspaceMode = "clone"
 	return axes, nil
 }
 

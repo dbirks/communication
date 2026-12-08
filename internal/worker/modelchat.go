@@ -937,6 +937,9 @@ func (m *ModelChat) captureBoundary(ctx context.Context, c AttemptClaim) {
 		repos = append(repos, CaptureRepo{
 			RowID: r.RowID, RepositoryID: r.RepositoryID, RepoName: r.RepositoryID,
 			CheckoutPath: r.CheckoutPath, RunRef: r.RunRef,
+			// No mirror on the boundary row (procexec_capture.go's construction
+			// says why): a linked worktree reads identically, and a clone-mode run
+			// refuses rather than reading the agent's config (ADR-0091 D7).
 			BaseCommit: r.BaseCommit, RecordedHead: r.RecordedHead,
 			RecordedPaths: r.RecordedPaths,
 		})

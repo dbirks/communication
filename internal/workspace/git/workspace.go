@@ -133,6 +133,12 @@ type PreparedRepo struct {
 	BaseCommit    string
 	HeadCommit    string
 	ExcludedPaths []string
+	// Standalone is true when the checkout was prepared in mode "clone"
+	// (ADR-0091): the checkout owns a `.git` DIRECTORY, reads history through
+	// `objects/info/alternates` from the read-only mirror, and needs no mirror
+	// write grant for git to work. False is the linked-worktree layout, whose
+	// index/HEAD/refs live inside the mirror.
+	Standalone bool
 	// MirrorCreated is true when this call built the mirror, false when it
 	// fetched an existing one. Drives repository.mirror_updated's mirror_kind.
 	MirrorCreated bool
@@ -302,6 +308,7 @@ func (m *Manager) prepareRepo(ctx context.Context, req PrepareRequest, layout La
 		MirrorVolume:    req.MirrorVolumeID,
 		AdminDir:        adminDir,
 		RunRef:          req.ScopeID + "/" + spec.Name,
+		Standalone:      mode == "clone",
 		BaseCommit:      strings.TrimSpace(firstLine(base)),
 		HeadCommit:      strings.TrimSpace(firstLine(head)),
 		ExcludedPaths:   excluded,
@@ -470,15 +477,33 @@ func linkRefNamespace(ctx context.Context, r *Runner, mirror Mirror, scopeID str
 // ensureCheckout adds the linked worktree (or, in clone mode, a standalone
 // clone from the mirror) on the per-scope branch.
 func (m *Manager) ensureCheckout(ctx context.Context, mirror Mirror, scopeID string, spec RepoSpec, checkout, mode string) error {
+	runRef := scopeID + "/" + spec.Name
 	if _, err := os.Stat(filepath.Join(checkout, ".git")); err == nil {
-		return nil // already prepared: an earlier attempt (or a restart) did it
+		if !standaloneCheckout(checkout) {
+			return nil // a linked worktree already prepared: an earlier attempt (or a restart) did it
+		}
+		// ADR-0091 D7: a standalone checkout found at prepare is a repository the
+		// agent owned, and its `.git/config` is the agent's. Nothing here may read
+		// it (`rev-parse`, `status`, an `ls-files` probe — anything that parses the
+		// config could run the `core.fsmonitor` / `filter.*.clean` / `diff.external`
+		// it names, as the worker, outside the sandbox). So park the run branch
+		// through the mirror — which reads only `objects/info/alternates` in Go and
+		// refuses a clone whose alternates name anything but this mirror — then drop
+		// the directory and clone a fresh one, whose config the worker wrote. The
+		// commit axis is untouched: the parked ref is what the resume below checks
+		// out, so a crash between turns costs the dirty edits and not the history.
+		if err := m.parkRunRef(ctx, PreparedRepo{CheckoutPath: checkout, MirrorPath: mirror.Path, RunRef: runRef}, runRef); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(checkout); err != nil {
+			return fmt.Errorf("workspace: remove the stale clone %s before re-cloning it: %w", checkout, err)
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("workspace: inspect %s: %w", checkout, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(checkout), 0o755); err != nil {
 		return fmt.Errorf("workspace: create %s: %w", filepath.Dir(checkout), err)
 	}
-	runRef := scopeID + "/" + spec.Name
 	// Does this conversation already have a run branch? A *released* workspace
 	// keeps its refs by design (ADR-0017 D1: the run ref persists so the next turn
 	// on the same conversation continues from what the last one committed), so on
@@ -516,14 +541,38 @@ func (m *Manager) ensureCheckout(ctx context.Context, mirror Mirror, scopeID str
 		}
 	}
 	if mode == "clone" {
-		if _, err := m.Git.Run(ctx, "", "clone", "--quiet", "--no-local", mirror.Path, checkout); err != nil {
+		// ADR-0091: `--shared`, not `--no-local`. The old argv was a full object
+		// copy per chat (that is what `--no-local` forces) with the mirror's path
+		// as origin and no way for the agent's ordinary git to reach upstream.
+		// `--shared` makes the checkout a self-contained repository — its own
+		// index, refs, config and new objects — that reads existing history
+		// through `objects/info/alternates` pointing into the mirror, which stays
+		// read-only to the agent. Observed on git 2.56.1: the clone writes only
+		// `objects/info/alternates` (no copied objects, therefore no hardlinks —
+		// a hardlink would share the mirror's inode, and a write through the
+		// clone path would change the mirror's copy).
+		if _, err := m.Git.Run(ctx, "", "clone", "--quiet", "--shared", mirror.Path, checkout); err != nil {
 			return fmt.Errorf("workspace: clone %s from mirror: %w", checkout, err)
 		}
+		if spec.GitURL != "" {
+			// The clone's origin is the mirror path git was handed; an agent's
+			// `fetch`, `push -u` and `gh pr create` must talk to the repository,
+			// not to a worker-local directory (ADR-0091 D3). Credentials stay
+			// env-only (ADR-0045/ADR-0061) and egress stays the profile's.
+			// An empty GitURL (a mirror that outlived its row's URL, or a bare-path
+			// fixture) leaves origin at the mirror: there is nothing better to name.
+			if _, err := m.Git.Run(ctx, checkout, "remote", "set-url", "origin", spec.GitURL); err != nil {
+				return fmt.Errorf("workspace: point origin of %s at %s: %w", checkout, Redact(spec.GitURL), err)
+			}
+		}
 		if hasRunRef {
-			// A clone-mode workspace was removed with its branch still in the
-			// mirror; cloning then checking out the existing branch is the only
-			// way to resume without inventing a second history.
-			if _, err := m.Git.Run(ctx, checkout, "checkout", "-q", runRef); err != nil {
+			// A clone-mode workspace was released with its branch still in the
+			// mirror (ADR-0091 D5 parked it there); the clone saw that branch as a
+			// remote-tracking ref, so resume from it explicitly. `checkout <runRef>`
+			// would lean on DWIM creating a local branch out of the remote-tracking
+			// one — and the run ref's own name contains a slash
+			// (`<scope>/<repo>`), which is exactly the shape DWIM guesses about.
+			if _, err := m.Git.Run(ctx, checkout, "checkout", "-q", "-b", runRef, "refs/remotes/origin/"+runRef); err != nil {
 				return fmt.Errorf("workspace: resume run branch %s in cloned %s: %w", runRef, checkout, err)
 			}
 			return nil
@@ -673,7 +722,45 @@ func declareExclusions(ctx context.Context, r *Runner, mirror Mirror, checkout s
 		return nil
 	}
 
-	file := mirror.InfoExclude()
+	// ADR-0091 D6+D7: a standalone clone is excluded in BOTH files. It needs the
+	// clone's own `.git/info/exclude` because that is the file the agent's git
+	// reads inside the sandbox (probes X1/X2 say a *linked worktree*'s own
+	// $(git-dir)/info/exclude is ignored — for a clone the relation inverts, the
+	// clone never reads the mirror's). And it needs the mirror's because after
+	// the agent ran, the worker reads the tree through the mirror
+	// (`--git-dir=<mirror> --work-tree=<checkout>`, StatusVia), and *that* git
+	// reads only the mirror's file. A tracked-then-ignored `.env` would otherwise
+	// be missing from the agent's view and present in the checkpoint — the one
+	// exclusion failure mode ADR-0017 D3 calls fatal. Both files are worker-
+	// written before the agent starts, so both carry the same trust; an agent may
+	// clear its own, which is why Status filters the declared set again in code.
+	files := []string{mirror.InfoExclude()}
+	if standaloneCheckout(checkout) {
+		files = append(files, filepath.Join(checkout, ".git", "info", "exclude"))
+	}
+	for _, file := range files {
+		if err := appendExclusions(file, want); err != nil {
+			return err
+		}
+	}
+
+	// Confirm it took, per path, in the checkout that will hold it. Probes
+	// X1/X3 are the history: writing to the wrong file "succeeds" completely
+	// and hides nothing. For a standalone clone this is the agent's own view of
+	// the tree; the mirror's file (which the worker-side StatusVia reads) takes
+	// the same bytes, written by the same call.
+	for _, p := range want {
+		if _, err := r.Run(ctx, checkout, "check-ignore", "-q", p); err != nil {
+			return fmt.Errorf("workspace: %s is not ignored in %s after declaring it in %s (probes X1/X3): %w", p, checkout, strings.Join(files, " and "), err)
+		}
+	}
+	return nil
+}
+
+// appendExclusions adds the declared set to one exclude file: idempotent
+// (sorted-deduped read first, append-only write), so a million prepares do not
+// grow it and every file of a standalone checkout gets the same bytes.
+func appendExclusions(file string, want []string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("workspace: create %s: %w", filepath.Dir(file), err)
 	}
@@ -691,50 +778,67 @@ func declareExclusions(ctx context.Context, r *Runner, mirror Mirror, checkout s
 			add = append(add, p)
 		}
 	}
-	if len(add) > 0 {
-		f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return fmt.Errorf("workspace: open %s: %w", file, err)
-		}
-		var sb strings.Builder
-		for _, p := range add {
-			sb.WriteString(p)
-			sb.WriteString("\n")
-		}
-		if _, err := f.WriteString(sb.String()); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("workspace: append %s: %w", file, err)
-		}
-		if err := f.Close(); err != nil {
-			return fmt.Errorf("workspace: close %s: %w", file, err)
-		}
+	if len(add) == 0 {
+		return nil
 	}
-
-	// Confirm it took, per path, in the checkout that will hold it. Probes
-	// X1/X3 are the history: writing to the wrong file "succeeds" completely
-	// and hides nothing.
-	for _, p := range want {
-		if _, err := r.Run(ctx, checkout, "check-ignore", "-q", p); err != nil {
-			return fmt.Errorf("workspace: %s is not ignored in %s after declaring it in %s (probes X1/X3): %w", p, checkout, file, err)
-		}
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("workspace: open %s: %w", file, err)
+	}
+	var sb strings.Builder
+	for _, p := range add {
+		sb.WriteString(p)
+		sb.WriteString("\n")
+	}
+	if _, err := f.WriteString(sb.String()); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("workspace: append %s: %w", file, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("workspace: close %s: %w", file, err)
 	}
 	return nil
 }
 
-// RemoveWorktrees releases a workspace's checkouts: `worktree remove --force`
-// then `prune`, proven not to disturb another live run by W6. It returns false
-// (never an error) when a worktree could not be removed, which the caller
-// reports as workspace.released with repos_pruned=false rather than pretending.
+// standaloneCheckout reports whether a checkout carries its own git directory —
+// mode "clone" (ADR-0091) — rather than a `.git` FILE pointing at an admin dir
+// inside the mirror. The answer is read from the tree, not from the caller's
+// memory, because the same call sites run against a row written by an earlier
+// attempt (RemoveWorktrees on cleanup, DeclareExclusions between prepare and
+// launch) and the layout on disk is the only thing both agree on.
+func standaloneCheckout(checkout string) bool {
+	if checkout == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(checkout, ".git"))
+	return err == nil && st.IsDir()
+}
+
+// RemoveWorktrees releases a workspace's checkouts: for a linked worktree,
+// `worktree remove --force` then `prune`, proven not to disturb another live run
+// by W6; for a standalone clone (ADR-0091), first PARK the run ref in the mirror
+// under the mirror lock, then remove the directory. It returns false (never an
+// error) when a checkout could not be released, which the caller reports as
+// workspace.released with repos_pruned=false rather than pretending.
 func (m *Manager) RemoveWorktrees(ctx context.Context, layout Layout, repos []PreparedRepo) bool {
 	ok := true
 	for _, repo := range repos {
-		if err := m.locks.withMirror(repo.MirrorPath, func() error {
+		standalone := repo.Standalone || standaloneCheckout(repo.CheckoutPath)
+		err := m.locks.withMirror(repo.MirrorPath, func() error {
+			if standalone {
+				// `worktree remove` has nothing to remove for a clone (it is not
+				// registered) and answers with an error, which used to make every
+				// clone-mode release report repos_pruned=false; the directory loop
+				// below is the whole of the removal.
+				return m.parkRunRef(ctx, repo, runRefFor(layout, repo))
+			}
 			if _, err := m.Git.Run(ctx, "", "--git-dir="+repo.MirrorPath, "worktree", "remove", "--force", repo.CheckoutPath); err != nil {
 				return err
 			}
 			_, _ = m.Git.Run(ctx, "", "--git-dir="+repo.MirrorPath, "worktree", "prune")
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			ok = false
 		}
 	}
@@ -750,6 +854,161 @@ func (m *Manager) RemoveWorktrees(ctx context.Context, layout Layout, repos []Pr
 		}
 	}
 	return ok
+}
+
+// runRefFor names a repo's run branch. The prepared row carries it; a caller
+// holding an older row can still derive it from the scope and the repository
+// name, which is the one rule Prepare uses.
+func runRefFor(layout Layout, repo PreparedRepo) string {
+	if repo.RunRef != "" {
+		return repo.RunRef
+	}
+	if layout.ScopeID == "" || repo.Name == "" {
+		return ""
+	}
+	return layout.ScopeID + "/" + repo.Name
+}
+
+// parkRunRef copies a standalone clone's run branch back into the mirror, so
+// the next turn on the same conversation resumes it (ADR-0091 D5, the clone-mode
+// twin of ADR-0017 D1). It runs as the worker, outside the sandbox, under the
+// caller's mirror lock.
+//
+// It runs NO git command with the clone as its repository (ADR-0091 D7). The old
+// form began with `rev-parse --verify` in the clone, and the clone's
+// `.git/config` is written by the agent: `core.fsmonitor = <cmd>` or
+// `filter.x.clean = <cmd>` (with a `.gitattributes` of `* filter=x`) would run
+// <cmd> as the worker, outside the sandbox, before the first byte of the park.
+// So the branch's existence is not probed — the fetch says so by failing — and
+// what is checked first is read in Go: the clone's `objects/info/alternates`
+// must be absent, or name this mirror's object store and nothing else. An
+// alternates file pointing elsewhere is the clone reading history out of a
+// repository the worker has not vetted; the fetch would then copy objects from
+// it into the shared mirror.
+//
+// The fetch itself is the one command ADR-0091 D7 allows against the clone:
+// `git --git-dir=<mirror> fetch <checkout> …` runs `upload-pack` inside the
+// clone, which git documents as safe on an untrusted repository (it negotiates
+// objects and reads refs; it does not run hooks, fsmonitor or clean/convert
+// filters). It is forced and names one ref:
+// `+refs/heads/<runRef>:refs/heads/<runRef>` moves the mirror's run branch to
+// the clone's tip (including a branch the agent rewrote with `commit --amend` or
+// `rebase`) and touches no other ref — the mirror's remote-tracking namespace
+// belongs to the upstream fetch and stays that command's business. Other local
+// branches the agent made are not parked: the run ref is the conversation's
+// durable axis, and work meant to survive elsewhere is pushed.
+//
+// A clone with no run branch has nothing to park (an agent that deleted it, or a
+// prepare that died before the checkout): git answers `couldn't find remote ref`,
+// which is a clean pass, not a failure. Anything else — foreign alternates, a
+// mirror that cannot be reached, a fetch that died — is returned, and the caller
+// removes the directory anyway: a lost turn's commits must not wedge the
+// workspace.
+func (m *Manager) parkRunRef(ctx context.Context, repo PreparedRepo, runRef string) error {
+	if runRef == "" || repo.MirrorPath == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(repo.MirrorPath, "HEAD")); err != nil {
+		return fmt.Errorf("workspace: cannot park run ref %s of %s: mirror %s is not a repository: %w", runRef, repo.CheckoutPath, repo.MirrorPath, err)
+	}
+	if err := checkCloneAlternates(repo.MirrorPath, repo.CheckoutPath); err != nil {
+		return err
+	}
+	out, err := m.Git.Run(ctx, "", "--git-dir="+repo.MirrorPath, "fetch", "--quiet", repo.CheckoutPath,
+		"+refs/heads/"+runRef+":refs/heads/"+runRef)
+	if err != nil {
+		if nothingToPark(out + err.Error()) {
+			return nil
+		}
+		return fmt.Errorf("workspace: park run ref %s of clone %s in mirror %s: %w", runRef, repo.CheckoutPath, repo.MirrorPath, err)
+	}
+	return nil
+}
+
+// ParkRunRef is the exported park: it names the run branch from the row
+// itself and takes the mirror lock the fetch needs. A caller that already
+// holds the lock (RemoveWorktrees, ensureCheckout inside a prepare) calls the
+// unexported form with the layout-derived ref instead — the lock is not
+// reentrant, and parking under a lock the caller does not hold would race a
+// concurrent prepare of the same mirror.
+func (m *Manager) ParkRunRef(ctx context.Context, repo PreparedRepo) error {
+	runRef := runRefFor(Layout{}, repo)
+	if runRef == "" || repo.MirrorPath == "" || !standaloneCheckout(repo.CheckoutPath) {
+		return nil
+	}
+	return m.withMirrorLock(repo.MirrorPath, func() error {
+		return m.parkRunRef(ctx, repo, runRef)
+	})
+}
+
+// withMirrorLock runs fn under one mirror's lock, when this manager has a lock
+// table at all. NewManager and NewReadManager both build one; a Manager written
+// as a struct literal (a fixture's, or a caller that only ever used the plain
+// reads) does not, and the mirror reads it then reaches are single-command and
+// independently locked by git itself — the table is this process's protection
+// against its own concurrency, not a git-level guarantee.
+func (m *Manager) withMirrorLock(path string, fn func() error) error {
+	if m.locks == nil {
+		return fn()
+	}
+	return m.locks.withMirror(path, fn)
+}
+
+// nothingToPark recognizes git's own words for "that ref does not exist in the
+// remote": the fetch is how parkRunRef learns the clone has no run branch, so
+// the sentence must be read as the pass it is, not as an infra failure.
+func nothingToPark(out string) bool {
+	low := strings.ToLower(out)
+	return strings.Contains(low, "couldn't find remote ref") ||
+		strings.Contains(low, "could not find remote ref")
+}
+
+// checkCloneAlternates reads a standalone clone's `objects/info/alternates` in
+// Go — never through git — and refuses a clone whose history comes from anywhere
+// but this mirror. Absent is allowed: `git clone --shared` writes the file, and
+// an agent that deleted it has made its own clone unable to resolve history,
+// which is damage inside the checkout, not a path into the mirror. Anything
+// else — two lines, another directory, a `-` removal line — is a refusal: the
+// fetch would run upload-pack in a repository whose object graph reaches a
+// store the worker has not vetted and copy those objects into the shared mirror.
+func checkCloneAlternates(mirrorPath, checkout string) error {
+	file := filepath.Join(checkout, ".git", "objects", "info", "alternates")
+	data, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workspace: read the alternates of clone %s: %w", checkout, err)
+	}
+	want := filepath.Clean(filepath.Join(mirrorPath, "objects"))
+	lines := []string(nil)
+	for _, line := range strings.Split(string(data), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	if len(lines) == 0 {
+		return nil // an empty alternates file shares no store: the same fact as absent
+	}
+	if len(lines) > 1 {
+		return fmt.Errorf("workspace: clone %s names %d alternates in %s, not just its own mirror %s; refusing to fetch from it (ADR-0091 D7)",
+			checkout, len(lines), file, want)
+	}
+	got := lines[0]
+	if !filepath.IsAbs(got) {
+		// Refused rather than resolved: git's own rule for a relative alternate is
+		// version- and layout-dependent, and a clone whose history lives at a path
+		// the worker cannot name absolutely is a clone whose history the worker
+		// cannot vet. `git clone --shared` is handed an absolute mirror path (the
+		// roots are validated absolute), so it always writes an absolute line.
+		return fmt.Errorf("workspace: clone %s names the relative alternate %q in %s, which cannot be checked against its mirror %s; refusing to fetch from it (ADR-0091 D7)",
+			checkout, got, file, want)
+	}
+	if filepath.Clean(got) != want {
+		return fmt.Errorf("workspace: clone %s reads history from %s, not from its mirror %s; refusing to fetch from it (ADR-0091 D7)",
+			checkout, filepath.Clean(got), want)
+	}
+	return nil
 }
 
 // PruneMirrors asks each mirror to drop registrations whose worktree directory
@@ -776,6 +1035,48 @@ func (m *Manager) HeadCommit(ctx context.Context, checkout string) (string, erro
 	return strings.TrimSpace(firstLine(out)), nil
 }
 
+// HeadCommitVia is HeadCommit for a checkout the agent may have written config
+// into (ADR-0091 D7). A linked worktree's index, HEAD and config are the
+// mirror's, so it is read as it always was. A standalone clone's are the
+// agent's, and the worker does not run git with them: the run branch is parked
+// into the mirror first, and HEAD is read as that parked ref.
+//
+// The answer is therefore the commit the conversation's durable axis now holds.
+// Uncommitted edits stay in the tree and are what StatusVia reports; a clone on
+// a branch other than the run ref has no parked head of its own to report — the
+// ADR's rule is that only the run ref survives a turn.
+func (m *Manager) HeadCommitVia(ctx context.Context, mirror, checkout, runRef string) (string, error) {
+	if !standaloneCheckout(checkout) {
+		return m.HeadCommit(ctx, checkout)
+	}
+	head, err := m.parkedState(ctx, mirror, checkout, runRef)
+	if err != nil {
+		return "", err
+	}
+	return head, nil
+}
+
+// parkedState is the shared half of the two Via reads: it validates that the
+// caller named a mirror and a run ref (a capture row that lost its mirror cannot
+// read a clone safely, and falling back to the clone's own git dir is the exact
+// thing ADR-0091 D7 exists to stop), parks the run ref under the mirror lock,
+// and reads the parked commit back out of the mirror.
+func (m *Manager) parkedState(ctx context.Context, mirror, checkout, runRef string) (string, error) {
+	if mirror == "" || runRef == "" {
+		return "", fmt.Errorf("workspace: read the parked state of standalone clone %s: it needs both its mirror and its run ref, got mirror %q and run ref %q (ADR-0091 D7)",
+			checkout, mirror, runRef)
+	}
+	repo := PreparedRepo{CheckoutPath: checkout, MirrorPath: mirror, RunRef: runRef}
+	if err := m.withMirrorLock(mirror, func() error { return m.parkRunRef(ctx, repo, runRef) }); err != nil {
+		return "", err
+	}
+	out, err := m.Git.Stdout(ctx, "", "--git-dir="+mirror, "rev-parse", "--verify", "--quiet", "refs/heads/"+runRef+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("workspace: parked run ref %s of %s is not in mirror %s: %w", runRef, checkout, mirror, err)
+	}
+	return strings.TrimSpace(firstLine(out)), nil
+}
+
 // Status reports the dirty summary and modified-path manifest of one checkout,
 // with the excluded set subtracted twice over: git already hides excluded
 // paths, and ADR-0017 D6 requires the declared exclusions to be filtered again
@@ -786,14 +1087,82 @@ func (m *Manager) Status(ctx context.Context, checkout string, excluded []string
 	if err != nil {
 		return Summary{}, fmt.Errorf("workspace: status of %s: %w", checkout, err)
 	}
+	diff, diffErr := m.Git.Stdout(ctx, checkout, "diff", "--stat", "--no-color")
+	return summarize(out, excluded, diff, diffErr, false), nil
+}
+
+// StatusVia is Status for a checkout whose git config the agent controls
+// (ADR-0091 D7). A linked worktree's is the mirror's, so it is read as it always
+// was. For a standalone clone the worker runs git with the MIRROR as its git dir
+// and the clone only as the work tree, on an index the worker wrote in its own
+// temp dir:
+//
+//	GIT_INDEX_FILE=<tmp> git --git-dir=<mirror> --work-tree=<checkout> read-tree <parked head>
+//	GIT_INDEX_FILE=<tmp> git --git-dir=<mirror> --work-tree=<checkout> status --porcelain=v1 --untracked-files=all
+//	GIT_INDEX_FILE=<tmp> git --git-dir=<mirror> --work-tree=<checkout> diff --stat --no-color
+//
+// With that argv git reads its filter, hook and fsmonitor settings from
+// `<mirror>/config` — which the worker wrote and defines none — so the clone's
+// `core.fsmonitor = <cmd>` and `filter.x.clean = <cmd>` are inert. The temp
+// index matters twice: `read-tree` would otherwise write the mirror's own index
+// (a shared file other worktrees read), and `status` refreshes stat data into
+// whatever index it is pointed at. The parked tree is the baseline the manifest
+// is measured against, which is the same baseline the run ref carries for a
+// worktree.
+//
+// Exclusions are subtracted by the same parser and the same second filter in
+// code; the clone's `.git/info/exclude` is not read by this argv (it is the
+// mirror's file that governs), which is why declareExclusions writes both.
+func (m *Manager) StatusVia(ctx context.Context, mirror, checkout, runRef string, excluded []string) (Summary, error) {
+	if !standaloneCheckout(checkout) {
+		return m.Status(ctx, checkout, excluded)
+	}
+	head, err := m.parkedState(ctx, mirror, checkout, runRef)
+	if err != nil {
+		return Summary{}, err
+	}
+	tmp, err := os.MkdirTemp("", "communication-workspace-index-")
+	if err != nil {
+		return Summary{}, fmt.Errorf("workspace: create the temporary index for %s: %w", checkout, err)
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	if _, err := m.Git.RunEnv(ctx, "", env, "--git-dir="+mirror, "--work-tree="+checkout, "read-tree", head); err != nil {
+		return Summary{}, fmt.Errorf("workspace: seed the temporary index of %s from parked %s: %w", checkout, shortSHA(head), err)
+	}
+	statusRes, err := m.Git.ExecEnv(ctx, "", env, "--git-dir="+mirror, "--work-tree="+checkout, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return Summary{}, fmt.Errorf("workspace: status of %s through mirror %s: %w", checkout, mirror, err)
+	}
+	diffRes, diffErr := m.Git.ExecEnv(ctx, "", env, "--git-dir="+mirror, "--work-tree="+checkout, "diff", "--stat", "--no-color")
+	return summarize(statusRes.Stdout, excluded, diffRes.Stdout, diffErr, true), nil
+}
+
+// summarize builds one Summary from a `status --porcelain=v1` body and its
+// diffstat: the parser the two Status forms share, so a Via read and a plain
+// one cannot drift apart in the half that decides what a checkpoint names.
+//
+// worktreeOnly is the Via read's one difference, and it is forced by the argv,
+// not chosen: with the mirror as the git dir, `status`'s HEAD is the MIRROR's
+// HEAD (its default branch), not the conversation's run ref. The temp index is
+// seeded from the parked run head, so every path the chat committed lands in the
+// index-versus-HEAD column — a chat with one commit would report its whole
+// commit as modified paths, which is not what modified_paths means anywhere
+// else. The X column is therefore ignored and the Y column (worktree versus
+// index, and `??` for untracked) is the whole of the manifest, which is exactly
+// the set the linked-worktree read reports against a HEAD that *is* the run ref.
+func summarize(statusOut string, excluded []string, diff string, diffErr error, worktreeOnly bool) Summary {
 	drop := map[string]bool{}
 	for _, e := range excluded {
 		drop[strings.TrimSuffix(e, "/")] = true
 	}
 	var paths []string
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(statusOut, "\n") {
 		if len(line) < 4 {
 			continue
+		}
+		if worktreeOnly && line[1] == ' ' {
+			continue // staged against a HEAD that is not this scope's run ref
 		}
 		path := strings.TrimSpace(line[3:])
 		if i := strings.Index(path, " -> "); i >= 0 {
@@ -808,19 +1177,19 @@ func (m *Manager) Status(ctx context.Context, checkout string, excluded []string
 		paths = append(paths, filepath.ToSlash(path))
 	}
 	sort.Strings(paths)
-	diff, err := m.Git.Stdout(ctx, checkout, "diff", "--stat", "--no-color")
-	if err != nil {
+	if diffErr != nil {
 		// The manifest above is already the security-relevant half; a diff
 		// that will not render is reported, not hidden.
-		diff = "(diff unavailable: " + Redact(err.Error()) + ")"
+		diff = "(diff unavailable: " + Redact(diffErr.Error()) + ")"
 	}
+	diff = strings.TrimSpace(diff)
 	return Summary{
-		Dirty:   len(paths) > 0 || strings.TrimSpace(diff) != "",
-		Raw:     strings.TrimSpace(out),
+		Dirty:   len(paths) > 0 || diff != "",
+		Raw:     strings.TrimSpace(statusOut),
 		Paths:   paths,
 		Summary: fmt.Sprintf("%d tracked/untracked path(s) differ from the run branch", len(paths)),
-		Diff:    strings.TrimSpace(diff),
-	}, nil
+		Diff:    diff,
+	}
 }
 
 // Summary is one checkout's captured state at a unit boundary (ADR-0017 D8:

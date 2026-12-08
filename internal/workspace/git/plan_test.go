@@ -246,3 +246,123 @@ func TestRoleVocabularyMatchesTheWire(t *testing.T) {
 		}
 	}
 }
+
+// preparedCloneForPlan prepares the same fixture in mode "clone" (ADR-0091): a
+// checkout with its own `.git`, reading the mirror through alternates.
+func preparedCloneForPlan(t *testing.T, scopeID string) (*PreparedWorkspace, string) {
+	t.Helper()
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	prep, err := m.Prepare(context.Background(), PrepareRequest{
+		ScopeKind: "conversation", ScopeID: scopeID, ProjectID: testProjectA,
+		WorkspaceVolumeID: vols[RootKindWorkspaces].ID, MirrorVolumeID: vols[RootKindRepos].ID,
+		Repos:         []RepoSpec{{RepositoryID: testConvC, Name: "backend", GitURL: url, DefaultBranch: "main"}},
+		ExcludedPaths: []string{".env.test.local"},
+		Mode:          "clone",
+	})
+	if err != nil {
+		t.Fatalf("Prepare (clone mode): %v", err)
+	}
+	if !prep.Repos[0].Standalone {
+		t.Fatalf("a clone-mode prepare did not report Standalone: %+v", prep.Repos[0])
+	}
+	return prep, filepath.Join(root, "launcher-state")
+}
+
+// TestPlanCloneModeWithholdsTheCommitAxis is ADR-0091 D4: the four mirror writes
+// exist because a linked worktree keeps its index, HEAD and refs inside the
+// mirror. A clone keeps them inside its own checkout, which is already granted
+// read-write, so granting the mirror's object pool and ref namespace to a chat
+// would widen the shared-mirror surface for nothing. The read stays — the clone's
+// alternates name it, and probe P10 says any git command dies without it.
+func TestPlanCloneModeWithholdsTheCommitAxis(t *testing.T) {
+	clone, launcherHome := preparedCloneForPlan(t, testConvB)
+	plan, err := Plan(clone, PlanOptions{WorkspaceID: "ws-clone", CommitGranted: true, LauncherHome: launcherHome})
+	if err != nil {
+		t.Fatalf("Plan (clone, commit granted): %v", err)
+	}
+	roles := map[string]Grant{}
+	for _, g := range plan.Grants {
+		roles[g.Role] = g
+	}
+	for _, absent := range []string{RoleMirrorObjects, RoleMirrorRef, RoleMirrorReflog, RoleWorktreeAdmin} {
+		if g, ok := roles[absent]; ok {
+			t.Errorf("a standalone clone was granted %s (%s): everything git writes for a clone is inside the checkout grant (ADR-0091 D4)", absent, g.Path)
+		}
+	}
+	read, ok := roles[RoleMirrorRead]
+	if !ok {
+		t.Fatalf("the read-only mirror grant is gone; a clone reads its history through the alternates that name it (P10). got %v", plan.Labels())
+	}
+	if read.Access() != AccessReadOnly {
+		t.Errorf("mirror_read access = %s, want ro", read.Access())
+	}
+	if read.Path != clone.Repos[0].MirrorPath {
+		t.Errorf("mirror_read = %s, want %s", read.Path, clone.Repos[0].MirrorPath)
+	}
+	if got := roles[RoleCheckout].Path; got != clone.Repos[0].CheckoutPath {
+		t.Errorf("workspace_repo = %s, want the clone %s", got, clone.Repos[0].CheckoutPath)
+	}
+	if roles[RoleCheckout].Access() != AccessReadWrite {
+		t.Errorf("the clone's checkout must stay read-write, got %s", roles[RoleCheckout].Access())
+	}
+}
+
+// TestPlanMixedReposGrantsPerRepo puts the two layouts side by side in one plan,
+// which is the shape a run of one project can take (a profile's runs link, a
+// chat clones): the narrowing is per repository, not per plan, and the linked
+// worktree keeps ADR-0017 D4's four writes.
+func TestPlanMixedReposGrantsPerRepo(t *testing.T) {
+	m, root := newTestManager(t)
+	url := newOrigin(t, root, "backend")
+	vols := measure(t, m)
+	req := func(scopeID, mode string) PrepareRequest {
+		return PrepareRequest{
+			ScopeKind: "conversation", ScopeID: scopeID, ProjectID: testProjectA,
+			WorkspaceVolumeID: vols[RootKindWorkspaces].ID, MirrorVolumeID: vols[RootKindRepos].ID,
+			Repos: []RepoSpec{{RepositoryID: testConvC, Name: "backend", GitURL: url, DefaultBranch: "main"}},
+			Mode:  mode,
+		}
+	}
+	worktree, err := m.Prepare(context.Background(), req(testConvA, "worktree"))
+	if err != nil {
+		t.Fatalf("Prepare (worktree mode): %v", err)
+	}
+	clone, err := m.Prepare(context.Background(), req(testConvB, "clone"))
+	if err != nil {
+		t.Fatalf("Prepare (clone mode): %v", err)
+	}
+	launcherHome := filepath.Join(root, "launcher-state")
+	mixed := &PreparedWorkspace{
+		Layout:          worktree.Layout,
+		WorkspaceVolume: worktree.WorkspaceVolume,
+		MirrorVolume:    worktree.MirrorVolume,
+		Repos:           append([]PreparedRepo(nil), worktree.Repos[0], clone.Repos[0]),
+	}
+	plan, err := Plan(mixed, PlanOptions{WorkspaceID: "ws-mixed", CommitGranted: true, LauncherHome: launcherHome})
+	if err != nil {
+		t.Fatalf("Plan (mixed repos): %v", err)
+	}
+	counts := map[string]int{}
+	for _, g := range plan.Grants {
+		counts[g.Role]++
+	}
+	for _, role := range []string{RoleMirrorObjects, RoleMirrorRef, RoleMirrorReflog, RoleWorktreeAdmin} {
+		if counts[role] != 1 {
+			t.Errorf("%s grants = %d, want exactly 1 (the linked worktree's; the clone's are the checkout's own): %v", role, counts[role], plan.Labels())
+		}
+	}
+	if counts[RoleMirrorRead] != 2 {
+		t.Errorf("mirror_read grants = %d, want 2 (one per repo, clone included)", counts[RoleMirrorRead])
+	}
+	if counts[RoleCheckout] != 2 {
+		t.Errorf("workspace_repo grants = %d, want 2", counts[RoleCheckout])
+	}
+	// The commit-axis grant that IS present belongs to the worktree repo.
+	for _, g := range plan.Grants {
+		if g.Role == RoleMirrorRef && g.Path != filepath.Join(worktree.Repos[0].MirrorPath, "refs", "heads", testConvA) {
+			t.Errorf("the single run-refs grant is %s, want the worktree repo's %s", g.Path, testConvA)
+		}
+	}
+}

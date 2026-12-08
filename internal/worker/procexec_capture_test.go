@@ -18,7 +18,10 @@ import (
 	wsgit "github.com/dbirks/communication/internal/workspace/git"
 )
 
-// capGitStub is the BoundaryGit seam: fixed answers per checkout.
+// capGitStub is the BoundaryGit seam: fixed answers per checkout. It records the
+// mirror and run ref the Via forms were handed (ADR-0091 D7), because a capture
+// that read a standalone clone through no mirror is the failure these pins
+// exist to catch.
 type capGitStub struct {
 	heads     map[string]string
 	summaries map[string]wsgit.Summary
@@ -28,17 +31,21 @@ type capGitStub struct {
 	headCalls    int
 	lastExcluded []string
 	statusSeen   []string
+	seenMirror   []string
+	seenRunRef   []string
 }
 
-func (g *capGitStub) HeadCommit(_ context.Context, checkout string) (string, error) {
+func (g *capGitStub) HeadCommitVia(_ context.Context, mirror, checkout, runRef string) (string, error) {
 	g.headCalls++
+	g.seenMirror = append(g.seenMirror, mirror)
+	g.seenRunRef = append(g.seenRunRef, runRef)
 	if g.headErr != nil {
 		return "", g.headErr
 	}
 	return g.heads[checkout], nil
 }
 
-func (g *capGitStub) Status(_ context.Context, checkout string, excluded []string) (wsgit.Summary, error) {
+func (g *capGitStub) StatusVia(_ context.Context, _, checkout, _ string, excluded []string) (wsgit.Summary, error) {
 	g.lastExcluded = excluded
 	g.statusSeen = append(g.statusSeen, checkout)
 	if g.statusErr != nil {
@@ -126,6 +133,13 @@ func TestProcExecBoundaryCaptureRecordsCleanCommittedTree(t *testing.T) {
 	if rec.RowID != "row-1" || rec.WorkspaceID != "ws-1" || rec.RepositoryID != "repo-app" ||
 		rec.RunRef != "run-1/app" || rec.HeadCommit != "aaaa1111" || len(rec.ModifiedPaths) != 0 {
 		t.Fatalf("record = %+v, want the row/workspace/ref identity and the read HEAD", rec)
+	}
+	// ADR-0091 D7: the capture hands the read the run ref beside the path, and
+	// the mirror the row names — which for a run workspace row is none, the
+	// documented arm (CaptureRepo.MirrorPath).
+	if len(git.seenRunRef) != 1 || git.seenRunRef[0] != "run-1/app" || git.seenMirror[0] != "" {
+		t.Fatalf(`the capture read through mirror %#v / run ref %#v, want "" and the row's ref`,
+			git.seenMirror, git.seenRunRef)
 	}
 	st := checkpointForStates(t, res, capClaim)
 	if st[0].Committed == nil || !*st[0].Committed {

@@ -45,15 +45,22 @@ const (
 )
 
 // PatchReader is the seam the patch capture reads through. `*wsgit.Manager`
-// satisfies it with diff.go's Patch; a test hands in a fixed answer. It is a
-// separate interface from BoundaryGit on purpose: the process.exec and
+// satisfies it with diff.go's Patch and PatchVia; a test hands in a fixed answer.
+// It is a separate interface from BoundaryGit on purpose: the process.exec and
 // model.chat boundary captures already build fakes for that pair, and the
 // patch is the agent path's addition, not a third thing every capture must
 // implement to keep compiling.
 type PatchReader interface {
 	// Patch renders one checkout's unified diff against baseCommit with the
 	// excluded set subtracted twice over (git's pathspecs, then this code's).
+	// It runs git WITH THE CHECKOUT, so it is only safe where that repository's
+	// config is the worker's own — a linked worktree.
 	Patch(ctx context.Context, checkout, baseCommit string, excluded []string) (string, error)
+	// PatchVia renders the same diff through the mirror for a standalone clone,
+	// whose `.git/config` the agent wrote (ADR-0091 D7): it parks the run ref,
+	// then diffs and lists with `--git-dir=<mirror> --work-tree=<checkout>` on a
+	// worker-owned temp index. A linked worktree is Patch's answer unchanged.
+	PatchVia(ctx context.Context, mirror, checkout, runRef, baseCommit string, excluded []string) (string, error)
 }
 
 // PatchCapture publishes one capture's patch artifact. Its fields are the three
@@ -182,6 +189,24 @@ func (u *Unit) patchReader() PatchReader {
 	return r
 }
 
+// patchRepo reads one prepared repository's diff in whichever of the two forms is
+// safe for it: through the mirror for a standalone clone (ADR-0091 D7), with the
+// checkout as the repository for a linked worktree, whose config is the mirror's.
+//
+// The ROW is the authority, because `Prepare` fills Standalone and MirrorPath
+// together on every repository it hands back; NeedsMirrorRead is the predicate the
+// restore of that same checkout applies, and it also catches a clone whose row lost
+// its mirror. The answer for that checkout is PatchVia's named refusal, which
+// capturePatches turns into its ordinary "this capture files no patch" warning:
+// falling back to the plain read is the execution D7 exists to prevent, not a
+// second way to answer the question.
+func patchRepo(ctx context.Context, git PatchReader, repo wsgit.PreparedRepo, base string, excluded []string) (string, error) {
+	if repo.Standalone || wsgit.NeedsMirrorRead(repo.CheckoutPath, repo.MirrorPath) {
+		return git.PatchVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef, base, excluded)
+	}
+	return git.Patch(ctx, repo.CheckoutPath, base, excluded)
+}
+
 // patchRepoDiff is one repository's already-read diff feeding the shared
 // assembler. The READ stays with the caller (the unit knows its prepared
 // checkouts and the capture outcome's base; the agent-node boundary knows the
@@ -285,7 +310,15 @@ func (u *Unit) capturePatches(ctx context.Context, outcomes []CaptureOutcome) (s
 		if repo.CheckoutPath == "" {
 			continue
 		}
-		raw, err := git.Patch(ctx, repo.CheckoutPath, res.BaseCommit, u.ExcludedPaths)
+		// ADR-0091 D7: for a chat the checkout's `.git/config` is the agent's file,
+		// and `git diff --no-ext-diff` still runs the clone's `filter.*.clean` out of
+		// it — so the read names the mirror and the run ref beside the path, exactly
+		// as captureRepos' status and HEAD reads do. The row is the authority for
+		// which read is safe: Prepare fills Standalone and MirrorPath together on
+		// every repository it hands back, and a row that names a mirror is read
+		// through it (PatchVia answers a linked worktree with Patch's own bytes, so
+		// this is one call, not two behaviours to keep in step).
+		raw, err := patchRepo(ctx, git, repo, res.BaseCommit, u.ExcludedPaths)
 		if err != nil {
 			return "", err
 		}

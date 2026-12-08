@@ -67,6 +67,14 @@ func (p *ProcExec) captureBoundary(ctx context.Context, c AttemptClaim, material
 		repos = append(repos, CaptureRepo{
 			RowID: r.RowID, RepositoryID: r.RepositoryID, RepoName: r.RepositoryID,
 			CheckoutPath: r.CheckoutPath, RunRef: r.RunRef,
+			// MirrorPath is empty because the boundary row carries none: run
+			// workspaces are linked worktrees, whose config is the mirror's
+			// already, so the Via reads are the same commands they were
+			// (ADR-0091 D7). A run prepared in clone mode is the honest exception:
+			// the capture then refuses rather than reading the agent's config, the
+			// boundary stays un-captured, and the docblock's warning is what the
+			// tour sees. Follow-up: select workspace_repos.mirror_path into
+			// worker.BoundaryRepo so this row can name it too.
 			BaseCommit: r.BaseCommit, RecordedHead: r.RecordedHead,
 			RecordedPaths: r.RecordedPaths,
 		})

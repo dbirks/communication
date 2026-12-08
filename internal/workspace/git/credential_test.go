@@ -204,7 +204,7 @@ func TestWorkspaceLinkCommandsInheritNoCredential(t *testing.T) {
 		}
 	})
 
-	t.Run("clone --no-local into the workspace gets nothing", func(t *testing.T) {
+	t.Run("clone --shared into the workspace gets nothing", func(t *testing.T) {
 		root := t.TempDir()
 		cr := &cmdRecorder{failIdx: -1}
 		m := recorderManager(t, cr, root)
@@ -215,8 +215,8 @@ func TestWorkspaceLinkCommandsInheritNoCredential(t *testing.T) {
 			t.Fatalf("ensureCheckout (clone): %v", err)
 		}
 		clone, _ := findCmd(t, cr.cmds, "clone")
-		if !contains(clone.Argv, "--no-local") {
-			t.Fatalf("clone argv %v is not the no-local workspace clone", clone.Argv)
+		if !contains(clone.Argv, "--shared") {
+			t.Fatalf("clone argv %v is not the shared (alternates) workspace clone of ADR-0091", clone.Argv)
 		}
 		requireNoCredentialEnv(t, clone)
 		requireArgvHasNoToken(t, clone)

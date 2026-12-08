@@ -273,7 +273,15 @@ func Plan(prep *PreparedWorkspace, opts PlanOptions) (LaunchPlan, error) {
 			checkout.AccessLevel = AccessReadOnly
 		}
 		plan.Grants = append(plan.Grants, checkout)
-		for _, g := range MirrorGrants(prep.Layout.ScopeID, repo.MirrorPath, repo.AdminDir, commitGranted) {
+		// ADR-0091 D4: a standalone clone gets no commit axis on the shared
+		// mirror. Its git dir is `<checkout>/.git`, so every path git writes —
+		// index, HEAD, any branch, stash, tags, reflogs, new objects — is inside
+		// the checkout grant above; the four mirror writes exist because a linked
+		// worktree keeps them in the mirror. The read-only mirror grant stays:
+		// the clone's `objects/info/alternates` names it, so every git command
+		// reads through it (P10 says the read is never optional).
+		commit := commitGranted && !repo.Standalone
+		for _, g := range MirrorGrants(prep.Layout.ScopeID, repo.MirrorPath, repo.AdminDir, commit) {
 			add(g.Role, g.Path)
 		}
 	}

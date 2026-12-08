@@ -79,6 +79,17 @@ type RestoreBoundary struct {
 	RepoStates []CheckpointRepoState
 	// Checkouts maps repository id to the absolute worktree path of this run.
 	Checkouts map[string]string
+	// Mirrors and RunRefs map repository id to the mirror a STANDALONE clone
+	// reads its history through and to its run branch (ADR-0091 D7). A linked
+	// worktree needs neither: its refs live in the mirror already and its `.git`
+	// is a pointer file, so the reset runs against the worktree as it always did.
+	// A clone-mode checkout needs both, because the worker may not run git with
+	// the clone's own config — `reset --hard` applies clean/smudge filters, and
+	// that config is the agent's. The boundary resolver fills them where its rows
+	// carry them; a clone whose row names no mirror is refused by name rather than
+	// reset the unsafe way, and the refusal is reported as the infra failure it is.
+	Mirrors map[string]string
+	RunRefs map[string]string
 	// Excluded is the declared exclusion set (ADR-0017 D6). Excluded paths
 	// survive the clean and are never reported as discarded.
 	Excluded []string
@@ -178,6 +189,12 @@ func (e *CheckpointRestorer) Execute(ctx context.Context, c AttemptClaim, sink A
 			Checkout:   b.Checkouts[st.RepositoryID],
 			HeadCommit: st.HeadCommit,
 			Excluded:   b.Excluded,
+			// ADR-0091 D7: a clone-mode checkout's reset goes through its mirror, so
+			// the request names it and the run branch beside the path. Empty for a
+			// linked worktree, and empty here too when the boundary row carried
+			// neither — which restore.go turns into a refusal that says so.
+			MirrorPath: b.Mirrors[st.RepositoryID],
+			RunRef:     b.RunRefs[st.RepositoryID],
 		})
 		if err != nil {
 			detail := CheckpointRestoreDetailUnavailable + ": repository " + st.RepositoryID +

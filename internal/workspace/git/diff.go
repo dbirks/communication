@@ -54,6 +54,13 @@ const patchNewFileMaxBytes = 64 << 10
 //
 // An empty baseCommit falls back to HEAD, which is the honest reading of "what
 // changed in this attempt" for a capture whose row never recorded a base.
+//
+// This form runs git with the CHECKOUT as the repository, so it reads that
+// repository's config: correct and unchanged for a linked worktree (whose config
+// is the mirror's, worker-written), and an execution risk for a standalone clone,
+// whose `.git/config` the agent owns. A caller holding a clone-mode checkout calls
+// PatchVia instead (ADR-0091 D7), which routes the same question through the
+// mirror.
 func (m *Manager) Patch(ctx context.Context, checkout string, baseCommit string, excluded []string) (string, error) {
 	raw, err := m.trackedPatch(ctx, checkout, baseCommit, excluded)
 	if err != nil {
@@ -67,6 +74,175 @@ func (m *Manager) Patch(ctx context.Context, checkout string, baseCommit string,
 		fresh = "(new files unread: " + Redact(err.Error()) + ")\n"
 	}
 	return raw + fresh, nil
+}
+
+// PatchVia is Patch for a checkout whose git config the agent may have written
+// (ADR-0091 D7). A linked worktree's config, index and HEAD are the mirror's, so
+// it is diffed exactly as Patch does it. A standalone clone's are the agent's,
+// and `git diff --no-ext-diff` is NOT enough to neutralise them: the flags bound
+// the *diff driver*, while `filter.<x>.clean` and `core.fsmonitor` are read from
+// `<checkout>/.git/config` before git looks at any flag, and both run as the
+// worker, outside the sandbox, on a command the worker itself typed.
+//
+// So for a clone the read goes through the mirror, in the shape D7 names: park the
+// run ref (parkedState → parkRunRef's fetch, the one command git documents as safe
+// against an untrusted repository, and the gate that refuses a clone whose
+// `objects/info/alternates` names a foreign store), then run every git command as
+//
+//	GIT_INDEX_FILE=<worker temp> git --git-dir=<mirror> --work-tree=<checkout> \<
+//	    read-tree <parked head> | diff <base> … | ls-files --others …
+//
+// With that argv the filter, hook and fsmonitor settings come from
+// `<mirror>/config`, which the worker wrote and which defines none, and the
+// index git may refresh is the worker's own temp file, not the mirror's shared
+// one. `--exclude-standard` therefore reads the MIRROR's info/exclude — which is
+// why ADR-0091 D6 declares every exclusion in both files — and the Go-side
+// second filter runs again here, as Patch's does.
+//
+// The base's empty/HEAD-shaped fallback, which for the plain read means "the run
+// branch's tip", names the parked run head here: through the mirror, HEAD is the
+// mirror's default branch, and diffing against that would be a different
+// question with a confident answer.
+func (m *Manager) PatchVia(ctx context.Context, mirror, checkout, runRef, base string, excluded []string) (string, error) {
+	if !standaloneCheckout(checkout) {
+		return m.Patch(ctx, checkout, base, excluded)
+	}
+	head, err := m.parkedState(ctx, mirror, checkout, runRef)
+	if err != nil {
+		return "", err
+	}
+	view, err := m.openMirrorView(ctx, mirror, checkout, head)
+	if err != nil {
+		return "", err
+	}
+	defer view.Close()
+	baseRef := strings.TrimSpace(base)
+	if baseRef == "" || strings.HasPrefix(baseRef, "-") {
+		baseRef = head
+	}
+	raw, err := m.mirrorTrackedPatch(ctx, view, baseRef, excluded)
+	if err != nil {
+		return "", err
+	}
+	fresh, err := m.mirrorUntrackedPatch(ctx, view, excluded)
+	if err != nil {
+		// The tracked half is the security-relevant reading of the tree; an
+		// `ls-files` that will not run degrades the patch to modifications-only
+		// rather than losing the whole diff (Patch's rule, kept).
+		fresh = "(new files unread: " + Redact(err.Error()) + ")\n"
+	}
+	return raw + fresh, nil
+}
+
+// mirrorView is one worker-owned view of a standalone checkout: the mirror as the
+// repository, the checkout as only a work tree, and an index in the worker's own
+// temp directory seeded from one commit. It is the argv ADR-0091 D7 describes,
+// written once so the status read, the diff read and the restore's measurement
+// cannot drift into re-introducing the hole in different files.
+type mirrorView struct {
+	git      *Runner
+	mirror   string
+	checkout string
+	tmp      string
+	index    string
+	env      []string
+}
+
+// tmp is the directory to remove on Close, empty for a view opened over a caller's
+// own index file — which Close must not remove.
+
+// openMirrorView creates the temp index and seeds it with read-tree <seed>. The
+// seeding is not decoration: `read-tree` would otherwise write the MIRROR's own
+// index (a file every other worktree of that project reads), and `status`,
+// `ls-files` and `diff` all refresh stat data into whatever index they are
+// pointed at.
+func (m *Manager) openMirrorView(ctx context.Context, mirror, checkout, seed string) (*mirrorView, error) {
+	tmp, err := os.MkdirTemp("", "communication-workspace-index-")
+	if err != nil {
+		return nil, fmt.Errorf("workspace: create the temporary index for %s: %w", checkout, err)
+	}
+	v := &mirrorView{git: m.Git, mirror: mirror, checkout: checkout, tmp: tmp,
+		index: filepath.Join(tmp, "index")}
+	v.env = []string{"GIT_INDEX_FILE=" + v.index}
+	if _, err := m.Git.RunEnv(ctx, "", v.env, v.argv("read-tree", seed)...); err != nil {
+		v.Close()
+		return nil, fmt.Errorf("workspace: seed the temporary index of %s from %s: %w", checkout, shortSHA(seed), err)
+	}
+	return v, nil
+}
+
+func (v *mirrorView) argv(args ...string) []string {
+	return append([]string{"--git-dir=" + v.mirror, "--work-tree=" + v.checkout}, args...)
+}
+
+// stdout runs one command through the view and returns its standard output.
+func (v *mirrorView) stdout(ctx context.Context, args ...string) (string, error) {
+	res, err := v.git.ExecEnv(ctx, "", v.env, v.argv(args...)...)
+	if err != nil {
+		return res.Stdout, fmt.Errorf("workspace: %s of %s through mirror %s: %w",
+			args[0], v.checkout, v.mirror, err)
+	}
+	return res.Stdout, nil
+}
+
+// Close drops the temp index. A leftover is a leak, not a hazard: the directory
+// is 0700 under the system temp root and holds nothing but a seed index.
+func (v *mirrorView) Close() {
+	if v != nil && v.tmp != "" {
+		_ = os.RemoveAll(v.tmp)
+	}
+}
+
+// mirrorTrackedPatch is trackedPatch's argv through the mirror view.
+func (m *Manager) mirrorTrackedPatch(ctx context.Context, view *mirrorView, base string, excluded []string) (string, error) {
+	argv := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--no-renames"}
+	argv = append(argv, base)
+	argv = append(argv, "--", ".")
+	argv = append(argv, excludePathspecs(excluded)...)
+	out, err := view.stdout(ctx, argv...)
+	if err != nil {
+		return "", err
+	}
+	return filterPatch(out, excluded), nil
+}
+
+// mirrorUntrackedPatch is untrackedPatch's `ls-files` through the mirror view;
+// the file bytes themselves are read in Go, which runs no git at all.
+func (m *Manager) mirrorUntrackedPatch(ctx context.Context, view *mirrorView, excluded []string) (string, error) {
+	out, err := view.stdout(ctx, "ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(out, "\n") {
+		// cleanCheckoutPath is the reason the clone's own `.git` can never be
+		// quoted here: through the mirror view that directory is an ordinary path in
+		// the work tree rather than the command's repository, and an agent-written
+		// config or hook script must not reach a browser-visible artifact.
+		path := cleanCheckoutPath(line)
+		if path == "" || dropPath(path, excluded) {
+			continue
+		}
+		writeNewFilePatch(ctx, &b, view.checkout, path)
+	}
+	return b.String(), nil
+}
+
+// cleanCheckoutPath is the filter every checkout-relative path this package reads
+// goes through before it is quoted (diff.go) or deleted (restore.go):
+// slash-normalized, dot-dot-free, and never the clone's own `.git` — through a
+// mirror view that directory is an ordinary path in the work tree, so a discard
+// list naming it would be an instruction to delete the agent's repository.
+func cleanCheckoutPath(line string) string {
+	path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(line)), "./")
+	path = strings.TrimSuffix(path, "/")
+	if path == "" || path == "." || path == ".git" || strings.HasPrefix(path, ".git/") {
+		return ""
+	}
+	if path == ".." || strings.HasPrefix(path, "../") || strings.Contains(path, "/../") {
+		return ""
+	}
+	return path
 }
 
 // trackedPatch is `git diff <base>` with the exclusion set as pathspecs, then

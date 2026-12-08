@@ -63,9 +63,18 @@ type CaptureOutcome struct {
 // node-boundary capture has one seam to fake and one implementation (the
 // manager itself satisfies it; NewReadManager builds the unsandboxed reader
 // the process.exec path uses).
+//
+// It is the *Via* pair, not the plain one (ADR-0091 D7): the capture runs after
+// the agent turn, and for a chat that means a checkout whose `.git/config` the
+// agent wrote. `HeadCommit`/`Status` run git with that checkout as the
+// repository, so `core.fsmonitor = <cmd>` in the clone's config would execute
+// <cmd> as the worker, outside the sandbox, once per capture. The Via forms take
+// the mirror and the run ref beside the path and route a standalone clone's read
+// through the mirror instead; a linked worktree — whose config is the mirror's —
+// is read exactly as before.
 type BoundaryGit interface {
-	HeadCommit(ctx context.Context, checkout string) (string, error)
-	Status(ctx context.Context, checkout string, excluded []string) (wsgit.Summary, error)
+	HeadCommitVia(ctx context.Context, mirror, checkout, runRef string) (string, error)
+	StatusVia(ctx context.Context, mirror, checkout, runRef string, excluded []string) (wsgit.Summary, error)
 }
 
 // CaptureRepo is one checkout's identity at a boundary: where it lives, what
@@ -74,11 +83,22 @@ type BoundaryGit interface {
 // the process.exec boundary (mapped from the run workspace rows) arrive here,
 // which is what makes ADR-0023 § 6's "the same capture ... now attached to a
 // node boundary" one function rather than two.
+//
+// MirrorPath is part of that identity and not an extra (ADR-0091 D7): the worker
+// reads a standalone clone through the mirror, so a row that names no mirror
+// cannot be captured safely at all — falling back to the clone's own git dir is
+// the execution this decision exists to prevent.
 type CaptureRepo struct {
 	RowID        string
 	RepositoryID string
 	RepoName     string
 	CheckoutPath string
+	// MirrorPath is the repository's shared bare mirror: the store a standalone
+	// clone reads its history through (ADR-0091 D2) and the only place the
+	// worker's own reads of that clone go (D7). Empty on a run-workspace row —
+	// the boundary resolver does not select it — which those rows may only do
+	// while their checkouts are linked worktrees.
+	MirrorPath   string
 	RunRef       string
 	BaseCommit   string
 	RecordedHead string
@@ -105,13 +125,16 @@ func captureRepos(ctx context.Context, git BoundaryGit, excluded []string,
 	var out []CaptureOutcome
 	for i := range repos {
 		repo := &repos[i]
-		head, err := git.HeadCommit(ctx, repo.CheckoutPath)
+		// ADR-0091 D7: the read names the mirror and the run ref beside the path,
+		// because for a chat the path's own config belongs to the agent. See
+		// BoundaryGit.
+		head, err := git.HeadCommitVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef)
 		if err != nil {
 			// A checkout whose HEAD cannot be read is not "clean": reporting it
 			// as such would be the fiction ADR-0017 D8 exists to prevent.
 			return out, fmt.Errorf("worker: read HEAD of %s: %w", repo.RepoName, err)
 		}
-		sum, err := git.Status(ctx, repo.CheckoutPath, excluded)
+		sum, err := git.StatusVia(ctx, repo.MirrorPath, repo.CheckoutPath, repo.RunRef, excluded)
 		if err != nil {
 			return out, fmt.Errorf("worker: status of %s: %w", repo.RepoName, err)
 		}
@@ -176,7 +199,7 @@ func (u *Unit) Capture(ctx context.Context) ([]CaptureOutcome, error) {
 	for _, repo := range u.Repos {
 		repos = append(repos, CaptureRepo{
 			RowID: u.rowID(&repo), RepositoryID: repo.RepositoryID, RepoName: repo.Name,
-			CheckoutPath: repo.CheckoutPath, RunRef: repo.RunRef,
+			CheckoutPath: repo.CheckoutPath, MirrorPath: repo.MirrorPath, RunRef: repo.RunRef,
 			BaseCommit: repo.BaseCommit, RecordedHead: repo.HeadCommit,
 		})
 	}
