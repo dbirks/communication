@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -598,6 +599,23 @@ func (s *liveSession) dispatch() {
 		s.emitEvent(ev)
 	}
 	s.dead.Store(true)
+	// Why the harness went away is otherwise unrecoverable once its pod is
+	// deleted: log the redacted tail of what it said on stderr.
+	tail, _ := s.loop.unitRedact(s.conversationID)(acp.StderrTail(s.handle, 1024))
+	s.loop.log.Info("live session process ended",
+		slog.String("conversation_id", s.conversationID),
+		slog.String("stderr_tail", maskTokenRuns(tail)))
+}
+
+// tokenRun matches anything long enough to be a credential (an OAuth token, a
+// key, a JWT segment) and short of the separators ordinary text and paths use.
+var tokenRun = regexp.MustCompile(`[A-Za-z0-9_\-+=.]{32,}`)
+
+// maskTokenRuns is the second guard for harness stderr in the worker log: the
+// unit's redactor covers what it materialized, and this covers a credential
+// it never saw.
+func maskTokenRuns(s string) string {
+	return tokenRun.ReplaceAllString(s, "<masked>")
 }
 
 // sessionFor returns the conversation's live session, launching (or
