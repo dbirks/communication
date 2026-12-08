@@ -733,6 +733,12 @@ func (u *Unit) adapterEnv(launcher acp.Launcher) ([]string, error) {
 		// evidence as COMMUNICATION_ATTEMPT_ID (agentturn.go).
 		extra = append(extra, egressTurnMarker(u.TurnID))
 	}
+	if u.ConversationID != "" {
+		// A chat launch names its pod (ADR-0092 Decision 1): the k8s launcher
+		// keys a conversation's long-lived pod on this entry when the plan
+		// carries no attempt id.
+		extra = append(extra, "COMMUNICATION_CONVERSATION_ID="+u.ConversationID)
+	}
 	env, err := acp.LaunchEnv(acp.EnvRequest{
 		Home:    u.Layout.Home,
 		Scratch: u.Layout.Scratch,

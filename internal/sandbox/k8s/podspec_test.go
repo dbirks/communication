@@ -52,6 +52,64 @@ func TestObjectNameIsAttemptPrefixedLowercaseTruncated(t *testing.T) {
 	}
 }
 
+func TestConversationObjectNameKeepsTheFullID(t *testing.T) {
+	got, err := ConversationObjectName("01A25456-0000-7000-8000-00000000ABCD")
+	if err != nil {
+		t.Fatalf("ConversationObjectName: %v", err)
+	}
+	want := "chat-" + "01a25456000070008000" + "00000000abcd"
+	if got != want {
+		t.Errorf("ConversationObjectName = %q, want %q", got, want)
+	}
+	// Every non-[a-z0-9] character drops; nothing truncates.
+	got, err = ConversationObjectName("  Chat_ID! 42  ")
+	if err != nil {
+		t.Fatalf("ConversationObjectName: %v", err)
+	}
+	if got != "chat-chatid42" {
+		t.Errorf("ConversationObjectName = %q, want %q", got, "chat-chatid42")
+	}
+	if _, err := ConversationObjectName("   "); err == nil {
+		t.Error("ConversationObjectName of an empty id returned no error")
+	}
+	if _, err := ConversationObjectName("---"); err == nil {
+		t.Error("ConversationObjectName of an id with no name-safe characters returned no error")
+	}
+}
+
+func TestBuildPodForConversationCarriesTheConversationIdentity(t *testing.T) {
+	in := sampleInput()
+	in.AttemptID = ""
+	in.ConversationID = "01A25456-0000-7000-8000-00000000ABCD"
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	wantName := "chat-" + "01a25456000070008000" + "00000000abcd"
+	if pod.Name != wantName {
+		t.Errorf("pod name = %q, want %q", pod.Name, wantName)
+	}
+	if pod.Labels[LabelConversation] != "01a25456-0000-7000-8000-00000000abcd" {
+		t.Errorf("conversation label = %q", pod.Labels[LabelConversation])
+	}
+	if _, ok := pod.Labels[LabelAttempt]; ok {
+		t.Error("a conversation pod carries the attempt label")
+	}
+	if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
+		t.Error("a conversation pod must not automount a service-account token")
+	}
+	if pod.Spec.Containers[0].SecurityContext == nil ||
+		pod.Spec.Containers[0].SecurityContext.Capabilities == nil ||
+		len(pod.Spec.Containers[0].SecurityContext.Capabilities.Drop) != 1 ||
+		pod.Spec.Containers[0].SecurityContext.Capabilities.Drop[0] != "ALL" {
+		t.Error("a conversation pod's container must drop ALL capabilities")
+	}
+	if pod.Spec.SecurityContext == nil || pod.Spec.SecurityContext.SeccompProfile == nil ||
+		pod.Spec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Error("a conversation pod must run with the RuntimeDefault seccomp profile")
+	}
+}
+
 func TestBuildPodSecurityContextMatchesTheADR(t *testing.T) {
 	pod, err := sampleInput().Pod()
 	if err != nil {
@@ -246,7 +304,8 @@ func TestPodInputValidateRefusesTheUnshapable(t *testing.T) {
 	}{
 		{"no namespace", func(in *PodInput) { in.Namespace = "" }, "COMMUNICATION_AGENT_NAMESPACE"},
 		{"no image", func(in *PodInput) { in.Image = "" }, "COMMUNICATION_AGENT_POD_IMAGE"},
-		{"no attempt id", func(in *PodInput) { in.AttemptID = "" }, "attempt id is required"},
+		{"no owner id", func(in *PodInput) { in.AttemptID = "" }, "exactly one of attempt id and conversation id must be set"},
+		{"both owner ids", func(in *PodInput) { in.ConversationID = "01a25456-0000-7000-8000-00000000abcd" }, "exactly one"},
 		{"claim without paths", func(in *PodInput) { in.ClaimPaths = nil }, "names no path"},
 		{"paths without a claim", func(in *PodInput) { in.Claim = "" }, "COMMUNICATION_AGENT_WORKSPACE_PVC"},
 		{"path with a quote", func(in *PodInput) { in.LocalPaths = []string{"/sandbox'; reboot"} }, "not a clean absolute path"},

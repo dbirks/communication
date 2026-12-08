@@ -173,17 +173,33 @@ func BuildSecret(attemptID, namespace string, files []EnvFile) (*corev1.Secret, 
 	if err != nil {
 		return nil, err
 	}
+	return buildSecret(name, map[string]string{LabelAttempt: LabelValue(attemptID)}, namespace, files)
+}
+
+// BuildConversationSecret builds the per-conversation Secret (ADR-0092
+// Decision 1): named `chat-<id>` to match the conversation pod, and labelled
+// with communication.dev/conversation instead of the attempt label.
+func BuildConversationSecret(conversationID, namespace string, files []EnvFile) (*corev1.Secret, error) {
+	name, err := ConversationObjectName(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	return buildSecret(name, map[string]string{LabelConversation: LabelValue(conversationID)}, namespace, files)
+}
+
+func buildSecret(name string, identity map[string]string, namespace string, files []EnvFile) (*corev1.Secret, error) {
 	if namespace == "" {
 		return nil, fmt.Errorf("sandbox/k8s: a namespace is required for the attempt Secret")
+	}
+	labels := map[string]string{LabelManagedBy: ManagedByValue}
+	for k, v := range identity {
+		labels[k] = v
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels: map[string]string{
-				LabelAttempt:   LabelValue(attemptID),
-				LabelManagedBy: ManagedByValue,
-			},
+			Labels:    labels,
 		},
 		// Immutable because the pod reads it once at init and because a Secret
 		// that cannot change cannot be swapped under a running attempt.

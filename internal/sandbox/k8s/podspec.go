@@ -25,14 +25,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// Identity labels on every attempt pod (ADR-0082 Decision 2). The attempt label
-// carries the full attempt id; the object *name* carries only its first 16
-// characters, so the audit trail can name the object without losing the exact
-// attempt it belongs to.
+// Identity labels on every pod (ADR-0082 Decision 2, ADR-0092 Decision 1). The
+// attempt label carries the full attempt id; the object *name* carries only its
+// first 16 characters, so the audit trail can name the object without losing the
+// exact attempt it belongs to. A conversation pod carries the conversation label
+// instead: its name is the full id (see ConversationObjectName).
 const (
-	LabelAttempt   = "communication.dev/attempt"
-	LabelManagedBy = "app.kubernetes.io/managed-by"
-	ManagedByValue = "communication-worker"
+	LabelAttempt      = "communication.dev/attempt"
+	LabelConversation = "communication.dev/conversation"
+	LabelManagedBy    = "app.kubernetes.io/managed-by"
+	ManagedByValue    = "communication-worker"
 )
 
 // Object-naming and layout constants. The names are stable because RBAC, the
@@ -44,6 +46,12 @@ const (
 	// not a thing that happens; the full id is on the label regardless.
 	NamePrefix = "att-"
 	idNameLen  = 16
+
+	// ChatNamePrefix gives `chat-<conversationID>` for a conversation pod
+	// (ADR-0092 Decision 1). Unlike the attempt name it is NOT truncated: a
+	// conversation id is a UUID, so dropping every character outside [a-z0-9]
+	// leaves 32 hex characters and `chat-<32hex>` stays a DNS-1123 label.
+	ChatNamePrefix = "chat-"
 
 	// ContainerName is the single container in an attempt pod.
 	ContainerName = "agent"
@@ -117,8 +125,12 @@ var safeKey = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // client, no cluster, so the golden assertions in podspec_test can run
 // anywhere.
 type PodInput struct {
-	// AttemptID identifies the attempt this pod exists for.
+	// AttemptID identifies the attempt this pod exists for. Exactly one of
+	// AttemptID and ConversationID must be set: a pod is named for exactly one
+	// owner (ADR-0092 Decision 1).
 	AttemptID string
+	// ConversationID identifies the conversation whose chat pod this is.
+	ConversationID string
 	// Namespace is COMMUNICATION_AGENT_NAMESPACE.
 	Namespace string
 	// Image is COMMUNICATION_AGENT_POD_IMAGE — the worker image, which is the
@@ -164,7 +176,13 @@ type PodInput struct {
 // Validate rejects an input that would build a pod the ADR does not describe,
 // or a pod spec that would carry an unquotable path into a shell script.
 func (in PodInput) Validate() error {
-	if _, err := ObjectName(in.AttemptID); err != nil {
+	switch {
+	case in.AttemptID != "" && in.ConversationID != "":
+		return fmt.Errorf("sandbox/k8s: exactly one of attempt id %q and conversation id %q may be set: a pod is named for exactly one owner", in.AttemptID, in.ConversationID)
+	case in.AttemptID == "" && in.ConversationID == "":
+		return fmt.Errorf("sandbox/k8s: exactly one of attempt id and conversation id must be set: an id is required to name the pod")
+	}
+	if _, err := in.objectName(); err != nil {
 		return err
 	}
 	if in.Namespace == "" {
@@ -203,7 +221,7 @@ func (in PodInput) Validate() error {
 		return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC is required for the paths %v", in.ClaimPaths)
 	}
 	if len(in.EnvNames) == 0 {
-		return fmt.Errorf("sandbox/k8s: attempt pod for %q carries no launch environment: the plan's env is delivered whole through the per-attempt Secret, so an empty name list means nothing was parsed", in.AttemptID)
+		return fmt.Errorf("sandbox/k8s: pod for %q carries no launch environment: the plan's env is delivered whole through the per-pod Secret, so an empty name list means nothing was parsed", in.ownerID())
 	}
 	for _, k := range in.EnvNames {
 		if !safeKey.MatchString(k) {
@@ -228,6 +246,25 @@ func checkPathList(what string, paths []string) error {
 		}
 	}
 	return nil
+}
+
+// ownerID is the id that names this pod: the conversation id for a conversation
+// pod, the attempt id for an attempt pod.
+func (in PodInput) ownerID() string {
+	if in.ConversationID != "" {
+		return in.ConversationID
+	}
+	return in.AttemptID
+}
+
+// objectName is the single place a PodInput becomes an object name: the pod and
+// its Secret share it (Validate has already refused an input with both or
+// neither id set).
+func (in PodInput) objectName() (string, error) {
+	if in.ConversationID != "" {
+		return ConversationObjectName(in.ConversationID)
+	}
+	return ObjectName(in.AttemptID)
 }
 
 // ObjectName is `att-<attemptID-lower-16>`: the name of BOTH the attempt pod and
@@ -261,6 +298,29 @@ func ObjectName(attemptID string) (string, error) {
 	return name, nil
 }
 
+// ConversationObjectName is `chat-<conversationID>` with every character
+// outside [a-z0-9] dropped and NO truncation: a conversation id is a UUID, so
+// the full 32 hex characters survive and `chat-<32hex>` stays a DNS-1123
+// label. Unlike the attempt name there is nothing to collide — the id itself is
+// unique — so the name and the label both carry the whole id.
+func ConversationObjectName(id string) (string, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	var b strings.Builder
+	for _, r := range id {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "", fmt.Errorf("sandbox/k8s: conversation id %q carries no name-safe characters", id)
+	}
+	name := ChatNamePrefix + b.String()
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return "", fmt.Errorf("sandbox/k8s: pod name %q is not a DNS-1123 label: %s", name, strings.Join(errs, ", "))
+	}
+	return name, nil
+}
+
 // LabelValue keeps an attempt id inside the 63-character, alphanumeric-edged
 // label-value rule while remaining the full id for any id the store issues
 // today (a 36-character UUID fits unchanged).
@@ -279,7 +339,7 @@ func (in PodInput) Pod() (*corev1.Pod, error) {
 	if err := in.Validate(); err != nil {
 		return nil, err
 	}
-	name, err := ObjectName(in.AttemptID)
+	name, err := in.objectName()
 	if err != nil {
 		return nil, err
 	}
@@ -332,10 +392,10 @@ func (in PodInput) Pod() (*corev1.Pod, error) {
 	return pod, nil
 }
 
-// secretName is the pod name; an unnameable attempt id yields no volume secret
-// and Validate has already refused that input.
+// secretName is the pod name; an unnameable id yields no volume secret and
+// Validate has already refused that input.
 func (in PodInput) secretName() string {
-	name, err := ObjectName(in.AttemptID)
+	name, err := in.objectName()
 	if err != nil {
 		return ""
 	}
@@ -358,8 +418,12 @@ func (in PodInput) env() []corev1.EnvVar {
 
 func (in PodInput) labels() map[string]string {
 	labels := map[string]string{
-		LabelAttempt:   LabelValue(in.AttemptID),
 		LabelManagedBy: ManagedByValue,
+	}
+	if in.ConversationID != "" {
+		labels[LabelConversation] = LabelValue(in.ConversationID)
+	} else {
+		labels[LabelAttempt] = LabelValue(in.AttemptID)
 	}
 	for k, v := range in.ExtraLabels {
 		labels[k] = v

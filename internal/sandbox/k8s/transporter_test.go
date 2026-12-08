@@ -753,3 +753,84 @@ func commandsOf(calls []fakeCall) []string {
 	}
 	return out
 }
+
+func TestPodKeyFromPlanPrefersAttemptsThenFallsBackToConversation(t *testing.T) {
+	// The attempt identity wins even when the plan also carries a conversation
+	// id: a pipeline attempt keeps ADR-0082's per-attempt pod.
+	both := testPlan()
+	both.Env = append(both.Env, EnvConversationID+"=01a25456-0000-7000-8000-00000000abcd")
+	key, err := PodKeyFromPlan(both)
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindAttempt || key.ID != "9f2c4d6e-1a2b-4c3d-8e9f-0a1b2c3d4e5f" {
+		t.Errorf("PodKeyFromPlan = %+v, want attempt 9f2c4d6e-…", key)
+	}
+
+	// An attempts/<id> working directory also names an attempt pod, attempt
+	// rules over conversation env.
+	attemptsDir := acp.LaunchPlan{
+		Dir: "/data/workspaces/run/abc/repos/attempts/xyz",
+		Env: []string{EnvConversationID + "=01a25456-0000-7000-8000-00000000abcd"},
+	}
+	key, err = PodKeyFromPlan(attemptsDir)
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindAttempt || key.ID != "xyz" {
+		t.Errorf("PodKeyFromPlan = %+v, want attempt xyz", key)
+	}
+
+	// A chat launch carries the conversation id only (Env, not Args): the pod
+	// is the conversation's.
+	chat := testPlan()
+	var kept []string
+	for _, a := range chat.Args {
+		if !strings.HasPrefix(a, EnvAttemptID+"=") {
+			kept = append(kept, a)
+		}
+	}
+	chat.Args = kept
+	chat.Dir = "/data/workspaces/run/abc/repos"
+	chat.Env = append(chat.Env, EnvConversationID+"=01A25456-0000-7000-8000-00000000ABCD")
+	key, err = PodKeyFromPlan(chat)
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindConversation || key.ID != "01A25456-0000-7000-8000-00000000ABCD" {
+		t.Errorf("PodKeyFromPlan = %+v, want conversation 01A25456-…", key)
+	}
+
+	// The conversation id in Args does not count: only Env names the pod.
+	argsOnly := testPlan()
+	kept = nil
+	for _, a := range argsOnly.Args {
+		if !strings.HasPrefix(a, EnvAttemptID+"=") {
+			kept = append(kept, a)
+		}
+	}
+	argsOnly.Args = append(kept, EnvConversationID+"=01a25456-0000-7000-8000-00000000abcd")
+	if _, err := PodKeyFromPlan(argsOnly); err == nil {
+		t.Error("a conversation id in Args must not name the pod")
+	}
+
+	// Neither identity: refusal naming both variables.
+	neither := testPlan()
+	kept = nil
+	for _, a := range neither.Args {
+		if !strings.HasPrefix(a, EnvAttemptID+"=") {
+			kept = append(kept, a)
+		}
+	}
+	neither.Args = kept
+	neither.Dir = "/data/workspaces/run/abc/repos"
+	_, err = PodKeyFromPlan(neither)
+	if err == nil {
+		t.Fatal("a plan with no identity must be refused")
+	}
+	for _, want := range []string{EnvAttemptID, EnvConversationID} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not mention %s", err, want)
+		}
+	}
+}
