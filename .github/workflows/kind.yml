@@ -77,6 +77,11 @@ jobs:
         run: |
           kind get kubeconfig --name communication-kind > kind-kubeconfig
           KUBECONFIG="$PWD/kind-kubeconfig" kubectl get pods -A -o wide | tee kind-pods.txt
+          # The worker's log is where a turn's failure is explained (session
+          # unavailable, the harness's stderr tail when its process ends); the
+          # kind cluster carries only stub credentials, so it is safe to keep.
+          KUBECONFIG="$PWD/kind-kubeconfig" kubectl -n communication logs deploy/communication-worker --all-containers --tail=-1 > kind-worker.log 2>&1 || true
+          KUBECONFIG="$PWD/kind-kubeconfig" kubectl -n communication logs deploy/communication-serve --tail=2000 > kind-serve.log 2>&1 || true
 
       - name: Upload kind-test artifacts (failure only)
         if: failure()
@@ -86,4 +91,6 @@ jobs:
           path: |
             kind-test.log
             kind-pods.txt
+            kind-worker.log
+            kind-serve.log
           if-no-files-found: warn
