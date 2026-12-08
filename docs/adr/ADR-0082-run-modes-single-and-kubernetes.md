@@ -61,7 +61,7 @@ Pods do not exist at all. The worker execs the adapter locally (`internal/agent/
    - `pods` create, get, list, watch, delete
    - `pods/exec` create
    - `pods/log` get
-   - `secrets` create, get, delete
+   - `secrets` create, get, patch (adopting the Secret by ownerReference once the pod exists), delete
    - `events` list
 7. **NetworkPolicy.** The chart renders default-deny egress for attempt pods plus CIDR allows from values: DNS,
    model endpoints and git hosts. nono's `allow_domain` proxy stays the FQDN layer inside the pod.

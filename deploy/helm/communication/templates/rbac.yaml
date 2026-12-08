@@ -38,10 +38,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # Per-attempt credential payloads, owner-referenced to the attempt pod.
+  # Per-attempt and per-chat credential payloads; patch adopts each Secret by
+  # ownerReference once its pod exists (ADR-0082).
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create", "get", "delete"]
+    verbs: ["create", "get", "patch", "delete"]
   # Scheduling failures, read-only.
   - apiGroups: [""]
     resources: ["events"]

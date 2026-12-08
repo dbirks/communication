@@ -876,7 +876,7 @@ chat_turn_phase() {
         grep -oE 'conversation\.[a-z._]+|agent\.session\.[a-z]+|sandbox\.[a-z_.]+|workspace\.[a-z_.]+' "$STATE/chat-events-1.txt" | sort | uniq -c | sed 's/^/    journal: /' >&2 || true
         grep -oE '"(message|reason|detail|text|stop_reason|stderr_tail)":"[^"]{0,300}' "$STATE/chat-events-1.txt" | head -20 | sed 's/^/    said: /' >&2 || true
         $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=60 2>&1 | sed 's/^/    worker: /' >&2 || true
-        $KUBECTL -n "$AGENT_NS" get pods,events --sort-by=.metadata.creationTimestamp 2>&1 | tail -20 | sed 's/^/    agents-ns: /' >&2 || true
+        $KUBECTL -n "$AGENT_NS" get pods,events 2>&1 | tail -20 | sed 's/^/    agents-ns: /' >&2 || true
     fi
     check "chat: turn 1 status completed" grep -q 'conversation\.turn\.completed' "$STATE/chat-events-1.txt"
     check "chat: transcript holds kind-chat-ok" grep -q 'kind-chat-ok' "$STATE/chat-events-1.txt"
