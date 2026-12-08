@@ -187,6 +187,18 @@ func BuildConversationSecret(conversationID, namespace string, files []EnvFile) 
 	return buildSecret(name, map[string]string{LabelConversation: LabelValue(conversationID)}, namespace, files)
 }
 
+// BuildEnvironmentSecret builds the per-environment-preparation Secret (ADR-0093,
+// Dogfood D3): named `env-<id>` to match the environment pod, and labelled
+// with communication.dev/environment instead of the attempt or conversation
+// label.
+func BuildEnvironmentSecret(environmentID, namespace string, files []EnvFile) (*corev1.Secret, error) {
+	name, err := EnvironmentObjectName(environmentID)
+	if err != nil {
+		return nil, err
+	}
+	return buildSecret(name, map[string]string{LabelEnvironment: LabelValue(environmentID)}, namespace, files)
+}
+
 func buildSecret(name string, identity map[string]string, namespace string, files []EnvFile) (*corev1.Secret, error) {
 	if namespace == "" {
 		return nil, fmt.Errorf("sandbox/k8s: a namespace is required for the attempt Secret")

@@ -78,6 +78,127 @@ func TestConversationObjectNameKeepsTheFullID(t *testing.T) {
 	}
 }
 
+func TestEnvironmentObjectNameKeepsTheFullID(t *testing.T) {
+	got, err := EnvironmentObjectName("01A25456-0000-7000-8000-00000000ABCD")
+	if err != nil {
+		t.Fatalf("EnvironmentObjectName: %v", err)
+	}
+	want := "env-" + "01a25456000070008000" + "00000000abcd"
+	if got != want {
+		t.Errorf("EnvironmentObjectName = %q, want %q", got, want)
+	}
+	// Same normalisation as the conversation name: every non-[a-z0-9]
+	// character drops; nothing truncates.
+	got, err = EnvironmentObjectName("  Prep_ID! 42  ")
+	if err != nil {
+		t.Fatalf("EnvironmentObjectName: %v", err)
+	}
+	if got != "env-prepid42" {
+		t.Errorf("EnvironmentObjectName = %q, want %q", got, "env-prepid42")
+	}
+	if _, err := EnvironmentObjectName("   "); err == nil {
+		t.Error("EnvironmentObjectName of an empty id returned no error")
+	}
+	if _, err := EnvironmentObjectName("---"); err == nil {
+		t.Error("EnvironmentObjectName of an id with no name-safe characters returned no error")
+	}
+}
+
+// An environment-preparation pod (ADR-0093, Dogfood D3) is named `env-<32hex>`
+// from COMMUNICATION_ENV_PREPARE_ID, carries the environment label and nothing
+// else of the identity labels, and its Secret volume points at the Secret
+// named like the pod.
+func TestEnvironmentPodCarriesTheEnvironmentIdentity(t *testing.T) {
+	in := sampleInput()
+	in.AttemptID = ""
+	in.EnvironmentID = "01A25456-0000-7000-8000-00000000ENV0"
+	// Environment pods carry the claim exactly like conversation pods: only
+	// the granted subtrees, never the roots (ADR-0092 Decision 3).
+	in.ClaimPaths = nil
+	in.ClaimMounts = []ClaimMount{
+		{Path: "/data/repos/m1.git", SubPath: "repos/m1.git", ReadOnly: true},
+		{Path: "/data/workspaces/envprep/home", SubPath: "workspaces/envprep/home"},
+	}
+	pod, err := in.Pod()
+	if err != nil {
+		t.Fatalf("Pod: %v", err)
+	}
+	wantName := "env-" + "01a2545600007000800000000000env0"
+	if pod.Name != wantName {
+		t.Errorf("pod name = %q, want %q", pod.Name, wantName)
+	}
+	if pod.Labels[LabelEnvironment] != "01a25456-0000-7000-8000-00000000env0" {
+		t.Errorf("environment label = %q", pod.Labels[LabelEnvironment])
+	}
+	if _, ok := pod.Labels[LabelAttempt]; ok {
+		t.Error("an environment pod carries the attempt label")
+	}
+	if _, ok := pod.Labels[LabelConversation]; ok {
+		t.Error("an environment pod carries the conversation label")
+	}
+	// The pod's own Secret, named like the pod, projected as the env source.
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == VolumeEnvSrc {
+			if v.Secret == nil || v.Secret.SecretName != wantName {
+				t.Errorf("env source secret = %+v, want the Secret named %q", v.Secret, wantName)
+			}
+		}
+	}
+	// The granted subtrees, and neither claim root mounted whole.
+	granted := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeWorkspace {
+			granted[m.MountPath] = m
+		}
+	}
+	if len(granted) != 2 {
+		t.Errorf("claim mounts in the pod = %v, want exactly the two granted subtrees", granted)
+	}
+	for _, root := range []string{"/data/workspaces", "/data/repos", "/sandbox-policy"} {
+		if _, ok := granted[root]; ok {
+			t.Errorf("the environment pod mounts the claim root %s whole", root)
+		}
+	}
+	if m := granted["/data/repos/m1.git"]; m.SubPath != "repos/m1.git" || !m.ReadOnly {
+		t.Errorf("mirror mount = %+v, want read-only at subPath repos/m1.git", m)
+	}
+	if m := granted["/data/workspaces/envprep/home"]; m.SubPath != "workspaces/envprep/home" || m.ReadOnly {
+		t.Errorf("env-prep directory mount = %+v, want writable at subPath workspaces/envprep/home", m)
+	}
+}
+
+// Validate refuses an input naming more than one owner: a pod is named for
+// exactly one of attempt, conversation or environment.
+func TestPodInputValidateRefusesMoreThanOneOwnerID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*PodInput)
+	}{
+		{"attempt plus conversation", func(in *PodInput) { in.ConversationID = "01a25456-0000-7000-8000-00000000abcd" }},
+		{"attempt plus environment", func(in *PodInput) { in.EnvironmentID = "01a25456-0000-7000-8000-00000000abcd" }},
+		{"conversation plus environment", func(in *PodInput) {
+			in.AttemptID = ""
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+			in.EnvironmentID = "01a25456-0000-7000-8000-00000000abcd"
+		}},
+		{"all three", func(in *PodInput) {
+			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+			in.EnvironmentID = "01a25456-0000-7000-8000-00000000abcd"
+		}},
+	} {
+		in := sampleInput()
+		tc.mutate(&in)
+		err := in.Validate()
+		if err == nil {
+			t.Errorf("%s: Validate returned no error", tc.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "exactly one") {
+			t.Errorf("%s: error %q does not mention %q", tc.name, err, "exactly one")
+		}
+	}
+}
+
 func TestBuildPodForConversationCarriesTheConversationIdentity(t *testing.T) {
 	in := sampleInput()
 	in.AttemptID = ""
@@ -313,8 +434,9 @@ func TestPodInputValidateRefusesTheUnshapable(t *testing.T) {
 	}{
 		{"no namespace", func(in *PodInput) { in.Namespace = "" }, "COMMUNICATION_AGENT_NAMESPACE"},
 		{"no image", func(in *PodInput) { in.Image = "" }, "COMMUNICATION_AGENT_POD_IMAGE"},
-		{"no owner id", func(in *PodInput) { in.AttemptID = "" }, "exactly one of attempt id and conversation id must be set"},
+		{"no owner id", func(in *PodInput) { in.AttemptID = "" }, "exactly one of attempt id, conversation id and environment id must be set"},
 		{"both owner ids", func(in *PodInput) { in.ConversationID = "01a25456-0000-7000-8000-00000000abcd" }, "exactly one"},
+		{"environment plus attempt id", func(in *PodInput) { in.EnvironmentID = "01a25456-0000-7000-8000-00000000abcd" }, "exactly one"},
 		{"claim without paths", func(in *PodInput) { in.ClaimPaths = nil }, "names no path"},
 		{"paths without a claim", func(in *PodInput) { in.Claim = "" }, "COMMUNICATION_AGENT_WORKSPACE_PVC"},
 		{"path with a quote", func(in *PodInput) { in.LocalPaths = []string{"/sandbox'; reboot"} }, "not a clean absolute path"},
@@ -327,11 +449,16 @@ func TestPodInputValidateRefusesTheUnshapable(t *testing.T) {
 		{"bad credential name", func(in *PodInput) { in.EnvNames = []string{"BAD NAME"} }, "usable file name"},
 		{"no environment names", func(in *PodInput) { in.EnvNames = nil }, "carries no launch environment"},
 		{"sandbox home off volume", func(in *PodInput) { in.SandboxHome = "/nowhere" }, "no volume covers"},
-		// A conversation pod with the claim and no grant would mount nothing at
-		// all, so every plan path would resolve to an empty directory.
+		// A conversation or environment pod with the claim and no grant would
+		// mount nothing at all, so every plan path would resolve to an empty
+		// directory.
 		{"conversation with no grant", func(in *PodInput) {
 			in.AttemptID = ""
 			in.ConversationID = "01a25456-0000-7000-8000-00000000abcd"
+		}, "has no grant on the workspace claim"},
+		{"environment with no grant", func(in *PodInput) {
+			in.AttemptID = ""
+			in.EnvironmentID = "01a25456-0000-7000-8000-00000000abcd"
 		}, "has no grant on the workspace claim"},
 		// An escaping subPath would mount a sibling directory over the grant.
 		{"claim mount escaping the claim", func(in *PodInput) {

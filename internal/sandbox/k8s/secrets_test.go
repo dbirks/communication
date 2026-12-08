@@ -198,6 +198,32 @@ func TestBuildSecretRefusesEmptyAndMalformedCredentials(t *testing.T) {
 	}
 }
 
+func TestBuildEnvironmentSecretMatchesTheEnvironmentPod(t *testing.T) {
+	secret, err := BuildEnvironmentSecret("01A25456-0000-7000-8000-00000000ENV0", "communication-agents", []EnvFile{
+		{Name: "PATH", Value: []byte("/usr/bin:/bin")},
+		{Name: "COMMUNICATION_ENV_PREPARE_ID", Value: []byte("01A25456-0000-7000-8000-00000000ENV0")},
+	})
+	if err != nil {
+		t.Fatalf("BuildEnvironmentSecret: %v", err)
+	}
+	want := "env-" + "01a2545600007000800000000000env0"
+	if secret.Name != want {
+		t.Errorf("name = %q, want %q (the environment pod's own name)", secret.Name, want)
+	}
+	if got := secret.Labels[LabelEnvironment]; got != "01a25456-0000-7000-8000-00000000env0" {
+		t.Errorf("%s label = %q", LabelEnvironment, got)
+	}
+	if _, ok := secret.Labels[LabelAttempt]; ok {
+		t.Error("the environment secret carries the attempt label")
+	}
+	if secret.Immutable == nil || !*secret.Immutable {
+		t.Error("the environment secret must be immutable")
+	}
+	if _, err := BuildEnvironmentSecret("", "ns", nil); err == nil {
+		t.Error("an unnamed environment must be refused")
+	}
+}
+
 func TestOwnerPatchAdoptsTheSecretIntoThePod(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "att-abc", Namespace: "ns", UID: types.UID("11111111-2222-3333-4444-555555555555")}}
 	patch, err := OwnerPatch(pod)

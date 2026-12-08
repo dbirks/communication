@@ -823,6 +823,152 @@ func TestPodKeyFromPlanPrefersAttemptsThenFallsBackToConversation(t *testing.T) 
 	}
 }
 
+// envPreparePlan is a `communication env-prepare` launch (ADR-0093, Dogfood
+// D3): the plan carries only COMMUNICATION_ENV_PREPARE_ID (Env), no attempt or
+// conversation id, and grants the repository it prepares read-only.
+func envPreparePlan() acp.LaunchPlan {
+	return acp.LaunchPlan{
+		Path: "/usr/local/bin/nono",
+		Args: []string{"run", "-s",
+			"--read", "/data/repos/m1.git",
+			"--allow", "/data/workspaces/envprep/home",
+			"--", "communication", "env-prepare", "--repo", "/data/repos/m1.git"},
+		Env: []string{
+			"PATH=/usr/local/bin:/usr/bin:/bin",
+			"HOME=/sandbox-home",
+			EnvPrepareID + "=01A25456-0000-7000-8000-00000000ENV0",
+		},
+		Dir: "/data/workspaces/envprep",
+	}
+}
+
+func TestPodKeyFromPlanEnvironmentKind(t *testing.T) {
+	// The attempt id wins over the env-prepare id: a plan carrying an attempt
+	// identity is never an environment pod.
+	both := envPreparePlan()
+	both.Env = append(both.Env, EnvAttemptID+"=9f2c4d6e-1a2b-4c3d-8e9f-0a1b2c3d4e5f")
+	key, err := PodKeyFromPlan(both)
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindAttempt || key.ID != "9f2c4d6e-1a2b-4c3d-8e9f-0a1b2c3d4e5f" {
+		t.Errorf("PodKeyFromPlan = %+v, want attempt 9f2c4d6e-…", key)
+	}
+
+	// The conversation id wins over the env-prepare id.
+	chat := envPreparePlan()
+	chat.Env = append(chat.Env, EnvConversationID+"=01a25456-0000-7000-8000-00000000abcd")
+	key, err = PodKeyFromPlan(chat)
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindConversation || key.ID != "01a25456-0000-7000-8000-00000000abcd" {
+		t.Errorf("PodKeyFromPlan = %+v, want conversation 01a25456-…", key)
+	}
+
+	// The env-prepare id alone: the environment kind, and the id survives
+	// verbatim (the name normalisation happens at object-name time).
+	key, err = PodKeyFromPlan(envPreparePlan())
+	if err != nil {
+		t.Fatalf("PodKeyFromPlan: %v", err)
+	}
+	if key.Kind != PodKindEnvironment || key.ID != "01A25456-0000-7000-8000-00000000ENV0" {
+		t.Errorf("PodKeyFromPlan = %+v, want environment 01A25456-…ENV0", key)
+	}
+
+	// The env-prepare id is found in Env only: a plan carrying it in argv
+	// alone is not an environment pod, and the refusal names all three
+	// variables.
+	argvOnly := envPreparePlan()
+	var env []string
+	for _, kv := range argvOnly.Env {
+		if !strings.HasPrefix(kv, EnvPrepareID+"=") {
+			env = append(env, kv)
+		}
+	}
+	argvOnly.Env = env
+	argvOnly.Args = append(argvOnly.Args, EnvPrepareID+"=01A25456-0000-7000-8000-00000000ENV0")
+	_, err = PodKeyFromPlan(argvOnly)
+	if err == nil {
+		t.Fatal("a plan carrying the env-prepare id in argv only was accepted")
+	}
+	for _, want := range []string{EnvAttemptID, EnvConversationID, EnvPrepareID} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not mention %s", err, want)
+		}
+	}
+}
+
+// Start builds the environment pod: named `env-<32hex>` from the plan's
+// COMMUNICATION_ENV_PREPARE_ID, labelled communication.dev/environment, with a
+// Secret named like the pod, and carrying the claim subtrees rather than the
+// claim roots — exactly as a conversation pod does.
+func TestPodTransporterLaunchesAnEnvironmentPod(t *testing.T) {
+	fx := newTransportFixture(t)
+	tr, err := fx.transporter(testConfig()).Start(context.Background(), envPreparePlan())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+
+	name := "env-01a2545600007000800000000000env0"
+	pod, err := fx.client.CoreV1().Pods("communication-agents").Get(context.Background(),
+		name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("environment pod: %v", err)
+	}
+	if pod.Labels[LabelEnvironment] != "01a25456-0000-7000-8000-00000000env0" {
+		t.Errorf("environment label = %q", pod.Labels[LabelEnvironment])
+	}
+	if _, ok := pod.Labels[LabelAttempt]; ok {
+		t.Error("the environment pod carries the attempt label")
+	}
+	if _, ok := pod.Labels[LabelConversation]; ok {
+		t.Error("the environment pod carries the conversation label")
+	}
+
+	// The claim view is the grants, not the roots (ADR-0092 Decision 3, the
+	// same rule the conversation pods ride).
+	granted := map[string]corev1.VolumeMount{}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == VolumeWorkspace {
+			granted[m.MountPath] = m
+		}
+	}
+	if len(granted) != 2 {
+		t.Errorf("claim mounts = %v, want the prepared repo and the env-prep directory only", granted)
+	}
+	for _, root := range testConfig().ClaimPaths {
+		if _, ok := granted[root]; ok {
+			t.Errorf("the environment pod mounts the claim root %s whole", root)
+		}
+	}
+	if m := granted["/data/repos/m1.git"]; m.SubPath != "repos/m1.git" || !m.ReadOnly {
+		t.Errorf("repo mount = %+v, want read-only at subPath repos/m1.git", m)
+	}
+	if m := granted["/data/workspaces/envprep/home"]; m.SubPath != "workspaces/envprep/home" || m.ReadOnly {
+		t.Errorf("env-prep directory mount = %+v, want writable at subPath workspaces/envprep/home", m)
+	}
+
+	// The Secret is named like the pod, labelled with the environment identity
+	// and adopted into the pod by ownerReference.
+	secret, err := fx.client.CoreV1().Secrets("communication-agents").Get(context.Background(),
+		name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("environment secret: %v", err)
+	}
+	if secret.Labels[LabelEnvironment] != "01a25456-0000-7000-8000-00000000env0" {
+		t.Errorf("secret environment label = %q", secret.Labels[LabelEnvironment])
+	}
+	if _, ok := secret.Labels[LabelAttempt]; ok {
+		t.Error("the environment secret carries the attempt label")
+	}
+	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].Name != name ||
+		string(secret.OwnerReferences[0].UID) != "uid-"+name {
+		t.Errorf("secret ownerReferences = %+v, want the pod %s", secret.OwnerReferences, name)
+	}
+}
+
 // chatPlan is a conversation launch: the plan's own chat directory and the
 // project's mirror granted, no attempt identity (ADR-0092 Decision 1).
 func chatPlan() acp.LaunchPlan {

@@ -33,6 +33,7 @@ import (
 const (
 	LabelAttempt      = "communication.dev/attempt"
 	LabelConversation = "communication.dev/conversation"
+	LabelEnvironment  = "communication.dev/environment"
 	LabelManagedBy    = "app.kubernetes.io/managed-by"
 	ManagedByValue    = "communication-worker"
 )
@@ -52,6 +53,14 @@ const (
 	// conversation id is a UUID, so dropping every character outside [a-z0-9]
 	// leaves 32 hex characters and `chat-<32hex>` stays a DNS-1123 label.
 	ChatNamePrefix = "chat-"
+
+	// EnvironmentNamePrefix gives `env-<environmentID>` for an
+	// environment-preparation pod (ADR-0093, Dogfood D3): the same
+	// normalisation as the conversation name — a UUID's 32 hex characters, no
+	// truncation — with its own prefix, because the preparation pod is named
+	// for the conversation it prepares (COMMUNICATION_ENV_PREPARE_ID), never
+	// the attempt.
+	EnvironmentNamePrefix = "env-"
 
 	// ContainerName is the single container in an attempt pod.
 	ContainerName = "agent"
@@ -135,11 +144,18 @@ var safeKey = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // anywhere.
 type PodInput struct {
 	// AttemptID identifies the attempt this pod exists for. Exactly one of
-	// AttemptID and ConversationID must be set: a pod is named for exactly one
-	// owner (ADR-0092 Decision 1).
+	// AttemptID, ConversationID and EnvironmentID must be set: a pod is named
+	// for exactly one owner (ADR-0092 Decision 1).
 	AttemptID string
 	// ConversationID identifies the conversation whose chat pod this is.
 	ConversationID string
+	// EnvironmentID identifies the conversation an environment-preparation
+	// pod prepares for (ADR-0093, Dogfood D3): the worker runs
+	// `communication env-prepare` as its own sandboxed launch, so under the
+	// kubernetes launcher it is its own short-lived pod, named from the plan's
+	// COMMUNICATION_ENV_PREPARE_ID and carrying no attempt or conversation
+	// id of its own.
+	EnvironmentID string
 	// Namespace is COMMUNICATION_AGENT_NAMESPACE.
 	Namespace string
 	// Image is COMMUNICATION_AGENT_POD_IMAGE — the worker image, which is the
@@ -214,11 +230,11 @@ type PodInput struct {
 // Validate rejects an input that would build a pod the ADR does not describe,
 // or a pod spec that would carry an unquotable path into a shell script.
 func (in PodInput) Validate() error {
-	switch {
-	case in.AttemptID != "" && in.ConversationID != "":
-		return fmt.Errorf("sandbox/k8s: exactly one of attempt id %q and conversation id %q may be set: a pod is named for exactly one owner", in.AttemptID, in.ConversationID)
-	case in.AttemptID == "" && in.ConversationID == "":
-		return fmt.Errorf("sandbox/k8s: exactly one of attempt id and conversation id must be set: an id is required to name the pod")
+	if ids := in.ownerIDs(); len(ids) != 1 {
+		if len(ids) == 0 {
+			return fmt.Errorf("sandbox/k8s: exactly one of attempt id, conversation id and environment id must be set: an id is required to name the pod")
+		}
+		return fmt.Errorf("sandbox/k8s: exactly one of attempt id, conversation id and environment id may be set, got %s: a pod is named for exactly one owner", strings.Join(ids, ", "))
 	}
 	if _, err := in.objectName(); err != nil {
 		return err
@@ -265,13 +281,13 @@ func (in PodInput) Validate() error {
 			return fmt.Errorf("sandbox/k8s: %s points at %s, which no volume covers: the pod would report a sandbox state that does not exist", p.what, p.value)
 		}
 	}
-	if in.ConversationID != "" {
-		// ADR-0092 Decision 3: a chat pod carries the claim only as the
-		// subtrees its own plan granted. "Mount the roots whole" would hand it
-		// every other chat's clone, which is the isolation this shape exists to
-		// provide, so a conversation pod with no grant is a refusal.
+	if in.grantScoped() {
+		// ADR-0092 Decision 3: a conversation or environment pod carries the
+		// claim only as the subtrees its own plan granted. "Mount the roots
+		// whole" would hand it every other chat's clone, which is the isolation
+		// this shape exists to provide, so such a pod with no grant is a refusal.
 		if in.Claim != "" && len(in.ClaimMounts) == 0 {
-			return fmt.Errorf("sandbox/k8s: conversation pod for %q has no grant on the workspace claim: it mounts only the directories its own plan granted, never a claim root whole", in.ConversationID)
+			return fmt.Errorf("sandbox/k8s: conversation or environment pod for %q has no grant on the workspace claim: it mounts only the directories its own plan granted, never a claim root whole", in.ownerID())
 		}
 		if in.Claim == "" && len(in.RootClaims) == 0 && len(in.ClaimMounts) > 0 {
 			return fmt.Errorf("sandbox/k8s: COMMUNICATION_AGENT_WORKSPACE_PVC (or COMMUNICATION_AGENT_CLAIMS) is required for the claim mounts %v", in.claimMountPaths())
@@ -311,6 +327,30 @@ func (in PodInput) Validate() error {
 		}
 	}
 	return nil
+}
+
+// grantScoped reports whether this pod is named for something that outlives a
+// single launch — a conversation (ADR-0092 Decision 3) or an
+// environment-preparation pod (ADR-0093, Dogfood D3) — and so carries the claim
+// only as the subtrees its own plan granted, never a claim root whole.
+func (in PodInput) grantScoped() bool {
+	return in.ConversationID != "" || in.EnvironmentID != ""
+}
+
+// ownerIDs lists the owner-id fields that are set, formatted for the
+// exactly-one-owner refusal in Validate.
+func (in PodInput) ownerIDs() []string {
+	var out []string
+	if in.AttemptID != "" {
+		out = append(out, fmt.Sprintf("attempt id %q", in.AttemptID))
+	}
+	if in.ConversationID != "" {
+		out = append(out, fmt.Sprintf("conversation id %q", in.ConversationID))
+	}
+	if in.EnvironmentID != "" {
+		out = append(out, fmt.Sprintf("environment id %q", in.EnvironmentID))
+	}
+	return out
 }
 
 // ClaimMount is one subtree of the workspace claim a conversation pod is
@@ -393,15 +433,16 @@ func relativeClaimPath(root, p string) string {
 
 // claimVolumeRoots is the set of per-root claims this pod actually mounts:
 // the covering roots of the claim paths for an attempt pod, of the claim
-// mounts for a conversation pod. A root nobody mounts gets no volume — a chat
-// pod should not hold the bind of a claim it never reads.
+// mounts for a grant-scoped (conversation or environment) pod. A root nobody
+// mounts gets no volume — a chat pod should not hold the bind of a claim it
+// never reads.
 func (in PodInput) claimVolumeRoots() map[string]bool {
 	used := map[string]bool{}
 	if len(in.RootClaims) == 0 {
 		return used
 	}
 	roots := in.sortedClaimRoots()
-	if in.ConversationID != "" {
+	if in.grantScoped() {
 		for _, m := range in.ClaimMounts {
 			if root, ok := coveringRoot(m.Path, roots); ok {
 				used[root] = true
@@ -428,10 +469,11 @@ func (in PodInput) claimMountPaths() []string {
 
 // volumeRoots is every path the claim serves plus every pod-private path: the
 // set the sandbox-directory checks and the nesting check are made against. An
-// attempt pod contributes its whole ClaimPaths; a conversation pod
-// contributes only the subtrees its ClaimMounts name.
+// attempt pod contributes its whole ClaimPaths; a grant-scoped pod
+// (conversation or environment) contributes only the subtrees its ClaimMounts
+// name.
 func (in PodInput) volumeRoots() []string {
-	if in.ConversationID != "" {
+	if in.grantScoped() {
 		// The claim roots are NOT mounted in a conversation pod, so they neither
 		// cover a path nor take part in the nesting check. The toolchain mounts
 		// are the pod's own in either shape, so they take part in both.
@@ -502,20 +544,27 @@ func checkPathList(what string, paths []string) error {
 }
 
 // ownerID is the id that names this pod: the conversation id for a conversation
-// pod, the attempt id for an attempt pod.
+// pod, the environment id for an environment-preparation pod, the attempt id
+// for an attempt pod.
 func (in PodInput) ownerID() string {
 	if in.ConversationID != "" {
 		return in.ConversationID
+	}
+	if in.EnvironmentID != "" {
+		return in.EnvironmentID
 	}
 	return in.AttemptID
 }
 
 // objectName is the single place a PodInput becomes an object name: the pod and
-// its Secret share it (Validate has already refused an input with both or
-// neither id set).
+// its Secret share it (Validate has already refused an input with more than one
+// or no id set).
 func (in PodInput) objectName() (string, error) {
 	if in.ConversationID != "" {
 		return ConversationObjectName(in.ConversationID)
+	}
+	if in.EnvironmentID != "" {
+		return EnvironmentObjectName(in.EnvironmentID)
 	}
 	return ObjectName(in.AttemptID)
 }
@@ -568,6 +617,29 @@ func ConversationObjectName(id string) (string, error) {
 		return "", fmt.Errorf("sandbox/k8s: conversation id %q carries no name-safe characters", id)
 	}
 	name := ChatNamePrefix + b.String()
+	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+		return "", fmt.Errorf("sandbox/k8s: pod name %q is not a DNS-1123 label: %s", name, strings.Join(errs, ", "))
+	}
+	return name, nil
+}
+
+// EnvironmentObjectName is `env-<environmentID>` with the same normalisation as
+// ConversationObjectName: every character outside [a-z0-9] dropped and no
+// truncation, so a UUID becomes `env-<32hex>` and the name stays a DNS-1123
+// label. The preparation pod is short-lived and named for the conversation it
+// prepares (COMMUNICATION_ENV_PREPARE_ID), never the attempt.
+func EnvironmentObjectName(id string) (string, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	var b strings.Builder
+	for _, r := range id {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "", fmt.Errorf("sandbox/k8s: environment id %q carries no name-safe characters", id)
+	}
+	name := EnvironmentNamePrefix + b.String()
 	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return "", fmt.Errorf("sandbox/k8s: pod name %q is not a DNS-1123 label: %s", name, strings.Join(errs, ", "))
 	}
@@ -675,6 +747,8 @@ func (in PodInput) labels() map[string]string {
 	}
 	if in.ConversationID != "" {
 		labels[LabelConversation] = LabelValue(in.ConversationID)
+	} else if in.EnvironmentID != "" {
+		labels[LabelEnvironment] = LabelValue(in.EnvironmentID)
 	} else {
 		labels[LabelAttempt] = LabelValue(in.AttemptID)
 	}
@@ -779,10 +853,11 @@ func EnvFilePath(name string) string {
 // mount per path the claim serves and one per pod-private path.
 //
 // An attempt pod mounts each claim root WHOLE at its own absolute path with the
-// root's last element as subPath (ADR-0082 Decision 4). A conversation pod
-// mounts only the subtrees its plan granted (ADR-0092 Decision 3): ClaimPaths is
-// empty there by construction, and mounting a root whole would put every other
-// chat's clone inside a pod that outlives the chat.
+// root's last element as subPath (ADR-0082 Decision 4). A grant-scoped pod —
+// conversation or environment (ADR-0092 Decision 3) — mounts only the subtrees
+// its plan granted: ClaimPaths is empty there by construction, and mounting a
+// root whole would put every other chat's clone inside a pod that outlives the
+// chat.
 func (in PodInput) agentMounts() []corev1.VolumeMount {
 	mounts := []corev1.VolumeMount{{
 		Name:      VolumeAttempt,
@@ -792,7 +867,7 @@ func (in PodInput) agentMounts() []corev1.VolumeMount {
 		// them.
 		ReadOnly: true,
 	}}
-	if in.ConversationID != "" {
+	if in.grantScoped() {
 		for _, m := range in.ClaimMounts {
 			name := VolumeWorkspace
 			if len(in.RootClaims) > 0 {

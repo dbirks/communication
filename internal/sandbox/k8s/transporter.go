@@ -40,6 +40,14 @@ const EnvAttemptID = "COMMUNICATION_ATTEMPT_ID"
 // when the plan carries no attempt id.
 const EnvConversationID = "COMMUNICATION_CONVERSATION_ID"
 
+// EnvPrepareID is the environment entry an environment-preparation launch
+// carries (ADR-0093, Dogfood D3): the worker runs `communication env-prepare`
+// for a chat as its own sandboxed launch through the same acp.Transporter as
+// the agent, so under the kubernetes launcher it is its own short-lived pod.
+// The plan carries this id and NO attempt or conversation id; the launcher
+// names the pod from it (see PodKeyFromPlan and EnvironmentObjectName).
+const EnvPrepareID = "COMMUNICATION_ENV_PREPARE_ID"
+
 // Defaults for the two waits Start performs.
 const (
 	defaultReadyTimeout  = 300 * time.Second
@@ -357,24 +365,39 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		SandboxSelfTest: cfg.SandboxSelfTest,
 		EnvNames:        EnvFileNames(files),
 	}
-	if podKey.Kind == PodKindConversation {
-		// A chat pod mounts only what its own plan granted, never the claim roots
-		// whole (ADR-0092 Decision 3): a pod that lives for the chat must not hold
-		// another chat's clone.
-		input.ConversationID = podKey.ID
+	if podKey.Kind == PodKindAttempt {
+		input.AttemptID = podKey.ID
+		input.ClaimPaths = cfg.ClaimPaths
+	} else {
+		// Conversation and environment-preparation pods mount only what their
+		// own plan granted, never the claim roots whole (ADR-0092 Decision 3):
+		// a pod that outlives a turn must not hold another chat's clone, and an
+		// environment pod goes through the same builder for the same reason.
 		mounts, err := claimGrantMountsFor(plan, cfg)
 		if err != nil {
 			return nil, err
 		}
 		input.ClaimMounts = mounts
-	} else {
-		input.AttemptID = podKey.ID
-		input.ClaimPaths = cfg.ClaimPaths
+		if podKey.Kind == PodKindEnvironment {
+			input.EnvironmentID = podKey.ID
+		} else {
+			input.ConversationID = podKey.ID
+		}
 	}
 
 	names := CredentialNames(files)
 	log := t.log()
-	if podKey.Kind == PodKindConversation {
+	switch podKey.Kind {
+	case PodKindEnvironment:
+		log.Info("environment pod launch",
+			slog.String("environment_id", podKey.ID),
+			slog.String("namespace", cfg.Namespace),
+			slog.String("node", cfg.NodeName),
+			slog.Int("claim_mounts", len(input.ClaimMounts)),
+			slog.Int("grant_paths", len(input.ClaimPaths)+len(input.LocalPaths)),
+			slog.Any("credential_names", names),
+		)
+	case PodKindConversation:
 		log.Info("conversation pod launch",
 			slog.String("conversation_id", podKey.ID),
 			slog.String("namespace", cfg.Namespace),
@@ -383,7 +406,7 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 			slog.Int("grant_paths", len(input.ClaimPaths)+len(input.LocalPaths)),
 			slog.Any("credential_names", names),
 		)
-	} else {
+	default:
 		log.Info("attempt pod launch",
 			slog.String("attempt_id", podKey.ID),
 			slog.String("namespace", cfg.Namespace),
@@ -394,9 +417,12 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 	}
 
 	var secret *corev1.Secret
-	if podKey.Kind == PodKindConversation {
+	switch podKey.Kind {
+	case PodKindEnvironment:
+		secret, err = BuildEnvironmentSecret(podKey.ID, cfg.Namespace, files)
+	case PodKindConversation:
 		secret, err = BuildConversationSecret(podKey.ID, cfg.Namespace, files)
-	} else {
+	default:
 		secret, err = BuildSecret(podKey.ID, cfg.Namespace, files)
 	}
 	if err != nil {
@@ -486,12 +512,18 @@ func (t *PodTransporter) Start(ctx context.Context, plan acp.LaunchPlan) (acp.Tr
 		tr.setExit(mapExit(running.Name, err))
 	}()
 
-	if podKey.Kind == PodKindConversation {
+	switch podKey.Kind {
+	case PodKindEnvironment:
+		log.Info("environment pod session started",
+			slog.String("environment_id", podKey.ID),
+			slog.String("pod", running.Name),
+		)
+	case PodKindConversation:
 		log.Info("conversation pod session started",
 			slog.String("conversation_id", podKey.ID),
 			slog.String("pod", running.Name),
 		)
-	} else {
+	default:
 		log.Info("attempt pod session started",
 			slog.String("attempt_id", podKey.ID),
 			slog.String("pod", running.Name),
@@ -948,27 +980,32 @@ func AttemptIDFromPlan(plan acp.LaunchPlan) (string, error) {
 	return "", fmt.Errorf("sandbox/k8s: the launch plan carries no %s and no attempts/<id> working directory, so the attempt pod cannot be named or audited", EnvAttemptID)
 }
 
-// Pod kinds a launch plan can resolve to (ADR-0092 Decision 1).
+// Pod kinds a launch plan can resolve to (ADR-0092 Decision 1, ADR-0093
+// Dogfood D3).
 const (
 	PodKindAttempt      = "attempt"
 	PodKindConversation = "conversation"
+	PodKindEnvironment  = "environment"
 )
 
-// PodKey says which owner a launch plan's pod belongs to: exactly one attempt
-// or one conversation. The id is whatever names the objects (see
-// ConversationObjectName and ObjectName); the Kind picks the naming and
-// labelling.
+// PodKey says which owner a launch plan's pod belongs to: exactly one attempt,
+// one conversation or one environment-preparation launch. The id is whatever
+// names the objects (see ConversationObjectName, EnvironmentObjectName and
+// ObjectName); the Kind picks the naming and labelling.
 type PodKey struct {
-	Kind string // "attempt" or "conversation"
+	Kind string // "attempt", "conversation" or "environment"
 	ID   string
 }
 
 // PodKeyFromPlan finds the pod a plan belongs to. The attempt rules win: a plan
 // carrying COMMUNICATION_ATTEMPT_ID (or an attempts/<id> working directory) is
 // an attempt pod, exactly as AttemptIDFromPlan describes. Otherwise the
-// conversation env entry — Env only, never Args — names the chat's pod. Without
-// either there is nothing to name the pod by, and an anonymous pod is an
-// unauditable one — that is a refusal, not a generated name.
+// conversation env entry — Env only, never Args — names the chat's pod. Next,
+// the env-prepare entry COMMUNICATION_ENV_PREPARE_ID (Env only) names the
+// environment-preparation pod of a `communication env-prepare` launch, which
+// carries no attempt or conversation id of its own. Without any of the three
+// there is nothing to name the pod by, and an anonymous pod is an unauditable
+// one — that is a refusal, not a generated name.
 func PodKeyFromPlan(plan acp.LaunchPlan) (PodKey, error) {
 	if id, err := AttemptIDFromPlan(plan); err == nil {
 		return PodKey{Kind: PodKindAttempt, ID: id}, nil
@@ -982,7 +1019,16 @@ func PodKeyFromPlan(plan acp.LaunchPlan) (PodKey, error) {
 			return PodKey{Kind: PodKindConversation, ID: strings.TrimSpace(value)}, nil
 		}
 	}
-	return PodKey{}, fmt.Errorf("sandbox/k8s: the launch plan carries no %s (with an attempts/<id> working directory) and no %s, so the pod cannot be named or audited", EnvAttemptID, EnvConversationID)
+	// The env-prepare id is found in Env only: the preparation launch is the
+	// worker's own, never an agent's, so nothing re-binds its identity into
+	// argv the way nono does for a chat launch.
+	for _, kv := range plan.Env {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && name == EnvPrepareID && strings.TrimSpace(value) != "" {
+			return PodKey{Kind: PodKindEnvironment, ID: strings.TrimSpace(value)}, nil
+		}
+	}
+	return PodKey{}, fmt.Errorf("sandbox/k8s: the launch plan carries no %s (with an attempts/<id> working directory), no %s and no %s, so the pod cannot be named or audited", EnvAttemptID, EnvConversationID, EnvPrepareID)
 }
 
 // ---------------------------------------------------------------------------
