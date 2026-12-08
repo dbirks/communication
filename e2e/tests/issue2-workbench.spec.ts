@@ -1111,22 +1111,32 @@ test.describe.serial("issue2 workbench (A4 A5 A6 + reload + narrow)", () => {
       .poll(async () => untilChips.count(), { timeout: NODE_STEP_TIMEOUT_MS })
       .toBeGreaterThanOrEqual(2);
     const instanceLine = () => page.getByTestId("dock-instance-line").textContent();
-    await untilChips
-      .filter({ hasText: /^Iteration 1 ·/ })
-      .first()
-      .click();
-    await expect
-      .poll(async () => (await instanceLine()) ?? "", { timeout: NODE_STEP_TIMEOUT_MS })
-      .toContain("iteration 1");
+    // The pick is retried until the dock follows it: Acceptance 48139875364
+    // waited 7 min on "iteration 2 · attempt 1 of 2" after ONE click (the URL
+    // never changed, so the click was lost, not mis-applied). A selection bug
+    // still fails here; a click swallowed by a re-render no longer does.
+    await expect(async () => {
+      const line = (await instanceLine()) ?? "";
+      if (!line.includes("iteration 1")) {
+        await untilChips
+          .filter({ hasText: /^Iteration 1 ·/ })
+          .first()
+          .click();
+      }
+      expect((await instanceLine()) ?? "").toContain("iteration 1");
+    }).toPass({ timeout: NODE_STEP_TIMEOUT_MS, intervals: [2_000, 5_000, 10_000] });
     const line1 = (await instanceLine()) ?? "";
     await evidence(page, "wb-a6-iter1", `the until scope's picker selects iteration 1 — ${line1}`);
-    await untilChips
-      .filter({ hasText: /^Iteration 2 ·/ })
-      .first()
-      .click();
-    await expect
-      .poll(async () => (await instanceLine()) ?? "", { timeout: NODE_STEP_TIMEOUT_MS })
-      .not.toContain("iteration 1");
+    await expect(async () => {
+      const line = (await instanceLine()) ?? "";
+      if (line.includes("iteration 1")) {
+        await untilChips
+          .filter({ hasText: /^Iteration 2 ·/ })
+          .first()
+          .click();
+      }
+      expect((await instanceLine()) ?? "").not.toContain("iteration 1");
+    }).toPass({ timeout: NODE_STEP_TIMEOUT_MS, intervals: [2_000, 5_000, 10_000] });
     const line2 = (await instanceLine()) ?? "";
     expect(line2, "the dock must change between iterations").not.toBe(line1);
     await evidence(page, "wb-a6-iter2", `the until scope's picker selects iteration 2 — ${line2}`);
