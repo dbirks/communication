@@ -44,6 +44,11 @@ COPY . .
 # ui/embed.go still needs a file to satisfy //go:embed all:dist.
 RUN mkdir -p ui/dist && touch ui/dist/.gitkeep
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/communication ./cmd/communication
+# The devenv preparation's LD_PRELOAD shim (worker/nixroot/nix-root-opath.c):
+# retries a denied directory open of "/" as O_PATH, as upstream Nix does, so
+# devenv's embedded Nix can build its eval state under Landlock. The gcc is
+# the golang image's own; nothing new is installed.
+RUN gcc -shared -fPIC -O2 -Wall -Wextra -o /out/nix-root-opath.so worker/nixroot/nix-root-opath.c -ldl
 
 # Stage 2: install the pinned adapters off-line from the final image, so the
 # npm cache (~600 MB at these pins) never lands in any shipped layer.
@@ -288,6 +293,7 @@ RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin worker \
  && chmod 0700 /workspaces /repos /sandbox-home /sandbox-policy /sandbox-selftest
 
 COPY --from=gobuild /out/communication /usr/local/bin/communication
+COPY --from=gobuild /out/nix-root-opath.so /usr/local/lib/communication/nix-root-opath.so
 
 # Launcher definitions are built into the binary (internal/agent/acp/
 # launchers.go, pinned to the npm versions below); a YAML catalog override

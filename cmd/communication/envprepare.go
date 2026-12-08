@@ -303,9 +303,20 @@ func scrubbedEnv(kind environment.Kind, repo string) []string {
 		if v, ok := os.LookupEnv("NIX_CONFIG"); ok {
 			env = append(env, "NIX_CONFIG="+v)
 		}
+	case environment.KindDevenv:
+		// devenv's embedded Nix opens "/" as a directory, which the
+		// preparation's Landlock sandbox denies; the image's shim retries it
+		// as O_PATH (worker/nixroot/nix-root-opath.c). Only when installed.
+		if _, err := os.Stat(devenvRootShim); err == nil {
+			env = append(env, "LD_PRELOAD="+devenvRootShim)
+		}
 	}
 	return env
 }
+
+// devenvRootShim is where the worker image installs nix-root-opath.so; a var
+// so a test can point it elsewhere.
+var devenvRootShim = "/usr/local/lib/communication/nix-root-opath.so"
 
 // prepareKind runs the tool for the detected kind under the scrubbed
 // environment and assembles the normalized Result. The tool's stderr lines are

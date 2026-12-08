@@ -658,3 +658,38 @@ func TestSplitStoreName(t *testing.T) {
 		}
 	}
 }
+
+// devenv's preparation preloads the root-open shim when the image has it, and
+// no other kind ever gets LD_PRELOAD.
+func TestScrubbedEnvPreloadsTheRootShimForDevenvOnly(t *testing.T) {
+	shim := filepath.Join(t.TempDir(), "nix-root-opath.so")
+	if err := os.WriteFile(shim, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := devenvRootShim
+	devenvRootShim = shim
+	t.Cleanup(func() { devenvRootShim = old })
+
+	has := func(env []string) bool {
+		for _, kv := range env {
+			if kv == "LD_PRELOAD="+shim {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(scrubbedEnv(environment.KindDevenv, "/repo")) {
+		t.Error("devenv preparation does not preload the root shim")
+	}
+	for _, k := range []environment.Kind{environment.KindMise, environment.KindToolVersions, environment.KindFlake, environment.KindDevbox} {
+		for _, kv := range scrubbedEnv(k, "/repo") {
+			if strings.HasPrefix(kv, "LD_PRELOAD=") {
+				t.Errorf("%s preparation got %s", k, kv)
+			}
+		}
+	}
+	devenvRootShim = filepath.Join(t.TempDir(), "missing.so")
+	if has(scrubbedEnv(environment.KindDevenv, "/repo")) {
+		t.Error("LD_PRELOAD set although the shim is not installed")
+	}
+}
