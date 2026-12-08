@@ -29,30 +29,33 @@ type fakeStore struct {
 	// against out-of-process events, e.g. a peer having exited).
 	claimGate func() error
 
-	renewErr       error
-	renewCalls     int
-	renewed        chan error // each renewal outcome (nil or the error) delivered
-	beginErr       error
-	begun          chan worker.Claim
-	beginSess      []domain.SessionInfo // SessionInfo passed to each BeginTurn
-	appends        []recordedAppend
-	appended       chan recordedAppend // agent-message appends stream to wait on
-	finished       []worker.TurnOutcome
-	finishing      chan worker.TurnOutcome
-	cancelAt       map[string]time.Time
-	cancelErr      map[string]error
-	controller     string
-	permOpens      chan worker.PermissionOpen
-	permState      map[string]func(calls int) worker.PermissionState
-	permStateCalls int
-	permClosed     chan closedPerm
-	permFinal      map[string]worker.PermissionState
-	repos          []worker.Repo
-	bindingID      int
-	bindingSess    []domain.SessionInfo
-	bindingConv    []string // RecordBinding conversation ids
-	resumable      domain.SessionInfo
-	resumableOK    bool
+	renewErr   error
+	renewCalls int
+	renewed    chan error // each renewal outcome (nil or the error) delivered
+	beginErr   error
+	begun      chan worker.Claim
+	beginSess  []domain.SessionInfo // SessionInfo passed to each BeginTurn
+	appends    []recordedAppend
+	appended   chan recordedAppend // agent-message appends stream to wait on
+	finished   []worker.TurnOutcome
+	finishing  chan worker.TurnOutcome
+	cancelAt   map[string]time.Time
+	cancelErr  map[string]error
+	// leaseEndsAtFinish makes FinishTurn clear the turn's lease the way the
+	// Postgres store does: every fenced read after it returns ErrLeaseLost.
+	leaseEndsAtFinish bool
+	controller        string
+	permOpens         chan worker.PermissionOpen
+	permState         map[string]func(calls int) worker.PermissionState
+	permStateCalls    int
+	permClosed        chan closedPerm
+	permFinal         map[string]worker.PermissionState
+	repos             []worker.Repo
+	bindingID         int
+	bindingSess       []domain.SessionInfo
+	bindingConv       []string // RecordBinding conversation ids
+	resumable         domain.SessionInfo
+	resumableOK       bool
 	// resumableFor gates the resume offer to one agent profile (ADR-0068):
 	// "" keeps the old always-offer behavior, a profile id makes the fake
 	// answer like the real store — only a turn on that profile may resume.
@@ -195,10 +198,22 @@ func (f *fakeStore) WorkspaceEvent(_ context.Context, c worker.Claim, ev worker.
 	return nil
 }
 
-func (f *fakeStore) FinishTurn(_ context.Context, _ worker.Claim, o worker.TurnOutcome) error {
+func (f *fakeStore) FinishTurn(_ context.Context, c worker.Claim, o worker.TurnOutcome) error {
 	f.mu.Lock()
 	f.finished = append(f.finished, o)
+	if f.leaseEndsAtFinish {
+		if f.cancelErr == nil {
+			f.cancelErr = map[string]error{}
+		}
+		f.cancelErr[c.TurnID] = worker.ErrLeaseLost
+	}
+	ends := f.leaseEndsAtFinish
 	f.mu.Unlock()
+	if ends {
+		// The real turn end does capture and an audit read after this write
+		// (~0.5 s in production); give the watchers several polls in it.
+		time.Sleep(50 * time.Millisecond)
+	}
 	f.finishing <- o
 	return nil
 }

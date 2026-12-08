@@ -62,8 +62,15 @@ type runningTurn struct {
 	// wedged harness reach it.
 	cancel func()
 
-	shutdown        atomic.Bool // drain/SIGTERM in progress
-	lostLease       atomic.Bool // a fenced write proved this worker is stale
+	shutdown  atomic.Bool // drain/SIGTERM in progress
+	lostLease atomic.Bool // a fenced write proved this worker is stale
+	// terminal is set just before the terminal write. From then on the turn's
+	// lease is expected to go: FinishTurn clears it, so a watcher that reads
+	// ErrLeaseLost afterwards is seeing the turn end, not a takeover. Treating
+	// it as lost lease abandoned the live session (closing the harness's stdin
+	// at every turn end) and left its binding and unit behind (production
+	// chat 01a2567b: the next turn failed to prepare its workspace).
+	terminal        atomic.Bool
 	cancelRequested atomic.Bool // cancel_requested_at observed
 	cancelledBy     atomic.Pointer[string]
 
@@ -278,6 +285,9 @@ func (l *TurnLoop) finish(base context.Context, c Claim, rt *runningTurn, o Turn
 	}
 	ctx, cancel := context.WithTimeout(base, 10*time.Second)
 	defer cancel()
+	if rt != nil {
+		rt.terminal.Store(true)
+	}
 	if err := l.store.FinishTurn(ctx, c, o); err != nil {
 		if errors.Is(err, ErrLeaseLost) {
 			l.log.Warn("terminal write rejected: lease lost", slog.String("turn_id", c.TurnID))
@@ -335,6 +345,9 @@ func (l *TurnLoop) renewLoop(tctx, base context.Context, c Claim, rt *runningTur
 		ctx, cancel := context.WithTimeout(base, l.cfg.RenewInterval)
 		err := l.store.RenewLease(ctx, c)
 		cancel()
+		if errors.Is(err, ErrLeaseLost) && rt.terminal.Load() {
+			return // the terminal write released the lease
+		}
 		if errors.Is(err, ErrLeaseLost) {
 			l.log.Warn("lease lost; stopping all writes for the turn", slog.String("turn_id", c.TurnID))
 			rt.lostLease.Store(true)
@@ -357,7 +370,10 @@ func (l *TurnLoop) cancelWatch(tctx, base context.Context, c Claim, rt *runningT
 	for {
 		at, ok, err := l.store.CancelRequested(tctx, c)
 		switch {
+		case errors.Is(err, ErrLeaseLost) && rt.terminal.Load():
+			return // the terminal write released the lease: the turn is over
 		case errors.Is(err, ErrLeaseLost):
+			l.log.Warn("lease lost (cancel watch); stopping all writes for the turn", slog.String("turn_id", c.TurnID))
 			rt.lostLease.Store(true)
 			if s := rt.sessionLoad(); s != nil {
 				s.cancelACP(base)
