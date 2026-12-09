@@ -53,7 +53,7 @@ const STALE_MS = 24 * 60 * 60 * 1000;
  * the one live worker. Stale is offline with no readable heartbeat, or one
  * older than a day; those rows are never listed, they only get counted.
  */
-function isStale(worker: Worker, now: number): boolean {
+export function isStale(worker: Worker, now: number): boolean {
   if (worker.status !== "offline") return false;
   if (!worker.last_heartbeat_at) return true;
   const at = new Date(worker.last_heartbeat_at).valueOf();

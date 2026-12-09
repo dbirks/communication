@@ -92,12 +92,42 @@ function renderSection() {
 }
 
 describe("Runners status", () => {
+  it("lists a runner offline under a day, and only counts older ones", async () => {
+    const hour = 60 * 60 * 1000;
+    mocks.workers.data = {
+      items: [
+        worker({ name: "live", last_heartbeat_at: new Date().toISOString() }),
+        worker({
+          name: "recent",
+          status: "offline",
+          last_heartbeat_at: new Date(Date.now() - 2 * hour).toISOString(),
+        }),
+        worker({
+          name: "old-1",
+          status: "offline",
+          last_heartbeat_at: new Date(Date.now() - 30 * hour).toISOString(),
+        }),
+        worker({ name: "old-2", status: "offline", last_heartbeat_at: null as unknown as string }),
+      ],
+    };
+    renderSection();
+    expect(await screen.findByTestId("runner-name-live")).toBeTruthy();
+    expect(screen.getByTestId("runner-name-recent")).toBeTruthy();
+    expect(screen.queryByTestId("runner-name-old-1")).toBeNull();
+    expect(screen.queryByTestId("runner-name-old-2")).toBeNull();
+    expect(screen.getByTestId("manage-runners-stale-note").textContent).toBe(
+      "2 runners offline for more than a day are not listed.",
+    );
+  });
+
   it.each([
     ["online", "✓ online"],
     ["draining", "! draining"],
     ["offline", "⊘ offline"],
   ] as const)("renders %s as %s", async (status, text) => {
-    mocks.workers.data = { items: [worker({ name: "runner-a", status })] };
+    mocks.workers.data = {
+      items: [worker({ name: "runner-a", status, last_heartbeat_at: new Date().toISOString() })],
+    };
     renderSection();
     const cell = await screen.findByTestId("runner-status-runner-a");
     expect(cell.textContent?.replace(/\s+/g, " ").trim()).toBe(text);
@@ -125,7 +155,15 @@ describe("Runners status", () => {
   });
 
   it("draws offline in the interrupted state's red-brown, not muted grey (review 15-1280-4)", async () => {
-    mocks.workers.data = { items: [worker({ name: "runner-a", status: "offline" })] };
+    mocks.workers.data = {
+      items: [
+        worker({
+          name: "runner-a",
+          status: "offline",
+          last_heartbeat_at: new Date().toISOString(),
+        }),
+      ],
+    };
     renderSection();
     const cell = await screen.findByTestId("runner-status-runner-a");
     expect(cell.className).toContain("text-st-interrupted-tag-fg");

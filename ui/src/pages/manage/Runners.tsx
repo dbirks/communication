@@ -29,6 +29,7 @@ import { useSystemScheduler } from "../../api/runs";
 import type { SchedulerStatus, Worker } from "../../api/types";
 import { useReplicaName } from "../../api/replica";
 import { OperationsBody } from "../../components/ops/OperationsBody";
+import { isStale } from "../../components/ops/WorkersPanel";
 import { ProblemBanner, Spinner } from "../../components/Feedback";
 import { STATES } from "../../components/ds/states";
 import { ManageTable, SectionHeader, SectionLabel } from "./ManageTable";
@@ -80,7 +81,13 @@ export default function RunnersSection() {
   const workers = useWorkers();
   const scheduler = useSystemScheduler();
 
-  const items = workers.data?.items ?? [];
+  // A runner offline for more than a day is not listed, only counted (the
+  // same rule as the Operations panel): production piles up one dead pod
+  // name per rollout, and listing them buried the live worker.
+  const now = Date.now();
+  const all = workers.data?.items ?? [];
+  const items = all.filter((worker) => !isStale(worker, now));
+  const staleCount = all.length - items.length;
   const loadFor = (name: string): SchedulerWorkerLoad | null =>
     scheduler.data?.workers.find((entry) => entry.name === name) ?? null;
 
@@ -153,6 +160,12 @@ export default function RunnersSection() {
         empty="No runners have registered. Start one with communication worker."
         testid="manage-runners-table"
       />
+      {staleCount > 0 ? (
+        <p className="-mt-[8px] text-[12px] text-muted" data-testid="manage-runners-stale-note">
+          {staleCount} {staleCount === 1 ? "runner" : "runners"} offline for more than a day{" "}
+          {staleCount === 1 ? "is" : "are"} not listed.
+        </p>
+      ) : null}
 
       {/* The rest of what Operations showed: health, the queue, the sandbox
         verdicts, what each agent can do, identity & storage, about. */}
