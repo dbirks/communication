@@ -134,9 +134,9 @@ export default function RunnersSection() {
           {worker.status}
           {worker.status === "offline" && worker.last_heartbeat_at ? (
             <span
-              className="font-normal text-muted"
+              className="block font-normal text-muted"
               data-testid={`runner-seen-${worker.name}`}
-            >{` · seen ${formatAge(worker.last_heartbeat_at)} ago`}</span>
+            >{`seen ${formatAge(worker.last_heartbeat_at)} ago`}</span>
           ) : null}
         </span>
       ),

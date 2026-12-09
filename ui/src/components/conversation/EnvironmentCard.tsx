@@ -264,7 +264,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
             // the box (long Nix URLs at 390), the oldest clip at the top and
             // the newest line stays whole at the bottom (review: the box
             // showed the oldest lines and cut the newest off).
-            className="m-0 flex max-h-[132px] flex-col justify-end overflow-hidden whitespace-pre-wrap break-words border-t border-line-soft px-[10px] py-2 font-mono text-[10.5px] text-faint"
+            className="m-0 flex max-h-[148px] flex-col justify-end overflow-hidden whitespace-pre-wrap break-words border-t border-line-soft px-[10px] py-2 font-mono text-[10.5px] text-faint"
           >
             {item.logTail.map((line, index) => (
               <span key={index} className="block shrink-0">
@@ -324,7 +324,6 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
           >
             {item.logTail.join("\n")}
           </pre>
-          <RefusedNote lines={item.logTail} testid="environment-line-refused" />
         </details>
       ) : null}
       <p className="m-0 pt-[4px] text-[11px] text-muted">

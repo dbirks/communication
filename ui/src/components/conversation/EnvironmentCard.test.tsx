@@ -317,6 +317,17 @@ describe("EnvironmentCard: hosts the egress allowlist refused", () => {
     expect(screen.queryByTestId("environment-card-refused")).toBeNull();
   });
 
+  it("never says a failed preparation carries on", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({ state: "failed", error: "error: unable to download", logTail: [refused] })}
+      />,
+    );
+    expect(screen.queryByTestId("environment-line-refused")).toBeNull();
+    expect(screen.queryByTestId("environment-card-refused")).toBeNull();
+    expect(document.body.textContent).not.toContain("carries on");
+  });
+
   it("lists each refused host once, sorted", () => {
     expect(
       refusedHosts([

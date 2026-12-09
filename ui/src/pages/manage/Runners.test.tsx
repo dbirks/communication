@@ -170,7 +170,7 @@ describe("Runners status", () => {
     // An offline runner adds when it was last seen.
     expect(
       cell.textContent
-        ?.replace(/ · seen .*$/, "")
+        ?.replace(/seen .*$/, "")
         .replace(/\s+/g, " ")
         .trim(),
     ).toBe(text);
