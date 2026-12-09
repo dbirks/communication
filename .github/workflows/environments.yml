@@ -106,6 +106,12 @@ jobs:
           path: .envint-cache
           key: envint-store-${{ runner.os }}-devenv-nixpkgs-c555305-${{ hashFiles('testdata/environments/**') }}
 
+      # A restored cache is extracted as the runner user; nix and mise run
+      # as uid 10001 in the matrix container and write their db and caches.
+      - name: give the restored store back to uid 10001
+        if: steps.store_cache.outputs.cache-hit == 'true'
+        run: sudo chown -R 10001:10001 .envint-cache
+
       - name: seed /nix and /toolchains (nix-seed shape)
         if: steps.store_cache.outputs.cache-hit != 'true'
         run: |
@@ -140,6 +146,11 @@ jobs:
             docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18d5d649bf86411278bcd5470 \
             sh -ec 'nix profile install --profile /nix/var/nix/profiles/default github:NixOS/nixpkgs/c555305170f8bdcc9d420912c04cdf3d6d61d08c#devenv && devenv version && chown -R 10001:10001 /nix'
           sudo chown -R 10001:10001 .envint-cache/toolchains
+          # actions/cache tars as the runner user, which cannot read the
+          # uid-10001 tree (the 2026-12-09 scheduled run: "Failed to save:
+          # /usr/bin/tar ... exit code 2", so every night re-seeded). Make it
+          # readable; the restore step below gives ownership back to 10001.
+          sudo chmod -R a+rX .envint-cache
       - name: save toolchain store cache
         if: steps.store_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
