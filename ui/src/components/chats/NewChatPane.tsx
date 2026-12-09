@@ -426,7 +426,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
                   {scope ? null : (
                     <span
                       data-testid={`new-chat-recent-project-${chat.id}`}
-                      className="max-w-[140px] shrink-0 truncate font-mono text-[11px] text-muted"
+                      className="max-w-[140px] shrink-0 truncate font-mono text-[11px] text-muted max-md:hidden"
                     >
                       {projectNameOf(chat.project_id)}
                     </span>
