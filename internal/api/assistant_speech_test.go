@@ -437,8 +437,11 @@ func TestSpeechTranscriptionNeverWritesAudioToDisk(t *testing.T) {
 			t.Fatalf("%s: status = %d (%s)", name, rec.Code, rec.Body)
 		}
 	}
+	// Only the multipart parser's spill files count: the temp dir is shared
+	// with the rest of the machine (CI's Docker wrote a runc-process file
+	// mid-test), and an upload that touched disk is a "multipart-*" file.
 	for name := range tempDirNames(t) {
-		if !before[name] {
+		if !before[name] && strings.HasPrefix(name, "multipart-") {
 			t.Fatalf("temp file %q appeared while transcribing; audio must never touch disk", name)
 		}
 	}
