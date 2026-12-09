@@ -233,9 +233,17 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
             data-testid="environment-card-log"
             aria-live="off"
             aria-label="Environment log tail"
-            className="m-0 max-h-[132px] overflow-hidden whitespace-pre-wrap break-words border-t border-line-soft px-[10px] py-2 font-mono text-[10.5px] text-faint"
+            // A flex column packed to the end: when wrapped lines overflow
+            // the box (long Nix URLs at 390), the oldest clip at the top and
+            // the newest line stays whole at the bottom (review: the box
+            // showed the oldest lines and cut the newest off).
+            className="m-0 flex max-h-[132px] flex-col justify-end overflow-hidden whitespace-pre-wrap break-words border-t border-line-soft px-[10px] py-2 font-mono text-[10.5px] text-faint"
           >
-            {item.logTail.join("\n")}
+            {item.logTail.map((line, index) => (
+              <span key={index} className="block shrink-0">
+                {line}
+              </span>
+            ))}
           </pre>
         ) : null}
       </div>

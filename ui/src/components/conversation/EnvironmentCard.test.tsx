@@ -135,9 +135,13 @@ describe("EnvironmentCard: preparing", () => {
       />,
     );
     const log = screen.getByTestId("environment-card-log");
-    expect(log.textContent).toBe(
-      "copying path '/nix/store/abc-go-1.27.4'\ncopying path '/nix/store/def-nodejs-24'",
-    );
+    expect([...log.children].map((line) => line.textContent)).toEqual([
+      "copying path '/nix/store/abc-go-1.27.4'",
+      "copying path '/nix/store/def-nodejs-24'",
+    ]);
+    // Packed to the end, so overflow clips the oldest line, not the newest.
+    expect(log.className).toContain("justify-end");
+    expect(log.className).toContain("flex-col");
     expect(log.getAttribute("aria-live")).toBe("off");
     // Still the preparing card, not the line.
     expect(screen.queryByTestId("environment-line")).toBeNull();

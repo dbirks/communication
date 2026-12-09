@@ -92,6 +92,21 @@ function renderSection() {
 }
 
 describe("Runners status", () => {
+  it("lists recently offline runners most recently seen first", async () => {
+    const hour = 60 * 60 * 1000;
+    const at = (h: number) => new Date(Date.now() - h * hour).toISOString();
+    mocks.workers.data = {
+      items: [
+        worker({ name: "a-old", status: "offline", last_heartbeat_at: at(5) }),
+        worker({ name: "b-new", status: "offline", last_heartbeat_at: at(1) }),
+      ],
+    };
+    renderSection();
+    fireEvent.click(await screen.findByTestId("manage-runners-offline-toggle"));
+    const names = screen.getAllByTestId(/^runner-name-/).map((el) => el.textContent);
+    expect(names).toEqual(["b-new", "a-old"]);
+  });
+
   it("says no runner is online, not that none registered, when all are offline", async () => {
     mocks.workers.data = {
       items: [
@@ -132,6 +147,7 @@ describe("Runners status", () => {
     );
     fireEvent.click(screen.getByTestId("manage-runners-offline-toggle"));
     expect(screen.getByTestId("runner-name-recent")).toBeTruthy();
+    expect(screen.getByTestId("runner-seen-recent").textContent).toMatch(/seen 2h/);
     expect(screen.queryByTestId("runner-name-old-1")).toBeNull();
     expect(screen.queryByTestId("runner-name-old-2")).toBeNull();
     expect(screen.getByTestId("manage-runners-stale-note").textContent).toBe(
@@ -151,7 +167,13 @@ describe("Runners status", () => {
     const toggle = screen.queryByTestId("manage-runners-offline-toggle");
     if (toggle) fireEvent.click(toggle);
     const cell = await screen.findByTestId("runner-status-runner-a");
-    expect(cell.textContent?.replace(/\s+/g, " ").trim()).toBe(text);
+    // An offline runner adds when it was last seen.
+    expect(
+      cell.textContent
+        ?.replace(/ · seen .*$/, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    ).toBe(text);
   });
 
   it("prints the scheduler's own claim pair", async () => {

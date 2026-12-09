@@ -26,6 +26,7 @@
  */
 import { useState } from "react";
 import { useWorkers } from "../../api/queries";
+import { formatAge } from "../../lib/format";
 import { useSystemScheduler } from "../../api/runs";
 import type { SchedulerStatus, Worker } from "../../api/types";
 import { useReplicaName } from "../../api/replica";
@@ -94,7 +95,10 @@ export default function RunnersSection() {
   // ones folded behind one line (the Operations panel's treatment).
   const [showOffline, setShowOffline] = useState(false);
   const live = kept.filter((worker) => worker.status !== "offline");
-  const recentOffline = kept.filter((worker) => worker.status === "offline");
+  // Most recently seen first, so the pod that just died is on top.
+  const recentOffline = kept
+    .filter((worker) => worker.status === "offline")
+    .sort((a, b) => (b.last_heartbeat_at ?? "").localeCompare(a.last_heartbeat_at ?? ""));
   const items = showOffline ? [...live, ...recentOffline] : live;
   const loadFor = (name: string): SchedulerWorkerLoad | null =>
     scheduler.data?.workers.find((entry) => entry.name === name) ?? null;
@@ -128,6 +132,12 @@ export default function RunnersSection() {
         >
           <span aria-hidden="true">{`${STATUS_GLYPH[worker.status]} `}</span>
           {worker.status}
+          {worker.status === "offline" && worker.last_heartbeat_at ? (
+            <span
+              className="font-normal text-muted"
+              data-testid={`runner-seen-${worker.name}`}
+            >{` · seen ${formatAge(worker.last_heartbeat_at)} ago`}</span>
+          ) : null}
         </span>
       ),
       busy: (
