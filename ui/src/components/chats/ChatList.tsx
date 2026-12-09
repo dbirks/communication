@@ -26,7 +26,10 @@ import { legacyRunThreadTitle } from "../threads/runThreadTitle";
 
 const RUNNING_RUN_STATUSES = new Set(["queued", "preparing", "running"]);
 
-function chatRowStatus(
+/** A chat row's status tag ("! you" or "● run"), shared by every list of
+ * chats (the Chats sidebar and New chat's "Or pick up") so a pending prompt
+ * badges every row that names the chat. */
+export function chatRowStatus(
   conversation: ConversationSummary,
   meId: string | undefined,
   queryClient: QueryClient,

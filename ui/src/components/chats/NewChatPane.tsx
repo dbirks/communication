@@ -19,6 +19,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   IconArrowBackUp,
   IconArrowLeft,
@@ -31,6 +32,7 @@ import {
   useCreateConversation,
   useProject,
   useProjects,
+  useMe,
   useRepositories,
 } from "../../api/queries";
 import { formatAge, shortId } from "../../lib/format";
@@ -43,6 +45,7 @@ import { AgentPicker } from "../shell/AgentPicker";
 import { pickDefaultAgent, rememberAgentChoice, storedAgentChoice } from "../../lib/defaultAgent";
 import { useThreadList } from "../threads/ThreadListPane";
 import { legacyRunThreadTitle } from "../threads/runThreadTitle";
+import { chatRowStatus } from "./ChatList";
 
 function deriveChatTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? "";
@@ -61,6 +64,8 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
   const scopedProject = useProject(scope ?? "");
   const profiles = useAgentProfiles();
   const recentList = useThreadList(scope ?? "", null);
+  const me = useMe();
+  const queryClient = useQueryClient();
 
   const writableProjects = useMemo(
     () => (projects.data?.items ?? []).filter((p) => p.my_role !== "viewer"),
@@ -396,6 +401,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
                 chat.origin === "run" ? legacyRunThreadTitle(chat.title, chat.run_link) : null;
               const title = legacy ? legacy.title : chat.title;
               const preview = previewLine(chat.last_agent_line);
+              const status = chatRowStatus(chat, me.data?.id, queryClient);
               return (
                 <Link
                   key={chat.id}
@@ -425,6 +431,14 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
                       {projectNameOf(chat.project_id)}
                     </span>
                   )}
+                  {status ? (
+                    <span
+                      data-testid={`new-chat-recent-status-${chat.id}`}
+                      className={`shrink-0 font-mono text-[11.5px] font-semibold ${status.className}`}
+                    >
+                      {status.text}
+                    </span>
+                  ) : null}
                   <span className="shrink-0 font-mono text-[11px] text-faint">
                     {formatAge(chat.updated_at)}
                   </span>

@@ -143,6 +143,20 @@ describe("NewChatPane", () => {
     expect(pickUp.querySelectorAll("a")).toHaveLength(3);
   });
 
+  it("badges a pick-up row whose chat waits on my permission prompt, as the sidebar does", async () => {
+    const items = recentItems.slice(0, 2).map((chat, i) => ({
+      ...chat,
+      control: { ...chat.control, kind: "human" as const, user_id: meFixture.id },
+      pending_permission: i === 0,
+    }));
+    renderNewChat(null, items);
+    await screen.findByTestId("new-chat-recent-chat-1");
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-recent-status-chat-1").textContent).toBe("! you"),
+    );
+    expect(screen.queryByTestId("new-chat-recent-status-chat-2")).toBeNull();
+  });
+
   it("lists every chat when there are three or fewer", async () => {
     renderNewChat(null, recentItems.slice(0, 2));
     await screen.findByTestId("new-chat-recent-chat-1");
