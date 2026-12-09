@@ -268,3 +268,22 @@ describe("EnvironmentCard: Log opens at its tail", () => {
     expect(pre.scrollTop).toBe(480);
   });
 });
+
+describe("EnvironmentCard: line breaks only between segments", () => {
+  it("keeps each tool and its version in one unbreakable span", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          state: "prepared",
+          versions: { bash: "5.3p20", go: "1.27.4" },
+          durationMs: 9000,
+        })}
+      />,
+    );
+    const line = screen.getByTestId("environment-line");
+    const spans = [...line.querySelectorAll("span.whitespace-nowrap")].map((s) => s.textContent);
+    expect(spans).toContain("go 1.27.4");
+    expect(spans).toContain("bash 5.3p20");
+    expect(line.textContent).toContain("go 1.27.4 \u00b7 bash 5.3p20");
+  });
+});

@@ -170,7 +170,16 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
         title={full || undefined}
         className="m-0 font-mono text-[11px] text-muted"
       >
-        {environmentLineText(item)}
+        {environmentLineText(item)
+          .split(" \u00b7 ")
+          .map((segment, index) => (
+            // Each "tool version" stays on one line; the line breaks only
+            // between segments (a review found "bash / 5.3p20" split).
+            <Fragment key={index}>
+              {index > 0 ? " \u00b7 " : null}
+              <span className="whitespace-nowrap">{segment}</span>
+            </Fragment>
+          ))}
       </p>
     );
     // A cold run's install log rides under the line, collapsed (the failed
