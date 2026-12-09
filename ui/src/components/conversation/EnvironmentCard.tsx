@@ -8,8 +8,9 @@
  *
  * - `preparing` — a card the shape of `MailCard`'s frame (border, radius,
  *   padding tokens): what is being installed, the file it comes from, and the
- *   honest "first run, this can take a few minutes". No log line: the worker
- *   sends none while preparing.
+ *   honest "first run, this can take a few minutes", then the install's last
+ *   lines as the worker repeats the preparing row with its log tail (every
+ *   few seconds, only when the log moved) — progress, not a silent spinner.
  * - `prepared` — NO card. One muted system-style line, the same
  *   `font-mono text-[11px] text-muted` shape the fold's system rows wear:
  *   the environment and its versions. A cached hit ends `· cached`; a cold
@@ -88,14 +89,20 @@ const NIX_SHELL_BASE = new Set([
   "xz",
 ]);
 
-/** `name version` pairs: the declared tools by name, then the Nix shell's
- * standard tools by name — the order the line reads in. */
+/**
+ * The tools devenv adds to every shell it builds (its own CLI, the cachix
+ * client, the nixd language server). They are not what the repository
+ * declared, so they read after it: the review of production chat 01a2574d's
+ * line found "cachix · devenv · gradle · nixd · openjdk" leading with them.
+ */
+const DEVENV_TOOLING = new Set(["cachix", "devenv", "nixd"]);
+
+/** `name version` pairs: the declared tools by name, then devenv's own
+ * tooling, then the Nix shell's standard tools — the order the line reads in. */
 export function versionPairs(versions: Record<string, string>): string[] {
   const names = Object.keys(versions).sort();
-  const ordered = [
-    ...names.filter((tool) => !NIX_SHELL_BASE.has(tool)),
-    ...names.filter((tool) => NIX_SHELL_BASE.has(tool)),
-  ];
+  const rank = (tool: string) => (NIX_SHELL_BASE.has(tool) ? 2 : DEVENV_TOOLING.has(tool) ? 1 : 0);
+  const ordered = [0, 1, 2].flatMap((r) => names.filter((tool) => rank(tool) === r));
   return ordered.map((tool) => `${tool} ${versions[tool]}`);
 }
 
@@ -195,6 +202,20 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
         <p className="m-0 border-t border-line-soft px-[10px] py-2 text-[12.5px] text-muted">
           First run for this file — installing tools. This can take a few minutes.
         </p>
+        {item.logTail.length > 0 ? (
+          // The live tail, shown (not collapsed): while preparing it is the
+          // only sign of progress. aria-live off — the card's status role
+          // already announced the preparation; a line every few seconds
+          // would drown the reader.
+          <pre
+            data-testid="environment-card-log"
+            aria-live="off"
+            aria-label="Environment log tail"
+            className="m-0 max-h-[132px] overflow-hidden whitespace-pre-wrap break-words border-t border-line-soft px-[10px] py-2 font-mono text-[10.5px] text-faint"
+          >
+            {item.logTail.join("\n")}
+          </pre>
+        ) : null}
       </div>
     );
   }

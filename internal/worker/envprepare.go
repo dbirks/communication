@@ -508,11 +508,21 @@ func (p *EnvPreparer) runTransport(ctx context.Context, plan acp.LaunchPlan) ([]
 
 	// Transports keep stderr in a bounded buffer (never a pipe the child can
 	// fill and block on), so stdout is read alone here and stderr after Wait.
+	// Stderr is a bounded snapshot on every transport, safe to read while
+	// the process runs: the progress watcher samples it.
+	stopProgress := watchEnvProgress(ctx, func() string {
+		var b bytes.Buffer
+		if r := t.Stderr(); r != nil {
+			_, _ = io.Copy(&b, r)
+		}
+		return b.String()
+	})
 	stdout, rerr := io.ReadAll(io.LimitReader(t.Stdout(), envTransportStdoutCap+1))
 	if rerr != nil || len(stdout) > envTransportStdoutCap {
 		_ = t.Signal(syscall.SIGKILL)
 	}
 	werr := t.Wait()
+	stopProgress()
 	close(finished)
 	// Stderr after Wait: a transport's Stderr is a bounded snapshot of what
 	// the process wrote so far (the pod transport's is exactly that), so
@@ -550,10 +560,13 @@ func (p *EnvPreparer) runExec(ctx context.Context, execPath string, args, env []
 
 	cmd := exec.CommandContext(cctx, execPath, args...) //nolint:gosec // argv only
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	stopProgress := watchEnvProgress(ctx, stderr.String)
 	err := cmd.Run()
+	stopProgress()
 	lines := envStripLines(stderr.String())
 	if err != nil {
 		return stdout.Bytes(), lines, err
@@ -737,6 +750,77 @@ type envStartedKey struct{}
 // turn loop can journal conversation.environment.preparing first.
 func WithEnvStarted(ctx context.Context, fn func(kind, file string)) context.Context {
 	return context.WithValue(ctx, envStartedKey{}, fn)
+}
+
+type envProgressKey struct{}
+
+// WithEnvProgress carries a callback Prepare calls while a cold preparation
+// runs: every envProgressEvery, when the log moved, with its last
+// envProgressTailCap lines ("env: " prefix stripped, not yet redacted — the
+// turn loop redacts before journalling). Never called for a cached hit.
+func WithEnvProgress(ctx context.Context, fn func(tail []string)) context.Context {
+	return context.WithValue(ctx, envProgressKey{}, fn)
+}
+
+// envProgressEvery is a var so tests can tick fast.
+var envProgressEvery = 3 * time.Second
+
+const envProgressTailCap = 8
+
+// watchEnvProgress polls snap until stop is called and hands fn each new
+// tail. A nil fn watches nothing.
+func watchEnvProgress(ctx context.Context, snap func() string) (stop func()) {
+	fn, _ := ctx.Value(envProgressKey{}).(func(tail []string))
+	if fn == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		tick := time.NewTicker(envProgressEvery)
+		defer tick.Stop()
+		last := ""
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			lines := envStripLines(snap())
+			if len(lines) > envProgressTailCap {
+				lines = lines[len(lines)-envProgressTailCap:]
+			}
+			key := strings.Join(lines, "\n")
+			if len(lines) == 0 || key == last {
+				continue
+			}
+			last = key
+			fn(lines)
+		}
+	}()
+	return func() { close(done); <-finished }
+}
+
+// lockedBuffer is a bytes.Buffer the exec path's stderr writes into while
+// the progress watcher reads snapshots of it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // toolchainRoots are the directories a prepared environment may be granted

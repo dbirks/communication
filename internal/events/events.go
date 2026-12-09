@@ -893,6 +893,11 @@ type EnvironmentPreparingPayload struct {
 	TurnID         string `json:"turn_id"`
 	Kind           string `json:"kind"`
 	File           string `json:"file"`
+	// LogTail is present on the repeats a running preparation journals while
+	// it installs (every few seconds, only when the log moved): the bounded,
+	// redacted last lines, so the card shows progress instead of a silent
+	// spinner. The first row of a turn carries none.
+	LogTail []string `json:"log_tail,omitempty"`
 }
 
 type EnvironmentFailedPayload struct {

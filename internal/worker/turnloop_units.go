@@ -43,7 +43,10 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 	if repoReadOnly {
 		repoAccess = wsgit.AccessReadOnly
 	}
+	// The kind and file the started callback saw, for the progress rows.
+	var envKind, envFile string
 	ctx = WithEnvStarted(ctx, func(kind, file string) {
+		envKind, envFile = kind, file
 		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
 			Type: events.TypeConversationEnvironmentPreparing, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
 			Payload: events.EnvironmentPreparingPayload{
@@ -51,6 +54,23 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 			},
 		}); err != nil {
 			l.log.Warn("conversation.environment.preparing could not be journalled", slog.String("error", err.Error()))
+		}
+	})
+	// While it runs, the preparation's progress repeats the preparing row with
+	// its redacted log tail (the UI updates the same card in place).
+	ctx = WithEnvProgress(ctx, func(tail []string) {
+		if envKind == "" {
+			return
+		}
+		redact := l.unitRedact(c.ConversationID)
+		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+			Type: events.TypeConversationEnvironmentPreparing, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+			Payload: events.EnvironmentPreparingPayload{
+				ConversationID: c.ConversationID, TurnID: c.TurnID, Kind: envKind, File: envFile,
+				LogTail: redactJournalLines(tail, redact),
+			},
+		}); err != nil {
+			l.log.Warn("conversation.environment.preparing progress could not be journalled", slog.String("error", err.Error()))
 		}
 	})
 	unit, prepErr := svc.Prepare(ctx, UnitRequest{

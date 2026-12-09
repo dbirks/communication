@@ -57,3 +57,8 @@ kinds; production chats printing versions per kind; `docs/compatibility/TOOLCHAI
   denied. The most a lying preparation can do is add one of those public registries to its own chat. Production
   chat 01a25616 needed this: `go test` got "host proxy.golang.org:443 is not in the allowlist" and pnpm could not
   reach registry.npmjs.org.
+- **Live log tail while preparing (2026-12-09).** Point 6's card "log tail" is live: the worker samples the
+  preparation's stderr every 3 s and, when it moved, repeats `conversation.environment.preparing` with an optional
+  `log_tail` (last 8 lines, redacted like every journal text). Additive and optional, so no new event type and no
+  reader breaks: the fold already updates one item per turn in place. A cold Nix preparation of a minute writes
+  about twenty such rows; a cached hit writes none.

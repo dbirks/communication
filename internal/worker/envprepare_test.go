@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -949,6 +950,50 @@ func TestChildEnvDropsMiseDirsWithoutTheToolchainVolume(t *testing.T) {
 	for _, want := range []string{"MISE_DATA_DIR=/toolchains/mise", "MISE_CACHE_DIR=/toolchains/mise-cache"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("with the volume mounted, %s missing:\n%s", want, env)
+		}
+	}
+}
+
+// TestRunExecReportsProgressWhileThePreparationRuns: a cold preparation's
+// stderr reaches the progress callback while the process still runs (the
+// card's live log tail), "env: " stripped, bounded to the last
+// envProgressTailCap lines, and only when it moved.
+func TestRunExecReportsProgressWhileThePreparationRuns(t *testing.T) {
+	old := envProgressEvery
+	envProgressEvery = 20 * time.Millisecond
+	t.Cleanup(func() { envProgressEvery = old })
+
+	var mu sync.Mutex
+	var tails [][]string
+	ctx := WithEnvProgress(context.Background(), func(tail []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		tails = append(tails, append([]string(nil), tail...))
+	})
+	script := `for i in 1 2 3 4 5 6 7 8 9 10; do echo "env: line $i" >&2; done; sleep 0.3; echo "env: done" >&2; sleep 0.3; echo '{}'`
+	p := &EnvPreparer{}
+	stdout, lines, err := p.runExec(ctx, "/bin/sh", []string{"-c", script}, nil)
+	if err != nil {
+		t.Fatalf("runExec: %v", err)
+	}
+	if strings.TrimSpace(string(stdout)) != "{}" || lines[len(lines)-1] != "done" {
+		t.Fatalf("outcome changed: stdout %q, last line %q", stdout, lines[len(lines)-1])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tails) < 2 {
+		t.Fatalf("want progress before and after 'done', got %d reports: %q", len(tails), tails)
+	}
+	first := tails[0]
+	if len(first) != envProgressTailCap || first[0] != "line 3" || first[len(first)-1] != "line 10" {
+		t.Errorf("first report = %q, want the last %d lines, prefix stripped", first, envProgressTailCap)
+	}
+	if got := tails[len(tails)-1]; got[len(got)-1] != "done" {
+		t.Errorf("last report = %q, want it to end with done", got)
+	}
+	for i := 1; i < len(tails); i++ {
+		if strings.Join(tails[i], "\n") == strings.Join(tails[i-1], "\n") {
+			t.Errorf("report %d repeats an unchanged tail", i)
 		}
 	}
 }

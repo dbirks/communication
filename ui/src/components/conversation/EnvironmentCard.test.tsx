@@ -12,6 +12,7 @@ import {
   envKindLabel,
   environmentDurationText,
   environmentVersionsText,
+  versionPairs,
 } from "./EnvironmentCard";
 import type { TranscriptItem } from "../../api/transcript";
 
@@ -117,8 +118,29 @@ describe("EnvironmentCard: preparing", () => {
     expect(card.textContent).toContain(
       "First run for this file — installing tools. This can take a few minutes.",
     );
-    // No log while preparing: the worker sends none yet.
+    // The first preparing row carries no log: nothing to show yet.
     expect(card.querySelector("pre")).toBeNull();
+  });
+
+  it("shows the live log tail once the worker repeats the row with one", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          state: "preparing",
+          logTail: [
+            "copying path '/nix/store/abc-go-1.27.4'",
+            "copying path '/nix/store/def-nodejs-24'",
+          ],
+        })}
+      />,
+    );
+    const log = screen.getByTestId("environment-card-log");
+    expect(log.textContent).toBe(
+      "copying path '/nix/store/abc-go-1.27.4'\ncopying path '/nix/store/def-nodejs-24'",
+    );
+    expect(log.getAttribute("aria-live")).toBe("off");
+    // Still the preparing card, not the line.
+    expect(screen.queryByTestId("environment-line")).toBeNull();
   });
 });
 
@@ -168,7 +190,7 @@ describe("environmentVersionsText: Nix shells", () => {
       xz: "5.8.4",
     };
     expect(environmentVersionsText(versions)).toBe(
-      "cachix 1.15.0 · devenv 2.4.0 · gradle 9.9.3 · openjdk 25.0.5.1+2 · bash 5.3p20 · bash-interactive 5.3p20 · +6 more",
+      "gradle 9.9.3 · openjdk 25.0.5.1+2 · cachix 1.15.0 · devenv 2.4.0 · bash 5.3p20 · bash-interactive 5.3p20 · +6 more",
     );
   });
 });
@@ -199,6 +221,21 @@ describe("EnvironmentCard: prepared log", () => {
     );
     expect(screen.getByTestId("environment-line")).toBeTruthy();
     expect(screen.queryByTestId("environment-line-log")).toBeNull();
+  });
+});
+
+describe("versionPairs: devenv tooling", () => {
+  it("reads the declared tools before devenv's own and the shell base", () => {
+    expect(
+      versionPairs({
+        cachix: "1.9",
+        devenv: "2.4.0",
+        gradle: "9.9.3",
+        nixd: "2.7",
+        openjdk: "25",
+        bash: "5.3",
+      }),
+    ).toEqual(["gradle 9.9.3", "openjdk 25", "cachix 1.9", "devenv 2.4.0", "nixd 2.7", "bash 5.3"]);
   });
 });
 

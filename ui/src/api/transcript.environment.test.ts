@@ -64,6 +64,24 @@ describe("projectTranscript: conversation.environment.*", () => {
     expect(item.error).toBeNull();
   });
 
+  it("repeated preparing rows update the same item's live log tail", () => {
+    const transcript = projectTranscript([
+      envFrame("preparing", { kind: "flake", file: "flake.nix" }, 1),
+      envFrame("preparing", { kind: "flake", file: "flake.nix", log_tail: ["copying go"] }, 2),
+      envFrame(
+        "preparing",
+        { kind: "flake", file: "flake.nix", log_tail: ["copying go", "copying node"] },
+        3,
+      ),
+    ]);
+    const env = transcript.items.filter((item) => item.kind === "environment");
+    expect(env).toHaveLength(1);
+    const item = env[0] as EnvironmentItem;
+    expect(item.state).toBe("preparing");
+    expect(item.logTail).toEqual(["copying go", "copying node"]);
+    expect(item.error).toBeNull();
+  });
+
   it("creates a prepared item on its own for a cached hit (no preparing row)", () => {
     const transcript = projectTranscript([
       envFrame(
