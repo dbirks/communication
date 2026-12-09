@@ -387,11 +387,11 @@ export function ChatComposer({ session, onOpenWorkflow, aboveBox }: ChatComposer
       <div className="mx-auto w-full max-w-[720px]">
         {aboveBox}
         {queued !== null ? (
-          <div
-            data-testid="composer-queued"
-            className="mb-[6px] flex w-full items-center gap-[8px]"
-          >
-            <p className="min-w-0 flex-1 truncate text-[12.5px] text-muted">
+          <div data-testid="composer-queued" className="mb-[6px] flex w-full items-start gap-[8px]">
+            {/* Up to three lines, not one truncated line: on a phone the
+                label alone filled the row and the queued words read "Then
+                give…" (twelfth screenshot review). */}
+            <p className="line-clamp-3 min-w-0 flex-1 break-words text-[12.5px] text-muted">
               <span className="font-semibold text-ink">Queued — sends when this turn ends:</span>{" "}
               <span className="font-mono" data-testid="composer-queued-text">
                 {queued.split("\n")[0]}

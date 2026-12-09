@@ -145,6 +145,10 @@ describe("ChatComposer queue-while-running (TODO Dogfood D1)", () => {
     const row = screen.getByTestId("composer-queued");
     expect(row.textContent).toContain("Queued — sends when this turn ends");
     expect(screen.getByTestId("composer-queued-text").textContent).toBe("Check the logs");
+    // Wraps to three lines instead of truncating to one (phone review).
+    const line = screen.getByTestId("composer-queued-text").parentElement!;
+    expect(line.className).toContain("line-clamp-3");
+    expect(line.className).not.toContain("truncate");
     // The input is cleared and nothing was posted during the turn.
     expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
     expect(sendMutate).not.toHaveBeenCalled();
