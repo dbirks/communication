@@ -319,7 +319,7 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 		// LogTail (the failed card's Log). Joining the whole tail into the
 		// error put a flattened Nix stack trace in the card's headline
 		// (screenshot review of the malicious flake's failed card).
-		return kindFile, outcome, fmt.Errorf("worker: environment prepare: %w: %s", err, envFailureLine(outcome.LogTail))
+		return kindFile, outcome, &EnvFailure{Line: envFailureLine(outcome.LogTail), Err: err}
 	}
 	var res environment.Result
 	if err := json.Unmarshal(bytes.TrimSpace(stdout), &res); err != nil {
@@ -595,6 +595,21 @@ func envStripLines(s string) []string {
 	}
 	return out
 }
+
+// EnvFailure is a preparation that ran and failed. Error() keeps the whole
+// chain for the worker's log; Line is the one sentence a person reads on the
+// failed card (conversation.environment.failed's error): the log's own
+// "error:" line, without the pod and exit-code plumbing in front of it.
+type EnvFailure struct {
+	Line string
+	Err  error
+}
+
+func (e *EnvFailure) Error() string {
+	return fmt.Sprintf("worker: environment prepare: %v: %s", e.Err, e.Line)
+}
+
+func (e *EnvFailure) Unwrap() error { return e.Err }
 
 // envFailureLine picks the line that says why a preparation failed: the last
 // line carrying "error:" (Nix, devenv, mise and devbox all print one), else

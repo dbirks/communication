@@ -161,7 +161,7 @@ describe("EnvironmentCard: failed", () => {
     expect(card.textContent).toContain("Environment could not be prepared");
     expect(card.textContent).toContain("devbox · devbox.json");
     expect(card.textContent).toContain("devbox install exited 1");
-    expect(card.textContent).toContain("The agent ran on the base image without these tools.");
+    expect(card.textContent).toContain("The agent runs on the base image, without these tools.");
 
     const details = within(card).getByTestId("environment-card-failed-log");
     expect(details.tagName).toBe("DETAILS");

@@ -423,7 +423,15 @@ func (l *TurnLoop) journalEnvironment(ctx context.Context, c Claim, u *Unit) {
 	}
 	redact := l.unitRedact(c.ConversationID)
 	if u.EnvErr != nil {
-		errText, _ := redact(stripANSI(u.EnvErr.Error()))
+		// The card reads the failure's own line when the preparation ran and
+		// failed; any other error (a refused launch, a bad override) is
+		// already one sentence.
+		text := u.EnvErr.Error()
+		var failure *EnvFailure
+		if errors.As(u.EnvErr, &failure) {
+			text = failure.Line
+		}
+		errText, _ := redact(stripANSI(text))
 		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
 			Type: events.TypeConversationEnvironmentFailed, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
 			Payload: events.EnvironmentFailedPayload{

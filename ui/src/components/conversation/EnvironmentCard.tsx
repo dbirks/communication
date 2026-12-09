@@ -261,7 +261,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
         </details>
       ) : null}
       <p className="m-0 pt-[4px] text-[11px] text-muted">
-        The agent ran on the base image without these tools.
+        The agent runs on the base image, without these tools.
       </p>
     </div>
   );

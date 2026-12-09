@@ -1044,3 +1044,20 @@ func TestEnvFailureLineNamesTheError(t *testing.T) {
 		t.Errorf("empty tail = %q", got)
 	}
 }
+
+// TestEnvFailureKeepsTheChainButOffersOneLine: the worker log keeps the whole
+// error chain, while the card's line is only the failure's own sentence.
+func TestEnvFailureKeepsTheChainButOffersOneLine(t *testing.T) {
+	cause := errors.New("sandbox/k8s: env-01a2 exited with code 1")
+	err := error(&EnvFailure{Line: "error: unable to download 'https://example.com': response 403", Err: cause})
+	if !errors.Is(err, cause) {
+		t.Error("EnvFailure must unwrap to its cause")
+	}
+	if !strings.Contains(err.Error(), "sandbox/k8s: env-01a2") || !strings.Contains(err.Error(), "response 403") {
+		t.Errorf("Error() = %q, want the chain and the line", err.Error())
+	}
+	var f *EnvFailure
+	if !errors.As(err, &f) || strings.Contains(f.Line, "sandbox/k8s") {
+		t.Errorf("Line = %q, want the failure sentence only", f.Line)
+	}
+}
