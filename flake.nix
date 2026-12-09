@@ -1,5 +1,6 @@
 # JVM fixture (ADR-0093 D5): `nix develop` gives OpenJDK 25 and Gradle 9.9.3
 # and NOTHING else, from the same nixos-unstable pin as the honest fixture.
+# Review variant: plus jq, so its hash (and its preparation) is new.
 {
   description = "JVM D5 fixture: jdk25 + gradle 9, nothing else";
 
@@ -13,7 +14,7 @@
     {
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.jdk25 pkgs.gradle_9 ];
+          packages = [ pkgs.jdk25 pkgs.gradle_9 pkgs.jq ];
         };
       });
     };
