@@ -314,7 +314,12 @@ func (p *EnvPreparer) runEnvPrepare(ctx context.Context, req EnvRequest, det env
 	if err != nil {
 		// The failure carries the log tail (bounded): the subcommand's
 		// contract is exit 1 with stderr and no stdout.
-		return kindFile, outcome, fmt.Errorf("worker: environment prepare: %w: %s", err, boundedEnvText(outcome.LogTail))
+		// The error names the failure in one readable line — the log's last
+		// "error:" line when it has one — and the full tail travels as
+		// LogTail (the failed card's Log). Joining the whole tail into the
+		// error put a flattened Nix stack trace in the card's headline
+		// (screenshot review of the malicious flake's failed card).
+		return kindFile, outcome, fmt.Errorf("worker: environment prepare: %w: %s", err, envFailureLine(outcome.LogTail))
 	}
 	var res environment.Result
 	if err := json.Unmarshal(bytes.TrimSpace(stdout), &res); err != nil {
@@ -589,6 +594,33 @@ func envStripLines(s string) []string {
 		out = out[len(out)-envLogTailCap:]
 	}
 	return out
+}
+
+// envFailureLine picks the line that says why a preparation failed: the last
+// line carrying "error:" (Nix, devenv, mise and devbox all print one), else
+// the last line; bounded to 400 bytes.
+func envFailureLine(lines []string) string {
+	pick := ""
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if pick == "" {
+			pick = line
+		}
+		if strings.Contains(strings.ToLower(line), "error:") {
+			pick = line
+			break
+		}
+	}
+	if pick == "" {
+		return "no output"
+	}
+	if len(pick) > 400 {
+		pick = pick[:400]
+	}
+	return pick
 }
 
 // boundedEnvText renders a failure's log tail into one bounded line for the

@@ -1022,3 +1022,25 @@ func TestPrepareEnvKeepsTheLogTailOnFailure(t *testing.T) {
 		t.Errorf("EnvLog = %q, want the failed preparation's tail", u.EnvLog)
 	}
 }
+
+// TestEnvFailureLineNamesTheError: a failed preparation's error carries the
+// log's last "error:" line, not the whole tail flattened (the tail rides
+// LogTail for the card's Log).
+func TestEnvFailureLineNamesTheError(t *testing.T) {
+	tail := []string{
+		"unpacking 'github:NixOS/nixpkgs/c555305' into the Git cache...",
+		"error:",
+		"       … while evaluating derivation 'nix-shell'",
+		"error: unable to download 'https://example.com': Could not connect to server (7) CONNECT tunnel failed, response 403",
+		"env-prepare: flake flake.nix: exit status 1",
+	}
+	if got := envFailureLine(tail); got != tail[3] {
+		t.Errorf("envFailureLine = %q, want the download error", got)
+	}
+	if got := envFailureLine([]string{"installing", "exit status 2"}); got != "exit status 2" {
+		t.Errorf("without an error: line, want the last line; got %q", got)
+	}
+	if got := envFailureLine(nil); got != "no output" {
+		t.Errorf("empty tail = %q", got)
+	}
+}

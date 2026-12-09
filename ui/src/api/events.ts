@@ -127,7 +127,7 @@ const PROJECT_EVENT_TYPES = [...M1_EVENT_TYPES, ...M3_EVENT_TYPES, ...M4_PROJECT
  * appear here: they are rendered from the stream, and refetching the
  * conversation for every coalesced chunk would be a request storm.
  */
-const RESOURCE_TYPES = new Set<string>([
+export const RESOURCE_TYPES = new Set<string>([
   "conversation.created",
   "conversation.control.transferred",
   "conversation.permission.requested",
@@ -137,6 +137,13 @@ const RESOURCE_TYPES = new Set<string>([
   "conversation.turn.cancelled",
   "conversation.turn.failed",
   "conversation.turn.interrupted",
+  // A worker journals the environment rows after it leased the turn and
+  // before turn.started: they are the first frame that says the turn left
+  // the queue, so the header reads "starting — a worker has the turn"
+  // instead of a stale "queued — waiting for a worker" (screenshot review).
+  "conversation.environment.preparing",
+  "conversation.environment.prepared",
+  "conversation.environment.failed",
   "agent.session.connected",
   "agent.session.disconnected",
   // ADR-0072: both mail rows move the `linked_chats` list the detail

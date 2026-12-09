@@ -117,7 +117,7 @@ const CONVERSATION_STREAM_TYPES: readonly string[] = [
  * refetch; a frame storm would). `conversation.agent.switched` joins it: it
  * moved the next-turn profile and re-derived the `agents` ranges.
  */
-const CONVERSATION_RESOURCE_TYPES = new Set<string>([
+export const CONVERSATION_RESOURCE_TYPES = new Set<string>([
   "conversation.created",
   "conversation.control.transferred",
   "conversation.permission.requested",
@@ -127,6 +127,13 @@ const CONVERSATION_RESOURCE_TYPES = new Set<string>([
   "conversation.turn.cancelled",
   "conversation.turn.failed",
   "conversation.turn.interrupted",
+  // A worker journals the environment rows after it leased the turn and
+  // before turn.started: they are the first frame that says the turn left
+  // the queue, so the header reads "starting — a worker has the turn"
+  // instead of a stale "queued — waiting for a worker" (screenshot review).
+  "conversation.environment.preparing",
+  "conversation.environment.prepared",
+  "conversation.environment.failed",
   "agent.session.connected",
   "agent.session.disconnected",
   "conversation.agent.switched",

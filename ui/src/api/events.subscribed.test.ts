@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 import transcriptSource from "./transcript.ts?raw";
-import { M2_EVENT_TYPES } from "./events";
+import { M2_EVENT_TYPES, RESOURCE_TYPES } from "./events";
+import { CONVERSATION_RESOURCE_TYPES } from "../components/conversation/useConversationSession";
 
 describe("conversation stream subscription", () => {
   it("subscribes to every type the transcript fold has a case for", () => {
@@ -26,6 +27,21 @@ describe("conversation stream subscription", () => {
       "conversation.environment.failed",
     ]) {
       expect(M2_EVENT_TYPES as readonly string[]).toContain(type);
+    }
+  });
+
+  it("refreshes the conversation on the environment rows, which say a worker leased the turn", () => {
+    // Between the lease and turn.started a cold preparation can take
+    // minutes; without a refresh the header kept the queued read and said
+    // "queued — waiting for a worker" while a worker was preparing (review of
+    // production chat "Review: cold environment, live log").
+    for (const type of [
+      "conversation.environment.preparing",
+      "conversation.environment.prepared",
+      "conversation.environment.failed",
+    ]) {
+      expect(RESOURCE_TYPES.has(type)).toBe(true);
+      expect(CONVERSATION_RESOURCE_TYPES.has(type)).toBe(true);
     }
   });
 });
