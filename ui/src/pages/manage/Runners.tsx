@@ -126,15 +126,19 @@ export default function RunnersSection() {
         </span>
       ),
       status: (
-        <span
-          className={`inline-flex items-center gap-[5px] font-mono text-[11.5px] font-semibold ${STATUS_CLASS[worker.status]}`}
-          data-testid={`runner-status-${worker.name}`}
-        >
-          <span aria-hidden="true">{`${STATUS_GLYPH[worker.status]} `}</span>
-          {worker.status}
+        <span className="flex flex-col">
+          <span
+            className={`inline-flex items-center gap-[5px] font-mono text-[11.5px] font-semibold ${STATUS_CLASS[worker.status]}`}
+            data-testid={`runner-status-${worker.name}`}
+          >
+            <span aria-hidden="true">{`${STATUS_GLYPH[worker.status]} `}</span>
+            {worker.status}
+          </span>
+          {/* When an offline runner was last seen, on its own line (it wrapped
+              mid-phrase beside the status). */}
           {worker.status === "offline" && worker.last_heartbeat_at ? (
             <span
-              className="block font-normal text-muted"
+              className="whitespace-nowrap font-mono text-[11px] text-muted"
               data-testid={`runner-seen-${worker.name}`}
             >{`seen ${formatAge(worker.last_heartbeat_at)} ago`}</span>
           ) : null}
