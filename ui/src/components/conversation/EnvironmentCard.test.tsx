@@ -7,7 +7,12 @@
  */
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { EnvironmentCard, envKindLabel, environmentVersionsText } from "./EnvironmentCard";
+import {
+  EnvironmentCard,
+  envKindLabel,
+  environmentDurationText,
+  environmentVersionsText,
+} from "./EnvironmentCard";
 import type { TranscriptItem } from "../../api/transcript";
 
 type EnvironmentItem = Extract<TranscriptItem, { kind: "environment" }>;
@@ -194,5 +199,13 @@ describe("EnvironmentCard: prepared log", () => {
     );
     expect(screen.getByTestId("environment-line")).toBeTruthy();
     expect(screen.queryByTestId("environment-line-log")).toBeNull();
+  });
+});
+
+describe("environmentDurationText", () => {
+  it("says 'under 0.1 s' instead of '0.0 s'", () => {
+    expect(environmentDurationText(40)).toBe("under 0.1 s");
+    expect(environmentDurationText(5400)).toBe("5.4 s");
+    expect(environmentDurationText(31000)).toBe("31 s");
   });
 });

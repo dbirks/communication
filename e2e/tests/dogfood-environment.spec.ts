@@ -80,7 +80,7 @@ test.describe("dogfood: environment line in a chat", () => {
     await expect(line).toContainText("Environment: mise (mise.toml)");
     // A cold preparation measures itself; a cached one says so. The first turn
     // of a new chat on a new repository is cold.
-    await expect(line).toContainText(/ready in [0-9.]+ s/);
+    await expect(line).toContainText(/ready in (under )?[0-9.]+ s/);
     // While preparing, the card stands in the same place; once prepared it is
     // gone — never both.
     await expect(page.getByTestId("environment-card")).toHaveCount(0);

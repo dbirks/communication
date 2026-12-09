@@ -111,6 +111,9 @@ export function environmentVersionsText(versions: Record<string, string>): strin
  * measured in tenths. */
 export function environmentDurationText(durationMs: number): string {
   const seconds = durationMs / 1000;
+  // A preparation with nothing to install (a tool-less mise.toml) finishes in
+  // milliseconds; "0.0 s" read like a missing measurement.
+  if (seconds < 0.1) return "under 0.1 s";
   return seconds < 10 ? `${seconds.toFixed(1)} s` : `${Math.round(seconds)} s`;
 }
 
