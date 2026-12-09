@@ -3,7 +3,7 @@
  * the scheduler's own busy pair, and the honesty of the columns no read serves.
  * Hooks are mocked; nothing here hits a network.
  */
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RunnersSection from "./Runners";
@@ -112,6 +112,12 @@ describe("Runners status", () => {
     };
     renderSection();
     expect(await screen.findByTestId("runner-name-live")).toBeTruthy();
+    // Recently offline folds behind one line until asked for.
+    expect(screen.queryByTestId("runner-name-recent")).toBeNull();
+    expect(screen.getByTestId("manage-runners-offline-line").textContent).toContain(
+      "1 runner offline in the last day",
+    );
+    fireEvent.click(screen.getByTestId("manage-runners-offline-toggle"));
     expect(screen.getByTestId("runner-name-recent")).toBeTruthy();
     expect(screen.queryByTestId("runner-name-old-1")).toBeNull();
     expect(screen.queryByTestId("runner-name-old-2")).toBeNull();
@@ -129,6 +135,8 @@ describe("Runners status", () => {
       items: [worker({ name: "runner-a", status, last_heartbeat_at: new Date().toISOString() })],
     };
     renderSection();
+    const toggle = screen.queryByTestId("manage-runners-offline-toggle");
+    if (toggle) fireEvent.click(toggle);
     const cell = await screen.findByTestId("runner-status-runner-a");
     expect(cell.textContent?.replace(/\s+/g, " ").trim()).toBe(text);
   });
@@ -165,6 +173,7 @@ describe("Runners status", () => {
       ],
     };
     renderSection();
+    fireEvent.click(screen.getByTestId("manage-runners-offline-toggle"));
     const cell = await screen.findByTestId("runner-status-runner-a");
     expect(cell.className).toContain("text-st-interrupted-tag-fg");
   });

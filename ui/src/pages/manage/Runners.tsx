@@ -24,6 +24,7 @@
  * engine telemetry the redesign shows nowhere else yet, and models moved to
  * Agents & models (CONTRACT "What happens to the old app").
  */
+import { useState } from "react";
 import { useWorkers } from "../../api/queries";
 import { useSystemScheduler } from "../../api/runs";
 import type { SchedulerStatus, Worker } from "../../api/types";
@@ -86,8 +87,15 @@ export default function RunnersSection() {
   // name per rollout, and listing them buried the live worker.
   const now = Date.now();
   const all = workers.data?.items ?? [];
-  const items = all.filter((worker) => !isStale(worker, now));
-  const staleCount = all.length - items.length;
+  const kept = all.filter((worker) => !isStale(worker, now));
+  const staleCount = all.length - kept.length;
+  // Every rollout leaves an offline pod name, so a busy day buries the live
+  // runner under dozens of them: live runners first, the recently-offline
+  // ones folded behind one line (the Operations panel's treatment).
+  const [showOffline, setShowOffline] = useState(false);
+  const live = kept.filter((worker) => worker.status !== "offline");
+  const recentOffline = kept.filter((worker) => worker.status === "offline");
+  const items = showOffline ? [...live, ...recentOffline] : live;
   const loadFor = (name: string): SchedulerWorkerLoad | null =>
     scheduler.data?.workers.find((entry) => entry.name === name) ?? null;
 
@@ -160,6 +168,21 @@ export default function RunnersSection() {
         empty="No runners have registered. Start one with communication worker."
         testid="manage-runners-table"
       />
+      {recentOffline.length > 0 ? (
+        <p className="-mt-[8px] text-[12.5px] text-muted" data-testid="manage-runners-offline-line">
+          {recentOffline.length} {recentOffline.length === 1 ? "runner" : "runners"} offline in the
+          last day
+          <button
+            type="button"
+            onClick={() => setShowOffline((current) => !current)}
+            aria-expanded={showOffline}
+            className="ml-[6px] text-[12.5px] text-accent-text underline underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            data-testid="manage-runners-offline-toggle"
+          >
+            {showOffline ? "Hide" : "Show"}
+          </button>
+        </p>
+      ) : null}
       {staleCount > 0 ? (
         <p className="-mt-[8px] text-[12px] text-muted" data-testid="manage-runners-stale-note">
           {staleCount} {staleCount === 1 ? "runner" : "runners"} offline for more than a day{" "}
