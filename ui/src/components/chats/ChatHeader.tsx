@@ -130,7 +130,10 @@ export function ChatHeader({
     statusParts.push({
       key: "session",
       node: (
-        <span data-testid="agent-session" className="shrink-0 whitespace-nowrap text-muted">
+        // The last part of the meta row, so the one that gives way at 390:
+        // it shrinks and ends in an ellipsis instead of being cut mid-word by
+        // the row's overflow-hidden (screenshot review, 2026-12-09).
+        <span data-testid="agent-session" className="min-w-0 truncate whitespace-nowrap text-muted">
           agent: {sessionLauncher}
         </span>
       ),
