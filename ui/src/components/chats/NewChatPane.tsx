@@ -46,6 +46,7 @@ import { pickDefaultAgent, rememberAgentChoice, storedAgentChoice } from "../../
 import { useThreadList } from "../threads/ThreadListPane";
 import { legacyRunThreadTitle } from "../threads/runThreadTitle";
 import { chatRowStatus } from "./ChatList";
+import { useMediaQuery } from "../Shell";
 
 function deriveChatTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? "";
@@ -141,10 +142,14 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
   // The first three chats are already at the top of the left list, so "OR PICK
   // UP" continues where that list stops: with more than three chats it shows
   // the next five (ranks 4–8); with three or fewer there is nothing to skip.
+  // A phone shows New chat without the left list, so there it starts at the
+  // newest (a chat waiting on you was otherwise on neither screen; review).
+  const phone = useMediaQuery("(width < 768px)");
   const recentChats = useMemo(() => {
     const items = scope ? recentList.items.filter((c) => c.project_id === scope) : recentList.items;
+    if (phone) return items.slice(0, 5);
     return items.length > 3 ? items.slice(3, 8) : items;
-  }, [recentList.items, scope]);
+  }, [recentList.items, scope, phone]);
 
   const projectNameOf = (id: string) =>
     projects.data?.items.find((project) => project.id === id)?.name ?? shortId(id);
@@ -407,7 +412,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
                   key={chat.id}
                   to={routes.chat(chat.id, scope)}
                   data-testid={`new-chat-recent-${chat.id}`}
-                  className="flex items-center gap-[12px] rounded-[8px] border border-line-soft px-[12px] py-[10px] max-md:min-h-[44px] hover:border-line-strong hover:bg-rail focus-visible:outline-2 focus-visible:outline-accent"
+                  className="flex items-center gap-[12px] rounded-[8px] border border-line-soft px-[12px] py-[10px] max-md:min-h-[44px] max-md:flex-wrap max-md:gap-y-[2px] hover:border-line-strong hover:bg-rail focus-visible:outline-2 focus-visible:outline-accent"
                 >
                   <IconArrowBackUp
                     size={14}
@@ -426,7 +431,7 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
                   {scope ? null : (
                     <span
                       data-testid={`new-chat-recent-project-${chat.id}`}
-                      className="max-w-[140px] shrink-0 truncate font-mono text-[11px] text-muted max-md:max-w-[76px]"
+                      className="max-w-[140px] shrink-0 truncate font-mono text-[11px] text-muted max-md:order-last max-md:max-w-none max-md:basis-full max-md:pl-[26px]"
                     >
                       {projectNameOf(chat.project_id)}
                     </span>

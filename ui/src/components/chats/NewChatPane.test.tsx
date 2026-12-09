@@ -143,6 +143,24 @@ describe("NewChatPane", () => {
     expect(pickUp.querySelectorAll("a")).toHaveLength(3);
   });
 
+  it("starts at the newest chat on a phone, where no left list is on screen", async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("768"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      renderNewChat(null, recentItems);
+      await screen.findByTestId("new-chat-pick-up");
+      expect(screen.getByTestId("new-chat-recent-chat-1")).toBeTruthy();
+      expect(screen.getByTestId("new-chat-recent-chat-3")).toBeTruthy();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("badges a pick-up row whose chat waits on my permission prompt, as the sidebar does", async () => {
     const items = recentItems.slice(0, 2).map((chat, i) => ({
       ...chat,
