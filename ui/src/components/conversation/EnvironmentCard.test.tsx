@@ -12,6 +12,7 @@ import {
   envKindLabel,
   environmentDurationText,
   environmentVersionsText,
+  refusedHosts,
   versionPairs,
 } from "./EnvironmentCard";
 import type { TranscriptItem } from "../../api/transcript";
@@ -289,5 +290,41 @@ describe("EnvironmentCard: line breaks only between segments", () => {
     expect(spans).toContain("go 1.27.4");
     expect(spans).toContain("bash 5.3p20");
     expect(line.textContent).toContain("go 1.27.4 \u00b7 bash 5.3p20");
+  });
+});
+
+describe("EnvironmentCard: hosts the egress allowlist refused", () => {
+  const refused =
+    "\u2716 error: unable to download 'https://devenv.cachix.org/nix-cache-info': Could not connect to server (7) CONNECT tunnel failed, response 403";
+
+  it("names a refused host under the live log, and says the preparation carries on", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({ state: "preparing", logTail: [refused, "\u2022 Evaluating shell"] })}
+      />,
+    );
+    expect(screen.getByTestId("environment-card-refused").textContent).toBe(
+      "The egress allowlist refused devenv.cachix.org; the preparation carries on without it.",
+    );
+  });
+
+  it("says nothing when no line was refused", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({ state: "preparing", logTail: ["\u2022 Evaluating shell"] })}
+      />,
+    );
+    expect(screen.queryByTestId("environment-card-refused")).toBeNull();
+  });
+
+  it("lists each refused host once, sorted", () => {
+    expect(
+      refusedHosts([
+        refused,
+        refused.replace("devenv.cachix.org", "b.example"),
+        refused,
+        "warning: unable to download 'https://example.com': timed out",
+      ]),
+    ).toEqual(["b.example", "devenv.cachix.org"]);
   });
 });

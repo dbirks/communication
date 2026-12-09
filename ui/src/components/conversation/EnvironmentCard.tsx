@@ -153,6 +153,32 @@ export function environmentLineText(item: EnvironmentItem): string {
   return parts.join(" \u00b7 ");
 }
 
+/** Hosts a preparation's log shows the egress allowlist refusing (curl's
+ * "CONNECT tunnel failed, response 403" through the sandbox proxy). A tool
+ * that tries an extra cache (devenv's cachix) and carries on prints these
+ * as errors; the card names them so a working preparation does not read as
+ * a failing one (ninth screenshot review). */
+export function refusedHosts(lines: readonly string[]): string[] {
+  const hosts = new Set<string>();
+  for (const line of lines) {
+    if (!/CONNECT tunnel failed, response 403/.test(line)) continue;
+    const url = line.match(/'(https?:\/\/[^'/]+)/);
+    if (url) hosts.add(url[1].replace(/^https?:\/\//, ""));
+  }
+  return [...hosts].sort();
+}
+
+function RefusedNote({ lines, testid }: { lines: readonly string[]; testid: string }): ReactNode {
+  const hosts = refusedHosts(lines);
+  if (hosts.length === 0) return null;
+  return (
+    <p className="m-0 text-[11.5px] text-muted" data-testid={testid}>
+      The egress allowlist refused {hosts.join(", ")}; the preparation carries on without{" "}
+      {hosts.length === 1 ? "it" : "them"}.
+    </p>
+  );
+}
+
 export interface EnvironmentCardProps {
   item: EnvironmentItem;
 }
@@ -200,6 +226,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
           >
             {item.logTail.join("\n")}
           </pre>
+          <RefusedNote lines={item.logTail} testid="environment-line-refused" />
         </details>
       </div>
     );
@@ -245,6 +272,11 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
               </span>
             ))}
           </pre>
+        ) : null}
+        {refusedHosts(item.logTail).length > 0 ? (
+          <div className="border-t border-line-soft px-[10px] py-[6px]">
+            <RefusedNote lines={item.logTail} testid="environment-card-refused" />
+          </div>
         ) : null}
       </div>
     );
@@ -292,6 +324,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
           >
             {item.logTail.join("\n")}
           </pre>
+          <RefusedNote lines={item.logTail} testid="environment-line-refused" />
         </details>
       ) : null}
       <p className="m-0 pt-[4px] text-[11px] text-muted">
