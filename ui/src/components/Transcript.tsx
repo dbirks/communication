@@ -570,16 +570,18 @@ export default function Transcript({
               <button
                 type="button"
                 data-testid={`system-group-expand-${first.id}`}
-                // A chip on a text line: the phone touch floor would stretch
-                // it into a 44px pill (screenshot review at 390); data-hit-pad
-                // keeps the painted chip and gives a transparent 44px target.
-                data-hit-pad=""
+                // A chip on a text line. The button is the touch target (the
+                // phone floor makes it 44px tall, a real target); the border
+                // is painted on the inner span, so the chip keeps its size
+                // instead of stretching into a 44px pill (screenshot review).
                 aria-expanded={false}
                 aria-label={`Show ${hiddenCount} earlier system ${hiddenCount === 1 ? "line" : "lines"}`}
                 onClick={() => setExpandedSystemGroups((prev) => ({ ...prev, [first.id]: true }))}
-                className="relative shrink-0 rounded-[4px] border border-line px-[5px] py-[1px] font-mono text-[10px] text-muted hover:border-line-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+                className="group inline-flex shrink-0 items-center font-mono text-[10px] text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
               >
-                +{hiddenCount}
+                <span className="rounded-[4px] border border-line px-[5px] py-[1px] group-hover:border-line-strong">
+                  +{hiddenCount}
+                </span>
               </button>
             </li>,
           ];
