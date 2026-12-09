@@ -5,7 +5,7 @@
  * own timing; the failed card carries the error, a closed `Log` disclosure
  * and the sentence that says the agent ran anyway.
  */
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EnvironmentCard,
@@ -161,7 +161,9 @@ describe("EnvironmentCard: failed", () => {
     expect(card.textContent).toContain("Environment could not be prepared");
     expect(card.textContent).toContain("devbox · devbox.json");
     expect(card.textContent).toContain("devbox install exited 1");
-    expect(card.textContent).toContain("The agent runs on the base image, without these tools.");
+    expect(card.textContent).toContain(
+      "The agent runs on the base image, without the tools devbox.json declares.",
+    );
 
     const details = within(card).getByTestId("environment-card-failed-log");
     expect(details.tagName).toBe("DETAILS");
@@ -244,5 +246,25 @@ describe("environmentDurationText", () => {
     expect(environmentDurationText(40)).toBe("under 0.1 s");
     expect(environmentDurationText(5400)).toBe("5.4 s");
     expect(environmentDurationText(31000)).toBe("31 s");
+  });
+});
+
+describe("EnvironmentCard: Log opens at its tail", () => {
+  it("scrolls the failed card's log to the end when opened", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({
+          state: "failed",
+          error: "error: unable to download",
+          logTail: ["unpacking", "copying", "error: unable to download"],
+        })}
+      />,
+    );
+    const details = screen.getByTestId("environment-card-failed-log") as HTMLDetailsElement;
+    const pre = details.querySelector("pre") as HTMLPreElement;
+    Object.defineProperty(pre, "scrollHeight", { configurable: true, value: 480 });
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(pre.scrollTop).toBe(480);
   });
 });

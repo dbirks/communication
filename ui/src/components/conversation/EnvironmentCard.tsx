@@ -22,13 +22,14 @@
  *   worker's error text, and the log tail behind a collapsed `Log`
  *   disclosure (the error-details-r6 treatment: evidence in the DOM, off the
  *   reading line). One muted sentence says what the failure means to the
- *   turn: the agent ran anyway, on the base image without these tools.
+ *   turn: the agent runs anyway, on the base image without the tools the
+ *   file declares.
  *
  * Nothing here invents a version, a duration or a failure: every field is
  * the worker's own journal row, and an unmapped environment kind prints the
  * wire's word rather than a guessed label.
  */
-import type { ReactNode } from "react";
+import type { ReactNode, SyntheticEvent } from "react";
 import { Fragment } from "react";
 import { STATES } from "../ds/states";
 import type { TranscriptItem } from "../../api/transcript";
@@ -52,6 +53,18 @@ export function envKindLabel(kind: string): string {
     default:
       return kind;
   }
+}
+
+/**
+ * A log disclosure opens at its tail: the last lines are the ones that say
+ * how the preparation ended (a review found the failed card's Log opening on
+ * "unpacking …" with the error out of sight).
+ */
+function showLogTail(event: SyntheticEvent<HTMLDetailsElement>) {
+  const details = event.currentTarget;
+  if (!details.open) return;
+  const pre = details.querySelector("pre");
+  if (pre) pre.scrollTop = pre.scrollHeight;
 }
 
 /** How many tools the reading line shows before `+N more`. */
@@ -166,7 +179,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
     return (
       <div>
         {line}
-        <details className="pt-[2px]" data-testid="environment-line-log">
+        <details className="pt-[2px]" data-testid="environment-line-log" onToggle={showLogTail}>
           <summary className="w-fit cursor-pointer font-mono text-[11px] text-muted underline decoration-line-strong underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
             Log
           </summary>
@@ -246,7 +259,11 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
         // Collapsed by default, exactly as `TurnFailureNotice`'s `Details`:
         // the log is evidence — in the DOM, keyboard-reachable, and off the
         // reading line until someone asks for it.
-        <details className="pt-[4px]" data-testid="environment-card-failed-log">
+        <details
+          className="pt-[4px]"
+          data-testid="environment-card-failed-log"
+          onToggle={showLogTail}
+        >
           <summary className="w-fit cursor-pointer text-[11px] font-semibold text-muted underline decoration-line-strong underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
             Log
           </summary>
@@ -261,7 +278,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
         </details>
       ) : null}
       <p className="m-0 pt-[4px] text-[11px] text-muted">
-        The agent runs on the base image, without these tools.
+        The agent runs on the base image, without the tools {item.file} declares.
       </p>
     </div>
   );
