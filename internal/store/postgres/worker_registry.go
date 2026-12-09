@@ -215,8 +215,10 @@ var regAllowedStatusTransitions = map[string][]string{
 // ListWorkersWithLiveness returns every worker, reporting a row whose
 // heartbeat is older than heartbeatInterval * 3 as offline even while its
 // stored status still says online — a worker that died without a graceful
-// exit never writes its own offline row. Workers in draining are reported as
-// they are: draining is a deliberate state, not silence.
+// exit never writes its own offline row. The same holds for draining: a
+// draining worker keeps heartbeating, so a silent one was killed mid-drain
+// (a pod deleted during rollout) and would otherwise read "draining" forever
+// (Runners showed workers 3 hours silent as draining; screenshot review).
 //
 // A zero heartbeatInterval falls back to internal/worker's 10s default; the
 // store does not import that package, so the number is repeated here and
@@ -233,7 +235,7 @@ func (r *WorkerRegistry) ListWorkersWithLiveness(ctx context.Context, heartbeatI
 	rows, err := r.Pool.Query(ctx, `
 		SELECT `+regWorkerColumns+`,
 			CASE
-				WHEN status = '`+WorkerStatusOnline+`' AND last_heartbeat_at < now() - $1::interval THEN '`+WorkerStatusOffline+`'
+				WHEN status IN ('`+WorkerStatusOnline+`', '`+WorkerStatusDraining+`') AND last_heartbeat_at < now() - $1::interval THEN '`+WorkerStatusOffline+`'
 				ELSE status
 			END
 		FROM workers

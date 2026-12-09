@@ -175,8 +175,9 @@ func TestWorkerRegistryLivenessDowngradesSilentWorkers(t *testing.T) {
 		// A worker that died without a graceful exit never writes its own
 		// offline row; the read side must not show it online.
 		"worker-silent": {WorkerStatusOffline, WorkerStatusOnline},
-		// Draining is a deliberate state, so it survives a stale heartbeat.
-		"worker-draining": {WorkerStatusDraining, WorkerStatusDraining},
+		// Draining workers heartbeat too, so a silent one was killed
+		// mid-drain and is offline, not draining forever.
+		"worker-draining": {WorkerStatusOffline, WorkerStatusDraining},
 	}
 	for _, w := range regOnly(t, reg, 10*time.Second,
 		"worker-online", "worker-silent", "worker-draining") {
