@@ -357,6 +357,23 @@ describe("projectTranscript", () => {
     ).toBe("running — stop requested, waiting for the agent");
   });
 
+  it("lets a journalled turn.started outrank a stale queued/leased read", () => {
+    const transcript = projectTranscript(
+      frames(["conversation.turn.started", { session_origin: "new" }]),
+    );
+    for (const status of ["queued", "leased"] as const) {
+      expect(
+        turnStatusText(transcript.turns, {
+          id: turnId,
+          conversation_id: "c1",
+          status,
+          submitted_by: "u1",
+          created_at: "2026-10-14T18:00:00Z",
+        }),
+      ).toBe("running");
+    }
+  });
+
   it("says an interrupted turn was stopped with an unknown outcome, never resumed", () => {
     expect(interruptedCopy("worker_gone")).toContain("outcome unknown");
     expect(interruptedCopy("worker_gone")).toContain("the worker disappeared");

@@ -1081,6 +1081,14 @@ export function describeTurn(
     if (record && TERMINAL.has(record.status)) {
       return { status: record.status, record };
     }
+    // The same proof, short of terminal: a `turn.started` in the journal means
+    // the row is already running even when the cached read still says
+    // queued/leased (the composer said "starting — a worker has the turn"
+    // while the agent streamed; screenshot review). The active read stays
+    // attached, so `cancel_requested_at` still reaches the words.
+    if (record?.status === "running" && activeTurn.status !== "running") {
+      return { status: "running", record, active: activeTurn };
+    }
     return { status: activeTurn.status, record, active: activeTurn };
   }
   const last = turns.at(-1);
