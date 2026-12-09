@@ -165,7 +165,11 @@ export default function RunnersSection() {
       <ManageTable
         columns={COLUMNS}
         rows={rows}
-        empty="No runners have registered. Start one with communication worker."
+        empty={
+          all.length === 0
+            ? "No runners have registered. Start one with communication worker."
+            : "No runner is online. A new one may still be starting."
+        }
         testid="manage-runners-table"
       />
       {recentOffline.length > 0 ? (

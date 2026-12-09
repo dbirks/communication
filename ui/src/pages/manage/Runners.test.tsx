@@ -92,6 +92,19 @@ function renderSection() {
 }
 
 describe("Runners status", () => {
+  it("says no runner is online, not that none registered, when all are offline", async () => {
+    mocks.workers.data = {
+      items: [
+        worker({ name: "gone", status: "offline", last_heartbeat_at: new Date().toISOString() }),
+      ],
+    };
+    renderSection();
+    expect(
+      await screen.findByText("No runner is online. A new one may still be starting."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/No runners have registered/)).toBeNull();
+  });
+
   it("lists a runner offline under a day, and only counts older ones", async () => {
     const hour = 60 * 60 * 1000;
     mocks.workers.data = {
