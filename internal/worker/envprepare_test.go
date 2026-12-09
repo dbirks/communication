@@ -3,7 +3,9 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -995,5 +997,28 @@ func TestRunExecReportsProgressWhileThePreparationRuns(t *testing.T) {
 		if strings.Join(tails[i], "\n") == strings.Join(tails[i-1], "\n") {
 			t.Errorf("report %d repeats an unchanged tail", i)
 		}
+	}
+}
+
+// TestPrepareEnvKeepsTheLogTailOnFailure: a failed preparation's log tail
+// reaches the unit (and so conversation.environment.failed's log_tail), not
+// only its error text.
+func TestPrepareEnvKeepsTheLogTailOnFailure(t *testing.T) {
+	repo, home, scratch, _ := envPrepFixture(t)
+	svc := &UnitService{EnvPrep: &EnvPreparer{
+		Enforcement: domain.EnforceDisabled,
+		Binary:      envPrepBin(t),
+		exec: func(context.Context, string, []string, []string) ([]byte, []string, error) {
+			return nil, []string{"fetching tools", "error: download refused"}, errors.New("exit status 1")
+		},
+	}}
+	u := &Unit{ConversationID: "conv-env-fail", Repos: []wsgit.PreparedRepo{{CheckoutPath: repo}}, logger: slog.New(slog.DiscardHandler)}
+	u.Layout.Home, u.Layout.Scratch = home, scratch
+	svc.prepareEnv(context.Background(), u)
+	if u.EnvErr == nil {
+		t.Fatal("want the preparation failure recorded")
+	}
+	if strings.Join(u.EnvLog, "|") != "fetching tools|error: download refused" {
+		t.Errorf("EnvLog = %q, want the failed preparation's tail", u.EnvLog)
 	}
 }

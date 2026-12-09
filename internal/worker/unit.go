@@ -931,6 +931,11 @@ func (s *UnitService) prepareEnv(ctx context.Context, u *Unit) {
 		Override: u.EnvOverride,
 	})
 	u.Env = res
+	// The log tail travels with a failure too: conversation.environment.failed
+	// journals it for the failed card's Log (production chat 01a25865's failed
+	// row carried log_tail null while its error quoted the very lines).
+	u.EnvRan = outcome.Ran
+	u.EnvLog = outcome.LogTail
 	if err != nil {
 		// A preparation failure does not fail the turn (ADR-0093): record it
 		// and continue on the base image. The turn loop journals
@@ -941,8 +946,6 @@ func (s *UnitService) prepareEnv(ctx context.Context, u *Unit) {
 			slog.String("error", err.Error()))
 		return
 	}
-	u.EnvRan = outcome.Ran
-	u.EnvLog = outcome.LogTail
 }
 
 // stageAPM is contract § 4.2 step 2, per repository.
