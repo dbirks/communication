@@ -341,10 +341,29 @@ export function sourcesFor(text: string): string {
  * and whole-word. Whole-word means the match may not touch an
  * [A-Za-z0-9_] character on either side, so `9c1e04` does not fire inside a
  * real UUID that merely starts with it and `#142` does not fire inside
- * `#1420`; text a person actually sees is exactly what gets matched.
+ * `#1420`; text a person actually sees is exactly what gets matched. Text a
+ * model or a person wrote (the excluded regions) is not the app's data and is
+ * removed first, the same way the screen-guard removes it.
  */
-export function findMockTexts(texts: readonly string[]): string[] {
-  const bodyText: string = document.body ? document.body.innerText : "";
+export function findMockTexts(input: {
+  texts: readonly string[];
+  /** Regions whose text a model or a person wrote (screen-guard.ts
+   * `writtenContentSelectors`); their innerText is removed before matching. */
+  excludeSelectors: readonly string[];
+}): string[] {
+  const texts = input.texts;
+  let bodyText: string = document.body ? document.body.innerText : "";
+  for (const selector of input.excludeSelectors) {
+    try {
+      const nodes = document.querySelectorAll(selector);
+      for (let i = 0; i < nodes.length; i += 1) {
+        const own = (nodes[i] as HTMLElement).innerText;
+        if (own) bodyText = bodyText.split(own).join(" ");
+      }
+    } catch {
+      // An invalid selector leaves the scan over the full text.
+    }
+  }
   const wordChar = (ch: string | undefined): boolean =>
     ch !== undefined && ch !== "" && /[A-Za-z0-9_]/.test(ch);
   const hits: string[] = [];

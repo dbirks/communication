@@ -164,6 +164,10 @@ const WRITTEN_CONTENT_TESTIDS = [
   "run-drawer-events",
   "run-drawer-event-item",
   "inputs-yaml-preview",
+  // The gate's plan (ApprovalCard: the summary title and PlanView body are the
+  // plan step's model output). Acceptance 48294215688 matched the mock word
+  // "ledger" inside a plan the lab model wrote there.
+  "approval-summary",
 ];
 
 /** The same rule for the regions whose id is per-row: a seeded or generated
@@ -209,6 +213,16 @@ export interface ScreenGuardInput {
 }
 
 /** Build the collector argument from this file's own lists. */
+/** Selectors for every region a MODEL or a PERSON wrote (the two lists above).
+ * The no-made-up-data scan (mockdata.ts) skips them too: a word the model chose
+ * is not the app inventing data. */
+export function writtenContentSelectors(): string[] {
+  return [
+    ...WRITTEN_CONTENT_TESTIDS.map((testid) => `[data-testid="${testid}"]`),
+    ...WRITTEN_CONTENT_TESTID_PREFIXES.map((prefix) => `[data-testid^="${prefix}"]`),
+  ];
+}
+
 export function screenGuardInput(): ScreenGuardInput {
   const excludeSelectors = [
     "code",
@@ -222,12 +236,7 @@ export function screenGuardInput(): ScreenGuardInput {
     // so "a chat model" anywhere else (a template description) still files.
     '[data-testid="assistant-setup-label"][data-row-id="chat-model"]',
   ];
-  for (const testid of WRITTEN_CONTENT_TESTIDS) {
-    excludeSelectors.push(`[data-testid="${testid}"]`);
-  }
-  for (const prefix of WRITTEN_CONTENT_TESTID_PREFIXES) {
-    excludeSelectors.push(`[data-testid^="${prefix}"]`);
-  }
+  excludeSelectors.push(...writtenContentSelectors());
   return {
     excludeSelectors,
     allowedTokens: ALLOWED_PRODUCT_TOKENS,

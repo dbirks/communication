@@ -74,6 +74,7 @@ import {
   screenGuardFind,
   screenGuardInput,
   screenGuardDetail,
+  writtenContentSelectors,
   type ScreenGuardHit,
 } from "./screen-guard.js";
 
@@ -557,7 +558,10 @@ class EmuRecorder {
       // page. Case-sensitive, whole-word match over document.body.innerText
       // (the page's visible text) — see mockdata.ts for the list and its
       // exclusions, and mockdata-scan.mjs for the browser-free twin.
-      const mockHits = await this.page.evaluate(findMockTexts, [...MOCK_DATA_TEXTS]);
+      const mockHits = await this.page.evaluate(findMockTexts, {
+        texts: [...MOCK_DATA_TEXTS],
+        excludeSelectors: writtenContentSelectors(),
+      });
       checks.data = mockHits.length === 0;
       for (const hit of mockHits) {
         if (reportedMockHits.has(hit)) continue;
