@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -691,5 +692,39 @@ func TestScrubbedEnvPreloadsTheRootShimForDevenvOnly(t *testing.T) {
 	devenvRootShim = filepath.Join(t.TempDir(), "missing.so")
 	if has(scrubbedEnv(environment.KindDevenv, "/repo")) {
 		t.Error("LD_PRELOAD set although the shim is not installed")
+	}
+}
+
+// TestEnvLineLogForwardsLinesAsTheyArrive: the tool's lines reach stderr while
+// it runs (the worker's live tail reads them), prefixed; past the stream cap
+// only a bounded tail is kept and flushed with a count of what was dropped.
+func TestEnvLineLogForwardsLinesAsTheyArrive(t *testing.T) {
+	var out bytes.Buffer
+	l := &envLineLog{out: &out}
+	_, _ = l.Write([]byte("copying path one\ncopying pa"))
+	if got := out.String(); got != "env: copying path one\n" {
+		t.Fatalf("after the first line, stderr = %q; want it forwarded at once", got)
+	}
+	_, _ = l.Write([]byte("th two\n"))
+	if !strings.HasSuffix(out.String(), "env: copying path two\n") {
+		t.Fatalf("a line split across writes was not forwarded whole: %q", out.String())
+	}
+
+	out.Reset()
+	l = &envLineLog{out: &out}
+	for i := 0; i < envLineStreamCap+envLineLogCap+5; i++ {
+		fmt.Fprintf(l, "line %d\n", i)
+	}
+	if n := strings.Count(out.String(), "\n"); n != envLineStreamCap {
+		t.Fatalf("forwarded %d lines before the cap, want %d", n, envLineStreamCap)
+	}
+	l.flush(&out)
+	s := out.String()
+	if !strings.Contains(s, "env: … 5 lines not shown\n") {
+		t.Errorf("flush did not say how many lines were dropped")
+	}
+	want := fmt.Sprintf("env: line %d\n", envLineStreamCap+envLineLogCap+4)
+	if !strings.HasSuffix(s, want) {
+		t.Errorf("flush did not end with the last line %q", want)
 	}
 }

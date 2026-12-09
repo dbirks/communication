@@ -320,10 +320,12 @@ var devenvRootShim = "/usr/local/lib/communication/nix-root-opath.so"
 
 // prepareKind runs the tool for the detected kind under the scrubbed
 // environment and assembles the normalized Result. The tool's stderr lines are
-// flushed to stderr (prefixed, capped) before returning, success or failure.
+// forwarded to stderr (prefixed) as they arrive, so the worker can show the
+// install's progress; past envLineStreamCap the rest is kept as a capped tail
+// and flushed before returning, success or failure.
 func prepareKind(ctx context.Context, repo string, det environment.Detection, timeout time.Duration, gcRoot string, start time.Time, stderr io.Writer) (environment.Result, error) {
 	env := scrubbedEnv(det.Kind, repo)
-	log := &envLineLog{}
+	log := &envLineLog{out: stderr}
 	defer log.flush(stderr)
 
 	var (
@@ -468,14 +470,24 @@ func runEnvStep(ctx context.Context, name string, args []string, repo string, en
 	return out.Bytes(), nil
 }
 
-// envLineLog collects a tool's stderr into complete lines and keeps only the
-// last 200, so a chatty install cannot flood the worker's log.
+// envLineLog forwards a tool's stderr to the subcommand's stderr one complete
+// line at a time, prefixed "env: ", as it arrives: the worker samples that
+// stream for the "Preparing environment" card's live tail. After
+// envLineStreamCap lines it stops forwarding and keeps only the last
+// envLineLogCap, flushed at the end, so a chatty install cannot flood the
+// worker.
 type envLineLog struct {
-	buf   []byte
-	lines []string
+	out      io.Writer
+	buf      []byte
+	lines    []string
+	streamed int
+	elided   int
 }
 
-const envLineLogCap = 200
+const (
+	envLineLogCap    = 200
+	envLineStreamCap = 2000
+)
 
 func (l *envLineLog) Write(p []byte) (int, error) {
 	l.buf = append(l.buf, p...)
@@ -491,22 +503,34 @@ func (l *envLineLog) Write(p []byte) (int, error) {
 }
 
 func (l *envLineLog) push(line string) {
+	if l.out != nil && l.streamed < envLineStreamCap {
+		fmt.Fprintf(l.out, "env: %s\n", line)
+		l.streamed++
+		return
+	}
 	l.lines = append(l.lines, line)
 	if len(l.lines) > envLineLogCap {
+		l.elided += len(l.lines) - envLineLogCap
 		l.lines = l.lines[len(l.lines)-envLineLogCap:]
 	}
 }
 
-// flush writes the kept lines to stderr, each prefixed "env: ".
+// flush writes what was not forwarded yet: the kept tail (after a note of how
+// many lines were dropped) and a final unterminated line.
 func (l *envLineLog) flush(stderr io.Writer) {
 	if len(l.buf) > 0 {
-		l.push(string(l.buf))
+		line := string(l.buf)
 		l.buf = nil
+		l.push(line)
+	}
+	if l.elided > 0 {
+		fmt.Fprintf(stderr, "env: … %d lines not shown\n", l.elided)
 	}
 	for _, line := range l.lines {
 		fmt.Fprintf(stderr, "env: %s\n", line)
 	}
 	l.lines = nil
+	l.elided = 0
 }
 
 // miseVersions parses `mise ls --current --json`: an array of objects with
