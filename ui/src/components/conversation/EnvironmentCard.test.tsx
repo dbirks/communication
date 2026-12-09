@@ -308,6 +308,17 @@ describe("EnvironmentCard: hosts the egress allowlist refused", () => {
     );
   });
 
+  it("speaks in the past tense on the finished line", () => {
+    render(
+      <EnvironmentCard
+        item={envItem({ state: "prepared", durationMs: 21000, logTail: [refused] })}
+      />,
+    );
+    expect(screen.getByTestId("environment-line-refused").textContent).toBe(
+      "The egress allowlist refused devenv.cachix.org; the preparation carried on without it.",
+    );
+  });
+
   it("says nothing when no line was refused", () => {
     render(
       <EnvironmentCard

@@ -168,13 +168,22 @@ export function refusedHosts(lines: readonly string[]): string[] {
   return [...hosts].sort();
 }
 
-function RefusedNote({ lines, testid }: { lines: readonly string[]; testid: string }): ReactNode {
+function RefusedNote({
+  lines,
+  testid,
+  done = false,
+}: {
+  lines: readonly string[];
+  testid: string;
+  /** The finished line speaks in the past tense: the preparation carried on. */
+  done?: boolean;
+}): ReactNode {
   const hosts = refusedHosts(lines);
   if (hosts.length === 0) return null;
   return (
     <p className="m-0 text-[11.5px] text-muted" data-testid={testid}>
-      The egress allowlist refused {hosts.join(", ")}; the preparation carries on without{" "}
-      {hosts.length === 1 ? "it" : "them"}.
+      The egress allowlist refused {hosts.join(", ")}; the preparation{" "}
+      {done ? "carried" : "carries"} on without {hosts.length === 1 ? "it" : "them"}.
     </p>
   );
 }
@@ -226,7 +235,7 @@ export function EnvironmentCard({ item }: EnvironmentCardProps): ReactNode {
           >
             {item.logTail.join("\n")}
           </pre>
-          <RefusedNote lines={item.logTail} testid="environment-line-refused" />
+          <RefusedNote lines={item.logTail} testid="environment-line-refused" done />
         </details>
       </div>
     );
