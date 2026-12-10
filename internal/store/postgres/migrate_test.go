@@ -358,7 +358,7 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // and nothing about an untouched repository changes. The worker reads it on
 // its turn repository read and hands it to the environment preparation,
 // where 'none' refuses the declaration files outright.).
-const migHeadVersion = 37
+const migHeadVersion = 38
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.
@@ -3075,5 +3075,132 @@ func TestMigration00037RepositoryEnvironmentOverride(t *testing.T) {
 	}
 	if stored != "flake" {
 		t.Errorf("environment_override after the refused write = %q, want the last accepted value", stored)
+	}
+}
+
+// TestMigration00038ProjectOrchestrator proves ADR-0095's storage: the three
+// additive columns default to the behavior every existing row already had (no
+// orchestrator, prompts stay with people, every conversation a chat); the
+// closed vocabularies refuse other words; a project owner has at most one open
+// orchestrator; an orchestrator answer must name both the person it acted for
+// and the orchestrator conversation; and a token row stores only a 32-byte hash.
+func TestMigration00038ProjectOrchestrator(t *testing.T) {
+	ctx := testCtx(t)
+	pool, err := Open(ctx, mustMigrate(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+
+	// Defaults on existing rows.
+	var orchProfile *string
+	if err := pool.QueryRow(ctx, `SELECT orchestrator_profile_id FROM projects WHERE id = $1`, projectID).
+		Scan(&orchProfile); err != nil {
+		t.Fatalf("read projects.orchestrator_profile_id: %v", err)
+	}
+	if orchProfile != nil {
+		t.Errorf("orchestrator_profile_id on an untouched project = %v, want NULL (no orchestrator)", *orchProfile)
+	}
+	var repoID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by)
+		VALUES ($1::uuid, 'mig-00038', 'https://example.invalid/mig-00038.git', 'main', $2::uuid)
+		RETURNING id`, projectID, userID).Scan(&repoID); err != nil {
+		t.Fatalf("insert repository: %v", err)
+	}
+	// Runs before the fixture's own cleanup (LIFO), which deletes the project.
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, repoID); err != nil {
+			t.Errorf("cleanup repository: %v", err)
+		}
+	})
+	var answers string
+	if err := pool.QueryRow(ctx, `SELECT orchestrator_answers FROM repositories WHERE id = $1`, repoID).
+		Scan(&answers); err != nil {
+		t.Fatalf("read orchestrator_answers: %v", err)
+	}
+	if answers != "off" {
+		t.Errorf("orchestrator_answers default = %q, want off", answers)
+	}
+	chat := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "a chat")
+	var kind string
+	if err := pool.QueryRow(ctx, `SELECT kind FROM conversations WHERE id = $1`, chat).Scan(&kind); err != nil {
+		t.Fatalf("read conversations.kind: %v", err)
+	}
+	if kind != "chat" {
+		t.Errorf("conversations.kind default = %q, want chat", kind)
+	}
+
+	// Closed vocabularies.
+	for _, w := range []string{"off", "routine", "all"} {
+		if _, err := pool.Exec(ctx, `UPDATE repositories SET orchestrator_answers = $2 WHERE id = $1`, repoID, w); err != nil {
+			t.Errorf("orchestrator_answers = %q refused: %v", w, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE repositories SET orchestrator_answers = 'some' WHERE id = $1`, repoID); err == nil {
+		t.Error("orchestrator_answers = 'some' accepted; want the CHECK to refuse it")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'worker' WHERE id = $1`, chat); err == nil {
+		t.Error("conversations.kind = 'worker' accepted; want the CHECK to refuse it")
+	}
+
+	// One open orchestrator per (project, owner); an archived one does not count.
+	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
+		t.Fatalf("mark orchestrator: %v", err)
+	}
+	second := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "second orchestrator")
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, second); err == nil {
+		t.Error("a second open orchestrator for the same project and owner was accepted")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET status = 'archived' WHERE id = $1`, orch); err != nil {
+		t.Fatalf("archive first orchestrator: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, second); err != nil {
+		t.Errorf("an orchestrator after the first was archived was refused: %v", err)
+	}
+
+	// An orchestrator answer names the person and the orchestrator conversation.
+	var turnID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO conversation_turns (conversation_id, prompt, submitted_by)
+		VALUES ($1, 'permission turn', $2) RETURNING id`, chat, userID).Scan(&turnID); err != nil {
+		t.Fatalf("insert turn: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO permission_requests (conversation_id, turn_id, acp_request_id, tool_title, tool_kind, options, deadline_at)
+		VALUES ($1, $2, 'rpc-1', 'go test ./...', 'execute',
+		        '[{"option_id":"allow_once","label":"Allow once","kind":"allow_once"}]'::jsonb,
+		        now() + interval '5 minutes')`, chat, turnID); err != nil {
+		t.Fatalf("insert permission request: %v", err)
+	}
+	decide := `UPDATE permission_requests SET status = 'decided', decision_option_id = 'allow_once',
+		decided_at = now(), decided_by_kind = 'orchestrator', decided_by = $2, decided_by_conversation_id = $3
+		WHERE turn_id = $1`
+	if _, err := pool.Exec(ctx, decide, turnID, userID, nil); err == nil {
+		t.Error("an orchestrator answer without decided_by_conversation_id was accepted")
+	}
+	if _, err := pool.Exec(ctx, decide, turnID, nil, second); err == nil {
+		t.Error("an orchestrator answer without decided_by (the person it acted for) was accepted")
+	}
+	if _, err := pool.Exec(ctx, decide, turnID, userID, second); err != nil {
+		t.Errorf("a complete orchestrator answer was refused: %v", err)
+	}
+
+	// Token rows: a 32-byte hash only, bounded expiry.
+	tok := `INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, expires_at)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, now() + interval '1 hour')`
+	if _, err := pool.Exec(ctx, tok, make([]byte, 16), projectID, second, userID); err == nil {
+		t.Error("a 16-byte token hash was accepted; want only SHA-256 (32 bytes)")
+	}
+	hash := make([]byte, 32)
+	hash[0] = 1
+	if _, err := pool.Exec(ctx, tok, hash, projectID, second, userID); err != nil {
+		t.Errorf("a 32-byte token hash was refused: %v", err)
+	}
+	if _, err := pool.Exec(ctx, tok, hash, projectID, second, userID); err == nil {
+		t.Error("a duplicate token hash was accepted")
 	}
 }
