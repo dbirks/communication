@@ -1680,6 +1680,10 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	api.RegisterOrgEvents(handler, postgres.APIEventStream{S: projectStore, Wakes: wakes})
 	api.RegisterConversations(handler, apiConversations, apiConversations,
 		postgres.APIConversationStream{S: conversationStore, Journal: projectStore, Wakes: wakes})
+	// ADR-0095: the project orchestrator's session tools (bearer-token routes).
+	api.RegisterOrchestratorSessions(handler, apiConversations, apiConversations,
+		postgres.APIConversationStream{S: conversationStore, Journal: projectStore, Wakes: wakes},
+		postgres.APIOrchestratorSessionStore{S: conversationStore})
 	api.RegisterWorkers(handler, postgres.APIWorkerStore{
 		R:                 &postgres.WorkerRegistry{Pool: d.Pool},
 		HeartbeatInterval: d.WorkerHeartbeat,
