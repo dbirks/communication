@@ -1,0 +1,159 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dbirks/communication/internal/api"
+)
+
+// TestOrchestratorTokensMintResolveRevoke pins ADR-0095 § 4: a token is minted
+// only for an open orchestrator conversation of the named project and owner;
+// it resolves to exactly that scope; only its hash is stored; and expiry,
+// revocation and archiving the conversation each end it with the same
+// indistinguishable error.
+func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
+	ctx := testCtx(t)
+	pool, err := Open(ctx, mustMigrate(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+	chat := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "plain chat")
+	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
+		t.Fatalf("mark orchestrator: %v", err)
+	}
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now }}
+
+	// Refusals: a plain chat, the wrong project owner.
+	if _, _, err := s.MintOrchestratorToken(ctx, projectID, chat, userID, time.Hour); err == nil {
+		t.Error("minted a token for a plain chat; want refusal")
+	}
+	var other string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (organization_id, display_name, email)
+		SELECT id, 'Orch Other', 'orch-other@example.test' FROM organizations WHERE slug = 'default'
+		RETURNING id`).Scan(&other); err != nil {
+		t.Fatalf("insert other user: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, other); err != nil {
+			t.Errorf("cleanup other user: %v", err)
+		}
+	})
+	if _, _, err := s.MintOrchestratorToken(ctx, projectID, orch, other, time.Hour); err == nil {
+		t.Error("minted a token for someone who does not own the orchestrator; want refusal")
+	}
+	if _, _, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, 0); err == nil {
+		t.Error("minted a token with zero ttl; want refusal")
+	}
+
+	token, scope, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	if !strings.HasPrefix(token, OrchestratorTokenPrefix) || len(token) != len(OrchestratorTokenPrefix)+43 {
+		t.Errorf("token shape = %d chars with prefix %q; want cot_ + 43", len(token), token[:4])
+	}
+	// The table holds the hash, never the token.
+	var stored int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM orchestrator_tokens WHERE conversation_id = $1
+		AND position(convert_to($2, 'UTF8') in token_sha256) > 0`, orch, token).Scan(&stored); err != nil {
+		t.Fatalf("scan for plaintext: %v", err)
+	}
+	if stored != 0 {
+		t.Error("the token's plaintext is in orchestrator_tokens")
+	}
+
+	got, err := s.ResolveOrchestratorToken(ctx, token)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if got.ProjectID != projectID || got.ConversationID != orch || got.UserID != userID || got.TokenID != scope.TokenID {
+		t.Errorf("resolved scope = %+v, want project %s conversation %s user %s", got, projectID, orch, userID)
+	}
+
+	// Malformed and unknown tokens.
+	for _, bad := range []string{"", "cot_short", strings.Replace(token, "cot_", "xot_", 1), token[:len(token)-1] + "A"} {
+		if bad == token {
+			continue
+		}
+		if _, err := s.ResolveOrchestratorToken(ctx, bad); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+			t.Errorf("resolve(%q…) err = %v, want ErrOrchestratorTokenInvalid", bad[:min(len(bad), 8)], err)
+		}
+	}
+
+	// Expiry.
+	later := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now.Add(time.Hour + time.Second) }}
+	if _, err := later.ResolveOrchestratorToken(ctx, token); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("expired token err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+
+	// Revocation.
+	n, err := s.RevokeOrchestratorTokens(ctx, orch)
+	if err != nil || n != 1 {
+		t.Fatalf("revoke = %d, %v; want 1, nil", n, err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, token); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("revoked token err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+
+	// Archiving the orchestrator ends a fresh token too.
+	token2, _, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
+	if err != nil {
+		t.Fatalf("mint second: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET status = 'archived' WHERE id = $1`, orch); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, token2); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("token of an archived orchestrator err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+	if _, _, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour); err == nil {
+		t.Error("minted a token for an archived orchestrator; want refusal")
+	}
+}
+
+// TestAPIOrchestratorResolver: the api adapter turns a valid token into the
+// owner's principal plus the scope, and any invalid token into
+// api.ErrUnauthenticated (so the middleware answers 401, not 503).
+func TestAPIOrchestratorResolver(t *testing.T) {
+	ctx := testCtx(t)
+	pool, err := Open(ctx, mustMigrate(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
+		t.Fatalf("mark orchestrator: %v", err)
+	}
+	tokens := &OrchestratorTokenStore{Pool: pool}
+	token, _, err := tokens.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	r := APIOrchestratorResolver{Tokens: tokens}
+	p, sc, err := r.ResolveOrchestrator(ctx, token)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if p.UserID != userID || p.OrganizationID == "" || p.DisplayName == "" {
+		t.Errorf("principal = %+v, want the owner with org and name", p)
+	}
+	if sc.ProjectID != projectID || sc.ConversationID != orch {
+		t.Errorf("scope = %+v, want %s/%s", sc, projectID, orch)
+	}
+	if _, _, err := r.ResolveOrchestrator(ctx, "cot_nope"); !errors.Is(err, api.ErrUnauthenticated) {
+		t.Errorf("invalid token err = %v, want api.ErrUnauthenticated", err)
+	}
+}

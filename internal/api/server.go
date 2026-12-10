@@ -67,6 +67,10 @@ type Server struct {
 	ui      fs.FS
 	handler http.Handler
 	limits  limiters
+
+	// orchestrator resolves ADR-0095 bearer tokens for HandleOrchestrator
+	// routes; nil answers 401 on all of them.
+	orchestrator OrchestratorResolver
 }
 
 // New builds a Server with the system routes registered. ready may be nil

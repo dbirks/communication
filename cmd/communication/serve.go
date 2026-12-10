@@ -1657,6 +1657,10 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	apiConversations := postgres.APIConversationStore{S: conversationStore}
 
 	handler := api.New(d.API, d.Readiness, authenticator, d.UI)
+	// ADR-0095: orchestrator bearer tokens authenticate /api/v1/orchestrator/ only.
+	handler.SetOrchestratorResolver(postgres.APIOrchestratorResolver{
+		Tokens: &postgres.OrchestratorTokenStore{Pool: d.Pool},
+	})
 	authenticator.Register(handler)
 	api.RegisterProjects(handler, apiProjects)
 	// M3 surfaces (docs/m3-contract.md § 2). The mounts are unconditional and
