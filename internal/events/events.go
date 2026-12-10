@@ -755,6 +755,11 @@ type PermissionDecidedPayload struct {
 	Status           string `json:"status"`
 	DecisionOptionID string `json:"decision_option_id,omitempty"`
 	DecidedBy        string `json:"decided_by,omitempty"`
+	// DecidedByKind is "orchestrator" when the project orchestrator answered for
+	// DecidedBy (ADR-0095 § 3); absent for a person's own answer.
+	DecidedByKind string `json:"decided_by_kind,omitempty"`
+	// DecidedByConversationID is the orchestrator conversation that answered.
+	DecidedByConversationID string `json:"decided_by_conversation_id,omitempty"`
 }
 
 // TurnStartedPayload is conversation.turn.started, written by the worker that

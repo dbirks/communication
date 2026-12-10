@@ -15,6 +15,7 @@ import (
 
 	"github.com/dbirks/communication/internal/api"
 	"github.com/dbirks/communication/internal/authz"
+	"github.com/dbirks/communication/internal/domain"
 	"github.com/dbirks/communication/internal/events"
 )
 
@@ -2692,6 +2693,36 @@ func (s *CnvStore) CancelTurn(ctx context.Context, c Caller, conversationID stri
 // 422. A prompt that is not pending is 409, so a decision cannot be
 // double-spent.
 func (s *CnvStore) DecidePermission(ctx context.Context, c Caller, conversationID, requestID, optionID string) (CnvPermission, error) {
+	return s.decidePermission(ctx, c, conversationID, requestID, optionID, nil)
+}
+
+// OrchestratorDecider names the ADR-0095 orchestrator answering a prompt: its
+// project (the target must be in it) and its own conversation (recorded as
+// decided_by_conversation_id; never itself a valid target).
+type OrchestratorDecider struct {
+	ProjectID      string
+	ConversationID string
+}
+
+// ErrOrchestratorAnswerRefused is the target repository's answer level (or
+// the target itself) refusing an orchestrator answer. The wrapped text is the
+// reason, written for the orchestrator to relay.
+var ErrOrchestratorAnswerRefused = errors.New("postgres: orchestrator may not answer this prompt")
+
+// DecidePermissionAsOrchestrator is DecidePermission for the project
+// orchestrator acting for c (ADR-0095 §§ 3, 6): the same controller, pending
+// and offered-option rules, plus — in the same transaction — the target must
+// be a chat of the orchestrator's project, and the chat's repository answer
+// level must allow this prompt. The row records decided_by_kind 'orchestrator'
+// with both the person and the orchestrator conversation.
+func (s *CnvStore) DecidePermissionAsOrchestrator(ctx context.Context, c Caller, orch OrchestratorDecider, conversationID, requestID, optionID string) (CnvPermission, error) {
+	if orch.ProjectID == "" || orch.ConversationID == "" {
+		return CnvPermission{}, fmt.Errorf("%w: orchestrator scope missing", ErrOrchestratorAnswerRefused)
+	}
+	return s.decidePermission(ctx, c, conversationID, requestID, optionID, &orch)
+}
+
+func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationID, requestID, optionID string, orch *OrchestratorDecider) (CnvPermission, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvPermission{}, err
 	}
@@ -2753,10 +2784,34 @@ func (s *CnvStore) DecidePermission(ctx context.Context, c Caller, conversationI
 			return fmt.Errorf("%w: the agent did not offer option_id %q", ErrConversationValidation, optionID)
 		}
 
+		decidedByKind, decidedByConv := "user", ""
+		if orch != nil {
+			if project != orch.ProjectID {
+				// Another project's chat answers like one that does not exist.
+				return ErrConversationNotFound
+			}
+			var kind, level string
+			if err := tx.QueryRow(ctx, `
+				SELECT c.kind, COALESCE(r.orchestrator_answers, 'off')
+				FROM conversations c LEFT JOIN repositories r ON r.id = c.repository_id
+				WHERE c.id = $1::uuid`, conversationID).Scan(&kind, &level); err != nil {
+				return fmt.Errorf("postgres: read answer level: %w", err)
+			}
+			if kind == "orchestrator" || conversationID == orch.ConversationID {
+				return fmt.Errorf("%w: an orchestrator session is never a target", ErrOrchestratorAnswerRefused)
+			}
+			lvl, _ := domain.ParseOrchestratorAnswers(level)
+			if ok, why := domain.MayOrchestratorAnswer(lvl, p.ToolKind, p.ToolTitle); !ok {
+				return fmt.Errorf("%w: %s", ErrOrchestratorAnswerRefused, why)
+			}
+			decidedByKind, decidedByConv = "orchestrator", orch.ConversationID
+		}
+
 		if _, err := tx.Exec(ctx, `
 			UPDATE permission_requests
-			SET status = 'decided', decided_by = $2::uuid, decision_option_id = $3, decided_at = now()
-			WHERE id = $1::uuid`, requestID, c.UserID, optionID); err != nil {
+			SET status = 'decided', decided_by = $2::uuid, decision_option_id = $3, decided_at = now(),
+			    decided_by_kind = $4, decided_by_conversation_id = NULLIF($5, '')::uuid
+			WHERE id = $1::uuid`, requestID, c.UserID, optionID, decidedByKind, decidedByConv); err != nil {
 			return fmt.Errorf("postgres: decide permission request: %w", err)
 		}
 		if err := LockEventJournal(ctx, tx, project, org); err != nil {
@@ -2769,18 +2824,21 @@ func (s *CnvStore) DecidePermission(ctx context.Context, c Caller, conversationI
 			ConversationID: conversationID,
 			Actor:          events.Human(c.UserID),
 			Payload: events.PermissionDecidedPayload{
-				ConversationID:      conversationID,
-				TurnID:              p.TurnID,
-				PermissionRequestID: p.ID,
-				Status:              events.PermissionStatusDecided,
-				DecisionOptionID:    optionID,
-				DecidedBy:           c.UserID,
+				ConversationID:          conversationID,
+				TurnID:                  p.TurnID,
+				PermissionRequestID:     p.ID,
+				Status:                  events.PermissionStatusDecided,
+				DecisionOptionID:        optionID,
+				DecidedBy:               c.UserID,
+				DecidedByKind:           orchestratorOnly(decidedByKind),
+				DecidedByConversationID: decidedByConv,
 			},
 		}); err != nil {
 			return err
 		}
 		p.Status = events.PermissionStatusDecided
 		p.DecidedBy = c.UserID
+		p.DecidedByKind = decidedByKind
 		p.DecisionOptionID = optionID
 		now := time.Now().UTC()
 		p.DecidedAt = &now
@@ -2794,6 +2852,15 @@ func (s *CnvStore) DecidePermission(ctx context.Context, c Caller, conversationI
 		return CnvPermission{}, conflict
 	}
 	return out, nil
+}
+
+// orchestratorOnly keeps the payload's decided_by_kind absent for a person's
+// answer (the shape every existing event has) and present for an orchestrator's.
+func orchestratorOnly(kind string) string {
+	if kind == "orchestrator" {
+		return kind
+	}
+	return ""
 }
 
 // cnvOffersOption answers whether the agent offered this option id. The client
