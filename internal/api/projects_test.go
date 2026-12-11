@@ -49,6 +49,7 @@ type prjAddCall struct {
 type prjPatchCall struct {
 	projectID, repositoryID                 string
 	credentialSecretID, environmentOverride *string
+	orchestratorAnswers                     *string
 }
 type prjPutCall struct {
 	projectID, userID, role string
@@ -171,6 +172,12 @@ func (f *prjFakeStore) SetProjectSettings(ctx context.Context, c Caller, project
 			p.DefaultAgentProfileName = &nm
 		}
 	}
+	if patch.OrchestratorProfileSet {
+		if id := prjDerefStr(patch.OrchestratorProfileID); id == prjTBadProfile {
+			return ProjectView{}, ErrAgentProfileInvalid
+		}
+		p.OrchestratorProfileID = patch.OrchestratorProfileID
+	}
 	if patch.AgentMailEnabled != nil {
 		p.AgentMailEnabled = *patch.AgentMailEnabled
 	}
@@ -289,7 +296,7 @@ func (f *prjFakeStore) PatchRepository(ctx context.Context, c Caller, projectID,
 	if in.CredentialSecretID != nil && *in.CredentialSecretID == prjTBadCredential {
 		return RepositoryView{}, ErrRepositoryCredentialInvalid
 	}
-	f.patched = append(f.patched, prjPatchCall{projectID, repositoryID, in.CredentialSecretID, in.EnvironmentOverride})
+	f.patched = append(f.patched, prjPatchCall{projectID, repositoryID, in.CredentialSecretID, in.EnvironmentOverride, in.OrchestratorAnswers})
 	for i, r := range f.repos[projectID] {
 		if r.ID != repositoryID {
 			continue
@@ -299,6 +306,9 @@ func (f *prjFakeStore) PatchRepository(ctx context.Context, c Caller, projectID,
 		}
 		if in.EnvironmentOverride != nil {
 			r.EnvironmentOverride = *in.EnvironmentOverride
+		}
+		if in.OrchestratorAnswers != nil {
+			r.OrchestratorAnswers = *in.OrchestratorAnswers
 		}
 		f.repos[projectID][i] = r
 		return r, nil
@@ -438,7 +448,7 @@ func TestCreateProjectReturns201WithContractShape(t *testing.T) {
 	}
 	prjWantFields(t, rec.Body.Bytes(),
 		"id", "slug", "name", "description", "created_at", "version", "my_role", "agent_mail_enabled",
-		"color", "default_agent_profile_id", "default_agent_profile_name")
+		"color", "default_agent_profile_id", "default_agent_profile_name", "orchestrator_profile_id", "orchestrator_profile_name")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["agent_mail_enabled"], false, "agent mail is off by default (ADR-0072)")
 	prjEqual(t, body["default_agent_profile_id"], "<nil>",
@@ -613,7 +623,7 @@ func TestProjectColorRidesTheWire(t *testing.T) {
 	prjEqual(t, decodeBody(t, rec)["color"], "#1f8077", "one project's colour")
 	prjWantFields(t, rec.Body.Bytes(),
 		"id", "slug", "name", "description", "created_at", "version", "my_role",
-		"agent_mail_enabled", "color", "default_agent_profile_id", "default_agent_profile_name")
+		"agent_mail_enabled", "color", "default_agent_profile_id", "default_agent_profile_name", "orchestrator_profile_id", "orchestrator_profile_name")
 }
 
 func TestGetProjectNonMemberIs404AndAudits(t *testing.T) {
@@ -667,7 +677,7 @@ func TestReadsReturnContractShapes(t *testing.T) {
 		path string
 		item []string
 	}{
-		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override"}},
+		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers"}},
 		{"/api/v1/projects/" + id + "/members", []string{"user_id", "display_name", "role"}},
 	} {
 		rec := do(t, srv, request(http.MethodGet, "http://localhost:8080"+tt.path, nil))
@@ -731,7 +741,7 @@ func TestMaintainerCanAddAndChangeMembers(t *testing.T) {
 		t.Fatalf("status = %d, want 201 (body %s)", rec.Code, rec.Body)
 	}
 	prjWantFields(t, rec.Body.Bytes(),
-		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override")
+		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["project_id"], id, "project_id")
 	prjEqual(t, body["default_branch"], "main", "default_branch defaults to main")
@@ -864,7 +874,7 @@ func TestAddRepositoryCredentialShape(t *testing.T) {
 	}
 	prjWantFields(t, rec.Body.Bytes(),
 		"id", "project_id", "name", "git_url", "default_branch", "created_at",
-		"credential_secret_id", "credential", "environment_override")
+		"credential_secret_id", "credential", "environment_override", "orchestrator_answers")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["credential_secret_id"], prjTBrokerCredential, "credential_secret_id")
 	prjEqual(t, body["credential"], "configured", "credential")
@@ -1409,5 +1419,92 @@ func TestAllowFileGitURLsFromEnv(t *testing.T) {
 	}
 	if _, err := AllowFileGitURLsFromEnv(nil); err != nil {
 		t.Errorf("nil getenv must fall back to the process env, got %v", err)
+	}
+}
+
+// --- ADR-0095: orchestrator settings -------------------------------------
+
+func TestPatchRepositoryOrchestratorAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		role   string
+		admin  bool
+		body   string
+		status int
+		want   string
+	}{
+		{"maintainer routine", "maintainer", false, `{"orchestrator_answers":"routine"}`, http.StatusOK, "routine"},
+		{"maintainer all", "maintainer", false, `{"orchestrator_answers":"all"}`, http.StatusOK, "all"},
+		{"maintainer off", "maintainer", false, `{"orchestrator_answers":"off"}`, http.StatusOK, "off"},
+		{"org admin", "", true, `{"orchestrator_answers":"routine"}`, http.StatusOK, "routine"},
+		{"unknown word", "maintainer", false, `{"orchestrator_answers":"sometimes"}`, http.StatusUnprocessableEntity, ""},
+		{"null", "maintainer", false, `{"orchestrator_answers":null}`, http.StatusUnprocessableEntity, ""},
+		{"number", "maintainer", false, `{"orchestrator_answers":1}`, http.StatusUnprocessableEntity, ""},
+		{"contributor", "contributor", false, `{"orchestrator_answers":"all"}`, http.StatusForbidden, ""},
+		{"viewer", "viewer", false, `{"orchestrator_answers":"all"}`, http.StatusForbidden, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := prjNewFakeStore()
+			id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: tt.role})
+			const repoID = "01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f1"
+			store.repos[id] = []RepositoryView{{ID: repoID, ProjectID: id, Name: "communication",
+				Credential: "none", EnvironmentOverride: "auto", OrchestratorAnswers: "off"}}
+			srv := prjServer(t, store, prjAs("u-1", tt.admin))
+			rec := do(t, srv, prjPost(http.MethodPatch, "/api/v1/projects/"+id+"/repos/"+repoID, tt.body))
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.status, rec.Body)
+			}
+			if tt.status != http.StatusOK {
+				if len(store.patched) != 0 {
+					t.Fatalf("store patched on a refused request: %+v", store.patched)
+				}
+				return
+			}
+			body := decodeBody(t, rec)
+			prjEqual(t, body["orchestrator_answers"], tt.want, "orchestrator_answers")
+			if len(store.patched) != 1 || store.patched[0].orchestratorAnswers == nil ||
+				*store.patched[0].orchestratorAnswers != tt.want || store.patched[0].environmentOverride != nil {
+				t.Fatalf("store patch calls = %+v, want the answer level alone", store.patched)
+			}
+		})
+	}
+}
+
+func TestPatchProjectOrchestratorProfile(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		role   string
+		admin  bool
+		body   string
+		status int
+	}{
+		{"maintainer sets", "maintainer", false, `{"orchestrator_profile_id":"` + prjTProfileClaude + `","version":1}`, http.StatusOK},
+		{"maintainer clears", "maintainer", false, `{"orchestrator_profile_id":null,"version":1}`, http.StatusOK},
+		{"org admin", "", true, `{"orchestrator_profile_id":"` + prjTProfileClaude + `","version":1}`, http.StatusOK},
+		{"contributor", "contributor", false, `{"orchestrator_profile_id":"` + prjTProfileClaude + `","version":1}`, http.StatusForbidden},
+		{"viewer", "viewer", false, `{"orchestrator_profile_id":null,"version":1}`, http.StatusForbidden},
+		{"not a string", "maintainer", false, `{"orchestrator_profile_id":7,"version":1}`, http.StatusBadRequest},
+		{"other org profile", "maintainer", false, `{"orchestrator_profile_id":"` + prjTBadProfile + `","version":1}`, http.StatusBadRequest},
+		{"stale version", "maintainer", false, `{"orchestrator_profile_id":null,"version":9}`, http.StatusConflict},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := prjNewFakeStore()
+			id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: tt.role})
+			srv := prjServer(t, store, prjAs("u-1", tt.admin))
+			rec := do(t, srv, prjPost(http.MethodPatch, "/api/v1/projects/"+id, tt.body))
+			if rec.Code != tt.status {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.status, rec.Body)
+			}
+			if tt.status == http.StatusOK {
+				body := decodeBody(t, rec)
+				if strings.Contains(tt.body, "null") {
+					if body["orchestrator_profile_id"] != nil {
+						t.Fatalf("orchestrator_profile_id = %v, want null", body["orchestrator_profile_id"])
+					}
+				} else {
+					prjEqual(t, body["orchestrator_profile_id"], prjTProfileClaude, "orchestrator_profile_id")
+				}
+			}
+		})
 	}
 }

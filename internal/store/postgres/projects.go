@@ -80,6 +80,10 @@ type Project struct {
 	// path takes the id, and the name travels so one read answers the chip
 	// without a second round-trip to /agent-profiles.
 	DefaultAgentProfileName *string
+	// OrchestratorProfileID / OrchestratorProfileName are ADR-0095's project
+	// orchestrator profile (nil: no orchestrator) and its joined name.
+	OrchestratorProfileID   *string
+	OrchestratorProfileName *string
 }
 
 // Repository is a git remote attached to a project.
@@ -99,6 +103,8 @@ type Repository struct {
 	// column is NOT NULL DEFAULT 'auto' (migration 00037), so this is always
 	// one of those words, never empty.
 	EnvironmentOverride string
+	// OrchestratorAnswers is ADR-0095's answer level (off | routine | all).
+	OrchestratorAnswers string
 }
 
 // Member is a project membership with the member's display name resolved.
@@ -119,6 +125,8 @@ type Member struct {
 type RepositoryPatch struct {
 	CredentialSecretID  *string
 	EnvironmentOverride *string
+	// OrchestratorAnswers is ADR-0095's answer level, already validated.
+	OrchestratorAnswers *string
 }
 
 // ProjectStore reads and writes projects, repositories and memberships and
@@ -150,10 +158,13 @@ const prjProjectSelect = `
 	       COALESCE(m.role, 'maintainer'),
 	       COALESCE(p.color, ''),
 	       p.default_agent_profile_id::text,
-	       ap.name
+	       ap.name,
+	       p.orchestrator_profile_id::text,
+	       op.name
 	FROM projects p
 	LEFT JOIN memberships m ON m.project_id = p.id AND m.user_id = $1::uuid
 	LEFT JOIN agent_profiles ap ON ap.id = p.default_agent_profile_id
+	LEFT JOIN agent_profiles op ON op.id = p.orchestrator_profile_id
 	WHERE p.organization_id = $2::uuid
 	  AND ($3::boolean OR m.user_id IS NOT NULL)`
 
@@ -163,7 +174,7 @@ const prjProjectSelectOne = prjProjectSelect + `
 
 const prjRepositorySelect = `
 	SELECT id, project_id::text, name, git_url, default_branch, created_at,
-	       COALESCE(credential_secret_id::text, ''), environment_override
+	       COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers
 	FROM repositories
 	WHERE project_id = $1::uuid
 	ORDER BY name, id`
@@ -284,7 +295,8 @@ func prjGetProject(ctx context.Context, q prjQuerier, c Caller, projectID string
 		c.UserID, c.OrganizationID, c.IsOrgAdmin, projectID).
 		Scan(&p.ID, &p.OrganizationID, &p.Slug, &p.Name, &p.Description,
 			&p.CreatedAt, &p.Version, &p.AgentMailEnabled, &p.MyRole, &p.Color,
-			&p.DefaultAgentProfileID, &p.DefaultAgentProfileName)
+			&p.DefaultAgentProfileID, &p.DefaultAgentProfileName,
+			&p.OrchestratorProfileID, &p.OrchestratorProfileName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Project{}, ErrProjectNotFound
 	}
@@ -310,13 +322,17 @@ type ProjectSettings struct {
 	// DefaultAgentProfileID is the new default, or nil to clear it. Only read
 	// when DefaultAgentProfileSet is true.
 	DefaultAgentProfileID *string
+	// OrchestratorProfileSet / OrchestratorProfileID are ADR-0095's project
+	// orchestrator profile, same named-marker shape (nil with Set = off).
+	OrchestratorProfileSet bool
+	OrchestratorProfileID  *string
 }
 
 // MovesAnything reports whether the body named at least one setting. The
 // handler refuses a body that names nothing rather than answering 200 for a
 // request whose author meant to change something.
 func (in ProjectSettings) MovesAnything() bool {
-	return in.AgentMailEnabled != nil || in.DefaultAgentProfileSet
+	return in.AgentMailEnabled != nil || in.DefaultAgentProfileSet || in.OrchestratorProfileSet
 }
 
 // SetProjectSettings moves the project's mutable settings — the ADR-0072
@@ -419,6 +435,29 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		}
 	}
 
+	if in.OrchestratorProfileSet {
+		// ADR-0095: same organization rule as the default profile.
+		if in.OrchestratorProfileID != nil {
+			id := *in.OrchestratorProfileID
+			if !prjValidUUID(id) {
+				return Project{}, ErrInvalidAgentProfile
+			}
+			var ok bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM agent_profiles WHERE id = $1::uuid AND organization_id = $2::uuid)`,
+				id, current.OrganizationID).Scan(&ok); err != nil {
+				return Project{}, fmt.Errorf("postgres: look up orchestrator profile: %w", err)
+			}
+			if !ok {
+				return Project{}, ErrInvalidAgentProfile
+			}
+			args = append(args, id)
+		} else {
+			args = append(args, nil)
+		}
+		set += ", orchestrator_profile_id = $" + strconv.Itoa(len(args)) + "::uuid"
+	}
+
 	tag, err := tx.Exec(ctx,
 		fmt.Sprintf("UPDATE projects SET %s WHERE id = $1::uuid AND version = $2", set), args...)
 	if err != nil {
@@ -468,7 +507,7 @@ func prjListRepositories(ctx context.Context, q prjQuerier, projectID string) ([
 	for rows.Next() {
 		var r Repository
 		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Name, &r.GitURL, &r.DefaultBranch, &r.CreatedAt,
-			&r.CredentialSecretID, &r.EnvironmentOverride); err != nil {
+			&r.CredentialSecretID, &r.EnvironmentOverride, &r.OrchestratorAnswers); err != nil {
 			return nil, fmt.Errorf("postgres: scan repository: %w", err)
 		}
 		r.CreatedAt = r.CreatedAt.UTC()
@@ -528,10 +567,10 @@ func (s *ProjectStore) AddRepository(ctx context.Context, c Caller, projectID, n
 		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by, credential_secret_id)
 		VALUES ($1::uuid, $2, $3, $4, $5::uuid, NULLIF($6, '')::uuid)
 		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, ''), environment_override`,
+		          COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers`,
 		projectID, name, gitURL, defaultBranch, c.UserID, credentialSecretID).
 		Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-			&repo.CredentialSecretID, &repo.EnvironmentOverride)
+			&repo.CredentialSecretID, &repo.EnvironmentOverride, &repo.OrchestratorAnswers)
 	if err != nil {
 		if prjIsConflict(err) {
 			return Repository{}, ErrConflict
@@ -713,7 +752,8 @@ func prjScanProject(rows interface{ Scan(dest ...any) error }) (Project, error) 
 	var p Project
 	if err := rows.Scan(&p.ID, &p.OrganizationID, &p.Slug, &p.Name, &p.Description,
 		&p.CreatedAt, &p.Version, &p.AgentMailEnabled, &p.MyRole, &p.Color,
-		&p.DefaultAgentProfileID, &p.DefaultAgentProfileName); err != nil {
+		&p.DefaultAgentProfileID, &p.DefaultAgentProfileName,
+		&p.OrchestratorProfileID, &p.OrchestratorProfileName); err != nil {
 		return Project{}, fmt.Errorf("postgres: scan project: %w", err)
 	}
 	p.CreatedAt = p.CreatedAt.UTC()
@@ -880,6 +920,8 @@ func (a APIProjectStore) SetProjectSettings(ctx context.Context, c api.Caller, p
 		AgentMailEnabled:       patch.AgentMailEnabled,
 		DefaultAgentProfileSet: patch.DefaultAgentProfileSet,
 		DefaultAgentProfileID:  patch.DefaultAgentProfileID,
+		OrchestratorProfileSet: patch.OrchestratorProfileSet,
+		OrchestratorProfileID:  patch.OrchestratorProfileID,
 	}, version)
 	if err != nil {
 		return api.ProjectView{}, prjAPIErr(err)
@@ -929,6 +971,7 @@ func (a APIProjectStore) PatchRepository(ctx context.Context, c api.Caller, proj
 	r, err := s.PatchRepository(ctx, prjAPICaller(c), projectID, repositoryID, RepositoryPatch{
 		CredentialSecretID:  in.CredentialSecretID,
 		EnvironmentOverride: in.EnvironmentOverride,
+		OrchestratorAnswers: in.OrchestratorAnswers,
 	})
 	if err != nil {
 		return api.RepositoryView{}, prjAPIErr(err)
@@ -989,6 +1032,8 @@ func prjAPIProject(p Project) api.ProjectView {
 		// chose", and nothing here may invent a pick a maintainer never made.
 		DefaultAgentProfileID:   p.DefaultAgentProfileID,
 		DefaultAgentProfileName: p.DefaultAgentProfileName,
+		OrchestratorProfileID:   p.OrchestratorProfileID,
+		OrchestratorProfileName: p.OrchestratorProfileName,
 		// NULL is "nobody chose", and the fallback is by project id: every
 		// replica, and every re-read after a rename, answers the same chip.
 		Color: domain.CatchUpProjectColorOr(p.ID, p.Color),
@@ -1008,6 +1053,7 @@ func prjAPIRepository(r Repository) api.RepositoryView {
 		// NOT NULL with an 'auto' default, so this is always a canonical word
 		// and never a null.
 		EnvironmentOverride: r.EnvironmentOverride,
+		OrchestratorAnswers: r.OrchestratorAnswers,
 	}
 	if r.CredentialSecretID != "" {
 		cred := r.CredentialSecretID

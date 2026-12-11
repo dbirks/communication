@@ -8649,6 +8649,24 @@ components:
             never the name. Like `agent_mail_enabled` and `color` it is not
             `required` of a response, so a client reads a missing member as
             "no default".
+        orchestrator_profile_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: >
+            ADR-0095: the agent profile that runs this project's orchestrator
+            session (one per project and person, pinned at the top of the
+            project's chats). Null means the project has no orchestrator. Only
+            `patchProject` moves it; deleting the profile clears it.
+        orchestrator_profile_name:
+          type:
+            - string
+            - "null"
+          readOnly: true
+          description: >
+            The display name of `orchestrator_profile_id`, joined at read time.
+            Null with no orchestrator.
       example:
         id: 01987a6c-4d5e-7f1a-9b2c-3d4e5f6a7b80
         slug: widgets
@@ -8743,6 +8761,16 @@ components:
             Always one of the enum's words, never null: the column is NOT
             NULL with the `auto` default, so a row that never had an
             override reads `auto` — detection, the behavior it already had.
+        orchestrator_answers:
+          type: string
+          enum: ["off", routine, all]
+          description: >
+            ADR-0095: how far the project orchestrator may answer permission
+            prompts of sessions in this repository. `off` (the default) never;
+            `routine` only prompts the server classifies as routine (reads,
+            edits, tests, builds, local git — never push, network or secrets);
+            `all` any prompt. Every answer the orchestrator gives is recorded
+            with `decided_by_kind: orchestrator`.
       example:
         id: 01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f0
         project_id: 01987a6c-4d5e-7f1a-9b2c-3d4e5f6a7b80
@@ -8753,6 +8781,7 @@ components:
         credential_secret_id: null
         credential: none
         environment_override: auto
+        orchestrator_answers: "off"
     RepositoryCreate:
       title: RepositoryCreate
       description: Request body for adding a repository to a project.
@@ -8828,6 +8857,12 @@ components:
             declaration files, the default), `none` (never prepare) or one of
             the five kinds. A successful change appends the
             `repository.environment_override.changed` journal row.
+        orchestrator_answers:
+          type: string
+          enum: ["off", routine, all]
+          description: >
+            Optional ADR-0095 answer level for the project orchestrator.
+            Anything else is `422` with `code: invalid_orchestrator_answers`.
     ProjectSettingsPatch:
       title: ProjectSettingsPatch
       description: >
@@ -8851,6 +8886,15 @@ components:
             - string
             - "null"
           format: uuid
+        orchestrator_profile_id:
+          type:
+            - string
+            - "null"
+          format: uuid
+          description: >
+            ADR-0095: the project orchestrator's agent profile; `null` turns
+            the orchestrator off. A profile of another organization is `400`
+            with `code: invalid_agent_profile`.
         version:
           type: integer
           minimum: 1

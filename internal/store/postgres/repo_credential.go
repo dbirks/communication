@@ -37,6 +37,7 @@ import (
 
 	"github.com/dbirks/communication/internal/api"
 	"github.com/dbirks/communication/internal/authz"
+	"github.com/dbirks/communication/internal/domain"
 	"github.com/dbirks/communication/internal/environment"
 	"github.com/dbirks/communication/internal/events"
 	"github.com/dbirks/communication/internal/secrets"
@@ -56,6 +57,8 @@ var (
 	// in migration 00037 backs the same rule at the row, and the HTTP layer
 	// maps the sentinel to 400 `invalid_environment_override`.
 	ErrRepositoryEnvironmentInvalid = errors.New("postgres: repository environment override is not valid")
+	// ErrRepositoryOrchestratorAnswersInvalid: an ADR-0095 answer level outside off | routine | all.
+	ErrRepositoryOrchestratorAnswersInvalid = errors.New("postgres: repository orchestrator answer level is not valid")
 )
 
 // prjValidateCredential checks what migration 00016's trigger enforces, in Go
@@ -459,8 +462,13 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 	if err := prjRequireCaller(c); err != nil {
 		return Repository{}, err
 	}
-	if in.CredentialSecretID == nil && in.EnvironmentOverride == nil {
+	if in.CredentialSecretID == nil && in.EnvironmentOverride == nil && in.OrchestratorAnswers == nil {
 		return Repository{}, errors.New("postgres: PatchRepository names no setting")
+	}
+	if in.OrchestratorAnswers != nil {
+		if _, ok := domain.ParseOrchestratorAnswers(*in.OrchestratorAnswers); !ok {
+			return Repository{}, ErrRepositoryOrchestratorAnswersInvalid
+		}
 	}
 	if in.EnvironmentOverride != nil {
 		if _, err := environment.ParseOverride(*in.EnvironmentOverride); err != nil {
@@ -516,17 +524,21 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 		setArgs = append(setArgs, *in.EnvironmentOverride)
 		setClauses = append(setClauses, fmt.Sprintf("environment_override = $%d", len(setArgs)+2))
 	}
+	if in.OrchestratorAnswers != nil {
+		setArgs = append(setArgs, *in.OrchestratorAnswers)
+		setClauses = append(setClauses, fmt.Sprintf("orchestrator_answers = $%d", len(setArgs)+2))
+	}
 	var repo Repository
 	sql := fmt.Sprintf(`
 		UPDATE repositories SET %s
 		 WHERE id = $1::uuid AND project_id = $2::uuid
 		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, ''), environment_override`,
+		          COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers`,
 		strings.Join(setClauses, ", "))
 	err = tx.QueryRow(ctx, sql,
 		append([]any{prjCleanUUID(repositoryID), projectID}, setArgs...)...).Scan(
 		&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-		&repo.CredentialSecretID, &repo.EnvironmentOverride)
+		&repo.CredentialSecretID, &repo.EnvironmentOverride, &repo.OrchestratorAnswers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repository{}, ErrProjectNotFound
 	}

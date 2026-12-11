@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dbirks/communication/internal/authz"
+	"github.com/dbirks/communication/internal/domain"
 	"github.com/dbirks/communication/internal/environment"
 )
 
@@ -88,6 +89,11 @@ type ProjectView struct {
 	// time and read-only: a PATCH names the id, never the name. Null with no
 	// default, and never a name the id does not point at.
 	DefaultAgentProfileName *string `json:"default_agent_profile_name"`
+	// OrchestratorProfileID is ADR-0095's project orchestrator agent profile,
+	// null for "no orchestrator". OrchestratorProfileName is its display name,
+	// joined at read time and read-only.
+	OrchestratorProfileID   *string `json:"orchestrator_profile_id"`
+	OrchestratorProfileName *string `json:"orchestrator_profile_name"`
 }
 
 // RepositoryView is the Repository schema of api/openapi.yaml. Credential is
@@ -107,6 +113,10 @@ type RepositoryView struct {
 	// stored: "auto" (detection), "none" (never prepare) or one kind — always
 	// a canonical word (the column is NOT NULL DEFAULT 'auto'), never a null.
 	EnvironmentOverride string `json:"environment_override"`
+	// OrchestratorAnswers is ADR-0095's per-repository answer level: off
+	// (default), routine or all — how far the project orchestrator may answer
+	// permission prompts of sessions in this repository.
+	OrchestratorAnswers string `json:"orchestrator_answers"`
 }
 
 // MemberView is the Member schema of api/openapi.yaml.
@@ -260,6 +270,7 @@ type prjRepositoryCreateBody struct {
 type prjRepositoryPatchBody struct {
 	CredentialSecretID  json.RawMessage `json:"credential_secret_id"`
 	EnvironmentOverride json.RawMessage `json:"environment_override"`
+	OrchestratorAnswers json.RawMessage `json:"orchestrator_answers"`
 }
 
 // RepositoryPatch is the validated body of the repository route, in the
@@ -270,6 +281,8 @@ type prjRepositoryPatchBody struct {
 type RepositoryPatch struct {
 	CredentialSecretID  *string
 	EnvironmentOverride *string
+	// OrchestratorAnswers is ADR-0095's answer level (off | routine | all).
+	OrchestratorAnswers *string
 }
 
 type prjMemberPutBody struct {
@@ -289,6 +302,11 @@ type ProjectSettingsPatch struct {
 	// DefaultAgentProfileID is the new default, nil to clear it. Only read when
 	// DefaultAgentProfileSet is true.
 	DefaultAgentProfileID *string
+	// OrchestratorProfileSet is true when the body named
+	// orchestrator_profile_id (ADR-0095); OrchestratorProfileID is the new
+	// profile, nil to turn the orchestrator off.
+	OrchestratorProfileSet bool
+	OrchestratorProfileID  *string
 }
 
 // prjSettingsPatchBody keeps both settings optional (ADR-0086 § 3: an old client
@@ -299,6 +317,7 @@ type ProjectSettingsPatch struct {
 type prjSettingsPatchBody struct {
 	AgentMailEnabled      *bool           `json:"agent_mail_enabled"`
 	DefaultAgentProfileID json.RawMessage `json:"default_agent_profile_id"`
+	OrchestratorProfileID json.RawMessage `json:"orchestrator_profile_id"`
 	Version               int             `json:"version"`
 }
 
@@ -422,6 +441,10 @@ func (h *prjHandlers) patchProject(w http.ResponseWriter, r *http.Request) {
 	project, err := h.store.SetProjectSettings(r.Context(), c, projectID, patch, body.Version)
 	if err != nil {
 		if errors.Is(err, ErrAgentProfileInvalid) {
+			if patch.OrchestratorProfileSet && !patch.DefaultAgentProfileSet {
+				prjAgentProfileProblem(w, "orchestrator_profile_id must name an agent profile of this project's organization, or null to turn the orchestrator off.")
+				return
+			}
 			prjAgentProfileProblem(w, "default_agent_profile_id must name an agent profile of this project's organization, or null to clear the default.")
 			return
 		}
@@ -441,12 +464,27 @@ type prjProblemText struct{ code, title, detail string }
 // an object, an array) — the store's reference check cannot speak those.
 func (b prjSettingsPatchBody) toPatch() (ProjectSettingsPatch, *prjProblemText) {
 	patch := ProjectSettingsPatch{AgentMailEnabled: b.AgentMailEnabled}
-	if b.AgentMailEnabled == nil && b.DefaultAgentProfileID == nil {
+	if b.AgentMailEnabled == nil && b.DefaultAgentProfileID == nil && b.OrchestratorProfileID == nil {
 		return patch, &prjProblemText{
 			code:  "invalid_request",
 			title: "Invalid Request",
-			detail: "Name at least one setting to change: agent_mail_enabled or " +
-				"default_agent_profile_id (null clears the default).",
+			detail: "Name at least one setting to change: agent_mail_enabled, " +
+				"default_agent_profile_id (null clears the default) or " +
+				"orchestrator_profile_id (null turns the orchestrator off).",
+		}
+	}
+	if b.OrchestratorProfileID != nil {
+		patch.OrchestratorProfileSet = true
+		if string(bytes.TrimSpace(b.OrchestratorProfileID)) != "null" {
+			var id string
+			if err := json.Unmarshal(b.OrchestratorProfileID, &id); err != nil {
+				return patch, &prjProblemText{
+					code:   "invalid_agent_profile",
+					title:  "Invalid Agent Profile",
+					detail: "orchestrator_profile_id must be an agent profile id or null.",
+				}
+			}
+			patch.OrchestratorProfileID = &id
 		}
 	}
 	if b.DefaultAgentProfileID == nil {
@@ -581,14 +619,15 @@ func (h *prjHandlers) patchRepository(w http.ResponseWriter, r *http.Request) {
 	patch := RepositoryPatch{}
 	credentialNamed := len(body.CredentialSecretID) > 0
 	overrideNamed := len(body.EnvironmentOverride) > 0
-	if !credentialNamed && !overrideNamed {
+	answersNamed := len(body.OrchestratorAnswers) > 0
+	if !credentialNamed && !overrideNamed && !answersNamed {
 		// A plain 400: the body was fine JSON and named nothing this route
 		// moves — the request as a whole is the mistake, not one field's
 		// value (that is what 422 says). Same answer the project settings
 		// route gives its "names no setting" body.
 		ghiProblem(w, http.StatusBadRequest, "invalid_request", "Invalid Request",
-			"Name at least one field to change: credential_secret_id (a uuid or null) "+
-				"or environment_override (auto, none or a kind).")
+			"Name at least one field to change: credential_secret_id (a uuid or null), "+
+				"environment_override (auto, none or a kind) or orchestrator_answers (off, routine or all).")
 		return
 	}
 	if credentialNamed {
@@ -626,6 +665,21 @@ func (h *prjHandlers) patchRepository(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.EnvironmentOverride = &canonical
+	}
+	if answersNamed {
+		var s string
+		var level domain.OrchestratorAnswers
+		ok := json.Unmarshal(body.OrchestratorAnswers, &s) == nil
+		if ok {
+			level, ok = domain.ParseOrchestratorAnswers(s)
+		}
+		if !ok {
+			ghiProblem(w, http.StatusUnprocessableEntity, "invalid_orchestrator_answers", "Invalid Orchestrator Answers",
+				"orchestrator_answers must be one of off, routine or all.")
+			return
+		}
+		v := string(level)
+		patch.OrchestratorAnswers = &v
 	}
 	if !h.requireManage(w, r, c, projectID, "repository.update") {
 		return
