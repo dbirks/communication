@@ -2886,7 +2886,13 @@ func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationI
 			var kind, level string
 			if err := tx.QueryRow(ctx, `
 				SELECT c.kind, COALESCE(r.orchestrator_answers, 'off')
-				FROM conversations c LEFT JOIN repositories r ON r.id = c.repository_id
+				FROM conversations c
+				LEFT JOIN LATERAL (
+					-- Share-locked: a maintainer lowering the level waits for
+					-- this answer, or this answer sees the lower level.
+					SELECT orchestrator_answers FROM repositories
+					WHERE id = c.repository_id FOR SHARE
+				) r ON true
 				WHERE c.id = $1::uuid`, conversationID).Scan(&kind, &level); err != nil {
 				return fmt.Errorf("postgres: read answer level: %w", err)
 			}

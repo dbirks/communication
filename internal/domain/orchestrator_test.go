@@ -270,6 +270,18 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "echo '[env]' | tee .mise/config.toml", false},
 		{"edit", "Edit mise/config.toml", false},
 		{"edit", "Edit rust-toolchain.toml", false},
+		// Fourteenth fresh review (2026-12-11): writing and running in one
+		// line; tsc only with --noEmit.
+		{"execute", "echo '{}' | tee package.json && pnpm test", false},
+		{"execute", "echo 'all:' | tee Makefile && make", false},
+		{"execute", "echo x | tee conftest.py && pytest", false},
+		{"execute", "cp a.go b.go && go test ./...", false},
+		{"execute", "gofmt -w a.go && go vet ./...", false},
+		{"execute", "gofmt -l . && go vet ./...", true},
+		{"execute", "echo x | tee notes.txt", true},
+		{"execute", "go test ./... 2>&1 | tail -5", true},
+		{"execute", "pnpm exec tsc -p t.json", false},
+		{"execute", "pnpm exec tsc --noEmit -p tsconfig.json", true},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

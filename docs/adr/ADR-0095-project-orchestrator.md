@@ -223,6 +223,14 @@ plan. This section replaces anything it contradicts above.
       text still streams (the idle timer, the size cap); a tool call, notice, stream switch or finish takes
       the whole buffer, so no text moves past a tool call. Minting checks the orchestrator is on and inserts
       in one statement under a share lock on the project row, so an off/on cannot leave an unrevoked token.
+    - Fourteenth fresh review: a line that both writes a file (tee, cp, mv, uniq, touch, mkdir, gofmt -w) and
+      runs a tool (go, pnpm, npm, yarn, node, cargo, make, pytest, python, mise, git) is not routine — the write
+      could be what the tool loads (`tee package.json && pnpm test` ran inline code); `tsc` is routine only
+      with `--noEmit` (its tsconfig can name an `outDir` outside the tree); a location is appended unless the
+      title already names it as a whole word. The sink redacts before holding back and scans only after the
+      last complete token (holding a whole token's final `c` had let 42 characters through unredacted), shows
+      a held tail after a longer quiet spell, and flushes before a permission prompt; the pin opens the
+      viewer's own orchestrator; an answer share-locks the repository row it reads the level from.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

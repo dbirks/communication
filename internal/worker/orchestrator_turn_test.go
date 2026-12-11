@@ -104,6 +104,10 @@ func TestTokenTailStart(t *testing.T) {
 		{"token cot_AbC 9", 15},
 		{"x cot_" + strings.Repeat("a", 42), 2},
 		{"x cot_" + strings.Repeat("a", 43), 49},
+		// A whole token ending in c, co or cot is not a partial one.
+		{"x cot_" + strings.Repeat("a", 42) + "c", 49},
+		{"x cot_" + strings.Repeat("a", 40) + "cot", 49},
+		{"x cot_" + strings.Repeat("a", 43) + " cot_A", 50},
 	} {
 		if got := tokenTailStart(tc.in); got != tc.want {
 			t.Errorf("tokenTailStart(%q) = %d, want %d", tc.in, got, tc.want)

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -87,7 +88,7 @@ var routineCommands = []cmdSpec{
 	{head: "gofmt", goStyle: true, flags: "l d s w", operands: true},
 	{head: "pnpm test"}, {head: "pnpm build"}, {head: "pnpm lint"}, {head: "pnpm --version"},
 	{head: "pnpm run", operands: true},
-	{head: "pnpm exec tsc", flags: "b", valFlags: "p", long: "--noEmit --build", longVal: "--project"},
+	{head: "pnpm exec tsc", flags: "b", valFlags: "p", long: "--noEmit --build", longVal: "--project", require: "--noEmit"},
 	{head: "pnpm exec oxlint", long: "--fix", operands: true},
 	{head: "pnpm exec oxfmt", long: "--check", operands: true},
 	{head: "pnpm exec vitest", long: "--run", operands: true},
@@ -263,6 +264,24 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	}
 	if len(segs) == 0 {
 		return PromptClass{Reason: "the command has no complete segment to check"}
+	}
+	// A line that writes a file and also runs a tool may write what the tool
+	// then loads (tee package.json && pnpm test, tee Makefile && make): that
+	// is inline code, not repository code. Writing and running are each
+	// routine alone, never together.
+	writes, runs := false, false
+	for _, words := range segs {
+		switch words[0] {
+		case "tee", "cp", "mv", "uniq", "touch", "mkdir":
+			writes = true
+		case "gofmt":
+			writes = writes || slices.Contains(words, "-w")
+		case "go", "pnpm", "npm", "yarn", "node", "cargo", "make", "pytest", "python", "mise", "git":
+			runs = true
+		}
+	}
+	if writes && runs {
+		return PromptClass{Reason: "the command writes a file and runs a tool in one line, which is not routine"}
 	}
 	for _, words := range segs {
 		head := words[0]

@@ -172,7 +172,10 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
     ? (projectItems.find((project) => project.id === projectId) ?? null)
     : null;
   const orchestratorRow = projectId
-    ? (list.items.find((conversation) => conversation.kind === "orchestrator") ?? null)
+    ? (list.items.find(
+        (conversation) =>
+          conversation.kind === "orchestrator" && conversation.created_by === me.data?.id,
+      ) ?? null)
     : null;
 
   const renderRow = (conversation: ConversationSummary) => {

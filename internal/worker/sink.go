@@ -138,7 +138,13 @@ func (s *turnSink) takeLocked(buf *strings.Builder) string {
 func tokenTailStart(text string) int {
 	const prefix = "cot_"
 	full := len(prefix) + 43
-	for i := max(0, len(text)-full+1); i < len(text); i++ {
+	// Scan only after the last complete token: holding back the end of a
+	// whole token would leave the rest unmatched by the redactor.
+	start := max(0, len(text)-full+1)
+	if m := orchestratorTokenPattern.FindAllStringIndex(text, -1); len(m) > 0 {
+		start = max(start, m[len(m)-1][1])
+	}
+	for i := start; i < len(text); i++ {
 		tail := text[i:]
 		n := min(len(tail), len(prefix))
 		if tail[:n] != prefix[:n] {
@@ -251,6 +257,10 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 				UpdateSeq:      n,
 			},
 		})
+	case "permission_request":
+		// The decider journals the prompt itself; text so far (a held tail
+		// included) goes first so the transcript keeps its order.
+		s.flushAllLocked()
 	default:
 		// permission_request is bridged durably by the decider, and plan/
 		// unknown kinds have no M2 event type — dropping them is honest;
@@ -397,6 +407,22 @@ func (s *turnSink) armIdleLocked() {
 		s.holding = true
 		s.flushAllLocked()
 		s.holding = false
+		// A held tail ("…spec" ends in c) is shown after a longer quiet
+		// spell even if no more text comes: by then it is not a token in
+		// flight.
+		if s.msg.Len() > 0 || s.thought.Len() > 0 {
+			s.flushGen++
+			again := s.flushGen
+			go func() {
+				<-clock.After(4 * idle)
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.closed || s.lost || s.flushGen != again {
+					return
+				}
+				s.flushAllLocked()
+			}()
+		}
 	}()
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -914,7 +915,7 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 			if real := resolveOutside(l.Path, workDir); real != "" {
 				lp = real
 			}
-			if lp != "" && !strings.Contains(p.Title, lp) {
+			if lp != "" && !slices.Contains(strings.Fields(p.Title), lp) {
 				paths = append(paths, lp)
 			}
 		}
