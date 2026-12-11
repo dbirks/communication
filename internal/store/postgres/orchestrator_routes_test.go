@@ -36,6 +36,11 @@ func TestOrchestratorSessionRoutes(t *testing.T) {
 
 	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
 	f.exec(t, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orch.ID)
+	// ADR-0095: tokens resolve only while the project has an orchestrator.
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = $2::uuid WHERE id = $1::uuid`, f.project, orch.AgentProfileID)
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1::uuid`, f.project)
+	})
 	existing := f.cnvCreate(t, f.alice, "A chat alice started", "hello")
 
 	tokens := &OrchestratorTokenStore{Pool: f.pool}

@@ -110,7 +110,9 @@ func (s *OrchestratorTokenStore) ResolveOrchestratorToken(ctx context.Context, t
 		SELECT t.id, t.project_id, t.conversation_id, t.user_id, t.expires_at
 		FROM orchestrator_tokens t
 		JOIN conversations c ON c.id = t.conversation_id
+		JOIN projects p ON p.id = t.project_id
 		WHERE t.token_sha256 = $1
+		  AND p.orchestrator_profile_id IS NOT NULL
 		  AND t.revoked_at IS NULL
 		  AND t.expires_at > $2
 		  AND c.kind = 'orchestrator' AND c.status <> 'archived'`,
@@ -136,6 +138,18 @@ func (s *OrchestratorTokenStore) RevokeOrchestratorTokens(ctx context.Context, c
 		return 0, fmt.Errorf("postgres: revoke orchestrator tokens: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// RevokeOrchestratorToken ends one token by id (the worker's live session
+// closing). Revoking an already revoked or unknown id is not an error; the
+// id must be a uuid (the worker only passes ids this store minted).
+func (s *OrchestratorTokenStore) RevokeOrchestratorToken(ctx context.Context, tokenID string) error {
+	if _, err := s.Pool.Exec(ctx, `
+		UPDATE orchestrator_tokens SET revoked_at = $2
+		WHERE id = $1::uuid AND revoked_at IS NULL`, tokenID, s.now()); err != nil {
+		return fmt.Errorf("postgres: revoke orchestrator token: %w", err)
+	}
+	return nil
 }
 
 // APIOrchestratorResolver is the api.OrchestratorResolver over the token store

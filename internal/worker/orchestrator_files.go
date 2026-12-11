@@ -13,6 +13,9 @@ import (
 // agent: the token file (mode 0400 under the agent's HOME) and the env that
 // points the `communication sessions` CLI at serve.
 type OrchestratorTurnFiles struct {
+	// TokenID is the minted token's id (set by the turn loop), revoked when
+	// the session closes. Never the token itself.
+	TokenID    string
 	TokenPath  string
 	Env        []string
 	EgressHost string

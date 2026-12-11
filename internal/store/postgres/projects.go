@@ -474,6 +474,18 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		return Project{}, ErrConflict
 	}
 
+	if in.OrchestratorProfileSet && in.OrchestratorProfileID == nil {
+		// ADR-0095: turning the orchestrator off ends its live tokens in the
+		// same transaction (the resolver also refuses tokens of a project
+		// without an orchestrator profile, so this is belt and braces against
+		// a later re-enable inside the tokens' TTL).
+		if _, err := tx.Exec(ctx, `
+			UPDATE orchestrator_tokens SET revoked_at = now()
+			WHERE project_id = $1::uuid AND revoked_at IS NULL`, projectID); err != nil {
+			return Project{}, fmt.Errorf("postgres: revoke orchestrator tokens: %w", err)
+		}
+	}
+
 	updated, err := prjGetProject(ctx, tx, c, projectID)
 	if err != nil {
 		return Project{}, err

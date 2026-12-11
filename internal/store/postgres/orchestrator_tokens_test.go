@@ -29,6 +29,9 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
 		t.Fatalf("mark orchestrator: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET orchestrator_profile_id = $2 WHERE id = $1`, projectID, profileID); err != nil {
+		t.Fatalf("set orchestrator profile: %v", err)
+	}
 
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	s := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now }}
@@ -106,6 +109,56 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 		t.Errorf("revoked token err = %v, want ErrOrchestratorTokenInvalid", err)
 	}
 
+	// Revoking one token by id leaves the conversation's other tokens alone
+	// (a closing session must not cancel the next session's token).
+	tA, scA, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
+	if err != nil {
+		t.Fatalf("mint A: %v", err)
+	}
+	tB, _, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
+	if err != nil {
+		t.Fatalf("mint B: %v", err)
+	}
+	if err := s.RevokeOrchestratorToken(ctx, scA.TokenID); err != nil {
+		t.Fatalf("revoke A: %v", err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, tA); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("revoked token A err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, tB); err != nil {
+		t.Errorf("token B after revoking A: %v, want valid", err)
+	}
+
+	// A project without an orchestrator profile accepts none of its tokens.
+	if _, err := pool.Exec(ctx, `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1`, projectID); err != nil {
+		t.Fatalf("clear profile: %v", err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, tB); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("token of a project with the orchestrator off err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET orchestrator_profile_id = $2 WHERE id = $1`, projectID, profileID); err != nil {
+		t.Fatalf("restore profile: %v", err)
+	}
+
+	// Turning the orchestrator off through the settings write revokes the
+	// project's live tokens in the same transaction.
+	var ver int
+	var org string
+	if err := pool.QueryRow(ctx, `SELECT version, organization_id::text FROM projects WHERE id = $1`, projectID).Scan(&ver, &org); err != nil {
+		t.Fatalf("project version: %v", err)
+	}
+	if _, err := (&ProjectStore{Pool: pool}).SetProjectSettings(ctx, Caller{UserID: userID, OrganizationID: org, IsOrgAdmin: true}, projectID,
+		ProjectSettings{OrchestratorProfileSet: true}, ver); err != nil {
+		t.Fatalf("clear orchestrator through settings: %v", err)
+	}
+	var live int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM orchestrator_tokens WHERE project_id = $1 AND revoked_at IS NULL`, projectID).Scan(&live); err != nil || live != 0 {
+		t.Errorf("live tokens after turning the orchestrator off = %d (%v), want 0", live, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET orchestrator_profile_id = $2 WHERE id = $1`, projectID, profileID); err != nil {
+		t.Fatalf("restore profile: %v", err)
+	}
+
 	// Archiving the orchestrator ends a fresh token too.
 	token2, _, err := s.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)
 	if err != nil {
@@ -136,6 +189,9 @@ func TestAPIOrchestratorResolver(t *testing.T) {
 	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
 	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
 		t.Fatalf("mark orchestrator: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE projects SET orchestrator_profile_id = $2 WHERE id = $1`, projectID, profileID); err != nil {
+		t.Fatalf("set orchestrator profile: %v", err)
 	}
 	tokens := &OrchestratorTokenStore{Pool: pool}
 	token, _, err := tokens.MintOrchestratorToken(ctx, projectID, orch, userID, time.Hour)

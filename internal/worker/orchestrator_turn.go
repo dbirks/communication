@@ -33,8 +33,11 @@ import (
 // OrchestratorTokens mints and revokes orchestrator tokens (implemented over
 // postgres.OrchestratorTokenStore by the worker wiring).
 type OrchestratorTokens interface {
-	MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (string, error)
-	RevokeOrchestratorTokens(ctx context.Context, conversationID string) error
+	// MintOrchestratorToken returns the token and its id; the id is what
+	// RevokeOrchestratorToken ends, so closing one session never cancels a
+	// token another worker minted for the conversation's next session.
+	MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (token, tokenID string, err error)
+	RevokeOrchestratorToken(ctx context.Context, tokenID string) error
 }
 
 // OrchestratorConfig is the worker's orchestrator wiring. A zero value turns
@@ -119,23 +122,24 @@ func (l *TurnLoop) startOrchestratorSession(ctx context.Context, c Claim, home s
 	if owner == "" {
 		owner = c.SubmittedBy
 	}
-	token, err := l.orch.Tokens.MintOrchestratorToken(ctx, c.ProjectID, c.ConversationID, owner, ttl)
+	token, tokenID, err := l.orch.Tokens.MintOrchestratorToken(ctx, c.ProjectID, c.ConversationID, owner, ttl)
 	if err != nil {
 		return OrchestratorTurnFiles{}, "", fmt.Errorf("worker: mint the orchestrator token: %w", err)
 	}
 	files, err := WriteOrchestratorTurnFiles(home, l.orch.URL, token)
 	if err != nil {
-		_ = l.orch.Tokens.RevokeOrchestratorTokens(context.WithoutCancel(ctx), c.ConversationID)
+		_ = l.orch.Tokens.RevokeOrchestratorToken(context.WithoutCancel(ctx), tokenID)
 		return OrchestratorTurnFiles{}, "", err
 	}
+	files.TokenID = tokenID
 	return files, token, nil
 }
 
-// stopOrchestratorSession revokes the conversation's tokens and removes the
-// token file. Errors are logged, never fatal: the token also expires.
+// stopOrchestratorSession revokes this session's token and removes the token
+// file. Errors are logged, never fatal: the token also expires.
 func (l *TurnLoop) stopOrchestratorSession(ctx context.Context, conversationID string, files OrchestratorTurnFiles) {
-	if l.orch.Tokens != nil {
-		if err := l.orch.Tokens.RevokeOrchestratorTokens(context.WithoutCancel(ctx), conversationID); err != nil {
+	if l.orch.Tokens != nil && files.TokenID != "" {
+		if err := l.orch.Tokens.RevokeOrchestratorToken(context.WithoutCancel(ctx), files.TokenID); err != nil {
 			l.log.Warn("orchestrator token revoke failed", slog.String("conversation_id", conversationID), slog.String("error", err.Error()))
 		}
 	}
