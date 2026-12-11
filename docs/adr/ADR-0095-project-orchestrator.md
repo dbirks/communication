@@ -231,6 +231,10 @@ plan. This section replaces anything it contradicts above.
       last complete token (holding a whole token's final `c` had let 42 characters through unredacted), shows
       a held tail after a longer quiet spell, and flushes before a permission prompt; the pin opens the
       viewer's own orchestrator; an answer share-locks the repository row it reads the level from.
+    - Fifteenth fresh review: `pnpm exec tsc` is off the routine list (even with `--noEmit` the tsconfig's
+      `tsBuildInfoFile`/`generateTrace` write anywhere, outside the tree included); `apm.yml`,
+      `apm.lock.yaml`, `apm_modules/` and `.apm/` are sensitive (APM staging installs agent config from them);
+      a file prompt's path glued to a prefix (`path:/opt/x`, `[/etc/x]`) is still held to the tree.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

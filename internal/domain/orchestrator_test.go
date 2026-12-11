@@ -71,7 +71,7 @@ func TestClassifyPrompt(t *testing.T) {
 		// Second adversarial review (2026-12-11).
 		{"execute", "pnpm --dir ui exec node evil.js", false},
 		{"execute", "pnpm --dir / test", false},
-		{"execute", "pnpm --dir ui exec tsc --noEmit", true},
+		{"execute", "pnpm --dir ui exec tsc --noEmit", false},
 		{"execute", "pnpm --dir ui test", true},
 		{"execute", "make -f /tmp/evil.mk build", false},
 		{"execute", "make -C /tmp -f evil.mk", false},
@@ -281,7 +281,16 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "echo x | tee notes.txt", true},
 		{"execute", "go test ./... 2>&1 | tail -5", true},
 		{"execute", "pnpm exec tsc -p t.json", false},
-		{"execute", "pnpm exec tsc --noEmit -p tsconfig.json", true},
+		{"execute", "pnpm exec tsc --noEmit -p tsconfig.json", false},
+		// Fifteenth fresh review (2026-12-11): tsc writes tsconfig-named files
+		// even with --noEmit; APM inputs drive agent config; glued paths.
+		{"execute", "pnpm exec tsc --noEmit", false},
+		{"execute", "pnpm exec tsc -b --noEmit", false},
+		{"edit", "Edit apm.yml", false},
+		{"edit", "Write apm_modules/owner/repo/.apm/skills/x/SKILL.md", false},
+		{"execute", "echo x | tee apm.lock.yaml", false},
+		{"read", "Read path:/opt/x", false},
+		{"read", "Read [/etc/x]", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

@@ -88,7 +88,9 @@ var routineCommands = []cmdSpec{
 	{head: "gofmt", goStyle: true, flags: "l d s w", operands: true},
 	{head: "pnpm test"}, {head: "pnpm build"}, {head: "pnpm lint"}, {head: "pnpm --version"},
 	{head: "pnpm run", operands: true},
-	{head: "pnpm exec tsc", flags: "b", valFlags: "p", long: "--noEmit --build", longVal: "--project", require: "--noEmit"},
+	// pnpm exec tsc is not routine: even with --noEmit the repository's
+	// tsconfig names files it writes (tsBuildInfoFile, generateTrace)
+	// anywhere, outside the tree included.
 	{head: "pnpm exec oxlint", long: "--fix", operands: true},
 	{head: "pnpm exec oxfmt", long: "--check", operands: true},
 	{head: "pnpm exec vitest", long: "--run", operands: true},
@@ -148,7 +150,7 @@ var neverRoutine = regexp.MustCompile(
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules)/|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm)/|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -192,7 +194,10 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		// Every path it names is inside the working tree: the worker writes
 		// paths under the session's directory as relative ones, so an
 		// absolute, home or .. path is somewhere else.
-		for _, w := range strings.Fields(title) {
+		for _, w := range strings.FieldsFunc(title, func(r rune) bool {
+			// A path glued to a prefix (path:/opt/x, [/etc/x]) is still a path.
+			return unicode.IsSpace(r) || strings.ContainsRune(":[]<>", r)
+		}) {
 			if outsideTree(strings.Trim(w, "`'\",:;()")) {
 				return PromptClass{Reason: "the " + kind + " touches " + w + ", outside the working tree"}
 			}
