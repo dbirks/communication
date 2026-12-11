@@ -23,6 +23,7 @@ import { routes } from "../../lib/routes";
 import { Spinner } from "../Feedback";
 import { useThreadList } from "../threads/ThreadListPane";
 import { legacyRunThreadTitle } from "../threads/runThreadTitle";
+import { OrchestratorPin } from "./OrchestratorPin";
 
 const RUNNING_RUN_STATUSES = new Set(["queued", "preparing", "running"]);
 
@@ -126,6 +127,9 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
   const query = search.trim().toLowerCase();
   const rows = useMemo(() => {
     return list.items.filter((conversation) => {
+      // ADR-0095: an orchestrator's conversation is never a normal row — in a
+      // project scope it gets pinned above the list by OrchestratorPin.
+      if (conversation.kind === "orchestrator") return false;
       if (projectId && conversation.project_id !== projectId) return false;
       if (originFilter === "runs" && conversation.origin !== "run") return false;
       if (originFilter === "manual" && conversation.origin !== "manual") return false;
@@ -160,6 +164,16 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
     }
     return ordered;
   }, [projectId, rows, projectItems]);
+
+  // ADR-0095: the pin shows only in a single-project scope whose project has
+  // an orchestrator profile; the caller's own orchestrator conversation (when
+  // the list carries one) becomes the pin's link instead of a row.
+  const pinProject = projectId
+    ? (projectItems.find((project) => project.id === projectId) ?? null)
+    : null;
+  const orchestratorRow = projectId
+    ? (list.items.find((conversation) => conversation.kind === "orchestrator") ?? null)
+    : null;
 
   const renderRow = (conversation: ConversationSummary) => {
     const selected = conversation.id === selectedId;
@@ -281,6 +295,16 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
           })}
         </div>
       </div>
+
+      {pinProject && pinProject.orchestrator_profile_id ? (
+        <OrchestratorPin
+          project={pinProject}
+          scope={projectId}
+          selectedId={selectedId}
+          orchestrator={orchestratorRow}
+          status={orchestratorRow ? chatRowStatus(orchestratorRow, me.data?.id, queryClient) : null}
+        />
+      ) : null}
 
       {list.isPending ? (
         <div className="px-[8px] py-[10px]">
