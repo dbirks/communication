@@ -21,6 +21,8 @@
  * a text field here would be a form that cannot save. The default agent is the
  * project home's own `DefaultAgentLine`, mounted in this block.
  */
+import { OrchestratorPanel } from "../../components/project/OrchestratorPanel";
+import { RepoOrchestratorAnswers } from "../../components/repo/RepoOrchestratorAnswers";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError } from "../../api/client";
@@ -101,6 +103,10 @@ export default function ProjectDetail({ projectId }: ProjectDetailProps) {
 
       <Block label="People" testid="detail-label-people">
         <MembersPanel project={data} />
+      </Block>
+
+      <Block label="Orchestrator" testid="detail-label-orchestrator">
+        <OrchestratorPanel project={data} />
       </Block>
 
       <Block label="Agent mail" testid="detail-label-agent-mail">
@@ -244,6 +250,16 @@ export function ProjectRepos({ project }: { project: Project }) {
                     {repo.name}
                   </Link>
                   <span className="font-mono text-[11.5px] text-muted">{repo.default_branch}</span>
+                  {project.orchestrator_profile_id ? (
+                    <span className="ml-auto">
+                      <RepoOrchestratorAnswers
+                        projectId={project.id}
+                        repository={repo}
+                        canManage={isMaintainer}
+                        compact
+                      />
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>

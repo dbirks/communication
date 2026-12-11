@@ -952,12 +952,17 @@ function markTurns(
       const author = authorByTurn.get(turn);
       const row = rowByTurn.get(turn);
       const labels: string[] = [];
-      if (automationViaWords(row?.submitted_via)) {
-        // The wire's own name for the person outranks a directory read, exactly
-        // as the controller badge prefers `control.display_name`; the journal's
-        // `submitted_by` names the same human when it is present at all.
-        const submitterId = row?.submitted_by ?? author;
-        const named = row?.submitted_by_display_name || (submitterId ? nameOf(submitterId) : "");
+      // The wire's own name for the person outranks a directory read, exactly
+      // as the controller badge prefers `control.display_name`; the journal's
+      // `submitted_by` names the same human when it is present at all.
+      const submitterId = row?.submitted_by ?? author;
+      const named = row?.submitted_by_display_name || (submitterId ? nameOf(submitterId) : "");
+      if (row?.submitted_via === "orchestrator") {
+        // ADR-0095: the project orchestrator sent this prompt FOR the person
+        // the row names. Not an unattended automation turn — the orchestrator
+        // acts on a person's behalf — and not a turn the person typed either.
+        labels.push(`sent by the orchestrator for ${named || "a project member"}`);
+      } else if (automationViaWords(row?.submitted_via)) {
         labels.push(`unattended turn — ${submitterCopy(named, row?.submitted_via)}`);
       } else if (author) {
         labels.push(`human turn — prompted by ${nameOf(author)}`);

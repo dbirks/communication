@@ -486,6 +486,49 @@ describe("AgentConversationPanel (dock)", () => {
     );
   });
 
+  it("labels an orchestrator-sent turn as sent by the orchestrator for the person, never unattended (ADR-0095)", async () => {
+    // The project orchestrator sent this prompt for Dana: the turn row says
+    // `submitted_via: orchestrator` and names her. The marker must not call it
+    // an unattended turn — the orchestrator acts on a person's behalf — nor
+    // credit Dana with typing it.
+    const sent: Conversation = {
+      ...runControlled,
+      active_turn: turnFixture({
+        id: turnId,
+        status: "running",
+        submitted_by: otherUserId,
+        submitted_by_display_name: "Dana Observer",
+        submitted_via: "orchestrator",
+      }),
+    };
+    renderPanel(dock({ attemptTurnId: turnId }), routes(sent));
+    const source = FakeEventSource.last();
+    act(() => {
+      source.emit(
+        conversationEvent(
+          "conversation.message.user",
+          {
+            turn_id: turnId,
+            submitted_by: otherUserId,
+            text: "Run the test suite and report back",
+            submitted_via: "orchestrator",
+          },
+          { global_seq: 5300 },
+        ),
+      );
+    });
+
+    const transcript = await screen.findByTestId("transcript");
+    expect(transcript.textContent).toContain("sent by the orchestrator for Dana Observer");
+    // Neither automation nor human wording: the orchestrator is neither.
+    expect(transcript.textContent).not.toContain("unattended turn");
+    expect(transcript.textContent).not.toContain("human turn — prompted by");
+    // The prompt bubble says exactly what the marker says.
+    const onBehalf = within(transcript).getAllByTestId("turn-on-behalf-of");
+    expect(onBehalf).toHaveLength(1);
+    expect(onBehalf[0].textContent).toBe("sent by the orchestrator for Dana Observer");
+  });
+
   it("makes the dock's Take control a two-step confirm, and the card says what a takeover does", async () => {
     const taken: Conversation = {
       ...runControlled,
