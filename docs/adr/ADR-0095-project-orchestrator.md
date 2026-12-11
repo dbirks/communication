@@ -125,6 +125,31 @@ plan. This section replaces anything it contradicts above.
    without wiring them to pi (its README says so), so a pi orchestrator gets only the CLI. pi itself loads MCP
    servers from `~/.pi/agent/mcp.json` (headers may read a file), which is a later option if the CLI proves
    insufficient. Source: research notes of 2026-12-11 against the npm tarballs.
+12. **Fresh-review hardening (2026-12-11).** An independent review found `routine` did not fail closed; fixed:
+    - `ClassifyPrompt` splits on a single `&` and `\r`; refuses any `VAR=` assignment, any redirect other than
+      `2>&1`/`>/dev/null`, `find` actions (`-exec`, `-delete`, `-fprint`…), substitution, and sensitive paths
+      (agent config `.claude/` `.codex/` `.pi/`, `.git/`, dotfile credentials, `~`/`$HOME`, `/etc` …); the
+      checks also run on the command with quotes and backslashes removed (`g''it push`). Heads that execute
+      code named on the command line left the list (`go run`, `sed`, `pnpm exec`, `uv run`, `mise exec`).
+    - A second adversarial pass moved from word blocklists to structure: no argument may name a path outside
+      the working tree (absolute, `~`, or a `..` component; `/dev/null` excepted), no unquoted glob
+      (`cat .*`), no `-exec`-style option (`go test -exec`, `-toolexec`), and per-tool option bans
+      (`make -f/-C/--eval`, `rg --pre`, `git --output/--ext-diff/--no-index`, `pytest -p`, `sort -o`);
+      `pnpm --dir <dir> …` is checked as `pnpm …` with `pnpm exec` limited to tsc/oxlint/oxfmt/vitest/eslint.
+    - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
+      agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
+      classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,
+      network, credentials, agent configuration and writes outside the tree.
+    - `read`/`edit`/`move`/`search` prompts are routine only when their title names no sensitive path; `think`
+      (Claude's subagent tool) is no longer routine.
+    - A closing session revokes only the token it minted (by id); another worker's newer session keeps its
+      token. Clearing the project's orchestrator profile revokes the project's tokens in the same transaction,
+      and the resolver refuses any token of a project without an orchestrator profile.
+    - Kept on purpose: a worker without `COMMUNICATION_ORCHESTRATOR_URL` still claims orchestrator turns and
+      fails them with a sentence naming the variable — a loud refusal beats a turn queued forever in a
+      single-worker install (Helm sets the URL by default). The `permission.decided` envelope's actor stays the
+      human the orchestrator acts for (adding an actor kind is an event-schema change); the payload's
+      `decided_by_kind`/`decided_by_conversation_id` carry the attribution.
 
 ## Consequences
 - The owner can coordinate a project from one chat with any agent, including a local pi model.
