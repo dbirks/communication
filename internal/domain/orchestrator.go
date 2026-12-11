@@ -3,6 +3,7 @@ package domain
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // OrchestratorAnswers is a repository's ADR-0095 § 6 answer level: how far the
@@ -139,22 +140,6 @@ var sensitivePath = regexp.MustCompile(
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
-// benignRedirect is the redirection a routine command may carry: merging
-// stderr into stdout, or discarding output. Every other `<` or `>` writes or
-// reads a file the head check never sees.
-var benignRedirect = regexp.MustCompile(`\s*(?:[12]?>&[12]|&>\s*/dev/null|[12]?>\s*/dev/null)(?:\s|$)`)
-
-// Separators between command segments; every segment must be routine. A
-// single `&` (background) separates too.
-var segmentSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||&|\n|\r)\s*`)
-
-// emptyQuotedWord matches a word made only of empty quote pairs.
-var emptyQuotedWord = regexp.MustCompile(`(^|\s)(?:''|"")+(\s|$)`)
-
-// quotedSpan matches one single- or double-quoted span; the shell never
-// expands a glob inside one.
-var quotedSpan = regexp.MustCompile(`'[^']*'|"[^"]*"`)
-
 // outsideTree reports whether a word (or the value after its `=`) names a
 // path outside the working tree: absolute, home-relative, or with a `..`
 // component. /dev/null is the one absolute path a routine command may name.
@@ -224,26 +209,23 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	if strings.Contains(cmd, "$") {
 		return PromptClass{Reason: "the command expands a variable ($), which cannot be checked"}
 	}
-	// Quoting and escapes can hide a word (`g''it push`, `gi\t push`): the
-	// shell joins the pieces, so every check also runs on the command with
-	// quotes and backslashes removed, and segments are read from that form.
-	// A backslash escapes a quote or a separator the quote scan below cannot
-	// see (\' makes a glob look quoted), and an unquoted # starts a comment
-	// that hides the rest of the line: neither is routine.
+	// A backslash escapes a quote or a separator (\' made a glob look quoted):
+	// not routine. Quotes are handled by lexShell below.
 	if strings.Contains(cmd, `\`) {
 		return PromptClass{Reason: "the command uses a backslash escape, which cannot be checked"}
 	}
-	if strings.Contains(quotedSpan.ReplaceAllString(cmd, "''"), "#") {
-		return PromptClass{Reason: "the command has an unquoted #, which cannot be checked"}
+	// lexShell splits the command into segments of words exactly as bash
+	// would (quotes joined, only space and tab separating, redirections as
+	// their own tokens), refusing anything it cannot reproduce.
+	segs, why := lexShell(cmd)
+	if why != "" {
+		return PromptClass{Reason: why}
 	}
-	// An empty quoted word ('' or "") is a real argument to the shell but
-	// vanishes once quotes are removed, so a value-taking option before it
-	// would swallow the next word unchecked (go test -run '' -toolexec=x).
-	if emptyQuotedWord.MatchString(cmd) {
-		return PromptClass{Reason: "the command has an empty quoted argument, which cannot be checked"}
+	var all []string
+	for _, seg := range segs {
+		all = append(all, seg...)
 	}
-	bare := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(cmd)
-	for _, form := range []string{cmd, bare} {
+	for _, form := range []string{cmd, strings.Join(all, " ")} {
 		if m := neverRoutine.FindString(form); m != "" {
 			return PromptClass{Reason: "the command uses " + strings.TrimSpace(m) + ", which is never routine"}
 		}
@@ -251,39 +233,16 @@ func ClassifyPrompt(kind, title string) PromptClass {
 			return PromptClass{Reason: "the command touches " + strings.TrimSpace(m) + ", which is never routine"}
 		}
 	}
-	// Globs the shell expands (unquoted *, ?, [, {) name files the classifier
-	// never sees (`cat .*` reads .env): refused outside quotes, except as the
-	// pattern operand of find's -name/-path family.
-	unquoted := quotedSpan.ReplaceAllString(cmd, "''")
-	uw := strings.Fields(unquoted)
-	for i, w := range uw {
-		if i > 0 && (uw[i-1] == "-name" || uw[i-1] == "-iname" || uw[i-1] == "-path" || uw[i-1] == "-ipath") {
-			continue
-		}
-		if w == "[" || w == "]" {
-			continue
-		}
-		if strings.ContainsAny(w, "*?[{") {
-			return PromptClass{Reason: "the command uses the glob " + w + ", which cannot be checked"}
-		}
+	if len(segs) == 0 {
+		return PromptClass{Reason: "the command has no complete segment to check"}
 	}
-	rest := benignRedirect.ReplaceAllString(bare, "")
-	if strings.ContainsAny(rest, "<>") {
-		return PromptClass{Reason: "the command redirects to or from a file, which is not routine"}
-	}
-	checked := 0
-	for _, seg := range segmentSplit.Split(rest, -1) {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			continue
-		}
-		head := strings.Fields(seg)[0]
+	for _, words := range segs {
+		head := words[0]
 		// An environment assignment can change what the command runs
 		// (GIT_EXTERNAL_DIFF=, LD_PRELOAD=, PATH=): never routine.
 		if strings.Contains(head, "=") {
 			return PromptClass{Reason: "the command sets " + head + ", which is not routine"}
 		}
-		words := strings.Fields(seg)
 		// `pnpm --dir <dir> …` is the same command run in a subdirectory:
 		// check the directory, then classify `pnpm …` itself.
 		if head == "pnpm" && len(words) >= 3 && (words[1] == "--dir" || words[1] == "-C") {
@@ -295,12 +254,171 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		if reason := checkCommand(words); reason != "" {
 			return PromptClass{Reason: reason}
 		}
-		checked++
-	}
-	if checked == 0 || strings.HasSuffix(strings.TrimSpace(rest), "|") {
-		return PromptClass{Reason: "the command has no complete segment to check"}
 	}
 	return PromptClass{Routine: true}
+}
+
+// benignRedirects are the only redirections a routine command may carry:
+// merging the two output streams, or discarding output. Each must be written
+// as one token, without spaces.
+var benignRedirects = map[string]bool{
+	"2>&1": true, "1>&2": true, ">&2": true,
+	">/dev/null": true, "1>/dev/null": true, "2>/dev/null": true, "&>/dev/null": true,
+}
+
+// lexShell splits a command line into segments (separated by ;, &&, ||, |,
+// &, newlines) of words, the way bash would for the subset a routine command
+// may use: single and double quotes (the caller has refused $, ` and \, so
+// nothing inside double quotes expands), space and tab as the only word
+// separators, and the benignRedirects as tokens that are dropped. It returns
+// a reason instead when the line uses anything else: another whitespace or
+// control character, an unterminated quote, a word that is empty after
+// unquoting, an unquoted glob, brace or tilde expansion, an unquoted #, any
+// other redirection, or an operator with nothing after it.
+func lexShell(cmd string) ([][]string, string) {
+	rs := []rune(cmd)
+	var segs [][]string
+	var words []string
+	var cur strings.Builder
+	inWord, quoted, glob := false, false, false
+	pendingOp := false // a | && || that still needs a command after it
+	flush := func() string {
+		if !inWord {
+			return ""
+		}
+		w := cur.String()
+		if quoted && w == "" {
+			return "the command has an empty quoted argument, which cannot be checked"
+		}
+		if glob && w != "[" {
+			return "the command uses the glob " + w + ", which cannot be checked"
+		}
+		words = append(words, w)
+		cur.Reset()
+		inWord, quoted, glob = false, false, false
+		pendingOp = false
+		return ""
+	}
+	endSeg := func(op bool) {
+		if len(words) > 0 {
+			segs = append(segs, words)
+		}
+		words = nil
+		pendingOp = op
+	}
+	for i := 0; i < len(rs); {
+		r := rs[i]
+		next := rune(0)
+		if i+1 < len(rs) {
+			next = rs[i+1]
+		}
+		switch {
+		case r == ' ' || r == '\t':
+			if why := flush(); why != "" {
+				return nil, why
+			}
+			i++
+		case r == '\n' || r == '\r' || r == ';':
+			if why := flush(); why != "" {
+				return nil, why
+			}
+			endSeg(false)
+			i++
+		case r == '|':
+			if why := flush(); why != "" {
+				return nil, why
+			}
+			if next == '|' {
+				i++
+			}
+			endSeg(true)
+			i++
+		case r == '&' && next == '&':
+			if why := flush(); why != "" {
+				return nil, why
+			}
+			endSeg(true)
+			i += 2
+		case r == '>' || r == '<' || (r == '&' && next == '>'):
+			// A redirection: an optional 1 or 2 already in the word, then
+			// the operator and its target up to the next blank or separator.
+			prefix := ""
+			if inWord {
+				if quoted || (cur.String() != "1" && cur.String() != "2") {
+					return nil, "the command redirects to or from a file, which is not routine"
+				}
+				prefix = cur.String()
+			}
+			j := i
+			for j < len(rs) && !strings.ContainsRune(" \t\n\r;|", rs[j]) && !(rs[j] == '&' && j+1 < len(rs) && rs[j+1] == '&') {
+				j++
+			}
+			tok := prefix + string(rs[i:j])
+			// The spaced form `> /dev/null`: the target is the next word.
+			if tok == ">" || tok == "1>" || tok == "2>" || tok == "&>" {
+				for j < len(rs) && (rs[j] == ' ' || rs[j] == '\t') {
+					j++
+				}
+				k := j
+				for k < len(rs) && !strings.ContainsRune(" \t\n\r;|&", rs[k]) {
+					k++
+				}
+				tok += string(rs[j:k])
+				j = k
+			}
+			if !benignRedirects[tok] {
+				return nil, "the command redirects to or from a file, which is not routine"
+			}
+			cur.Reset()
+			inWord, quoted, glob = false, false, false
+			i = j
+		case r == '&':
+			if why := flush(); why != "" {
+				return nil, why
+			}
+			endSeg(false)
+			i++
+		case r == '\'' || r == '"':
+			j := i + 1
+			for j < len(rs) && rs[j] != r {
+				j++
+			}
+			if j >= len(rs) {
+				return nil, "the command has an unterminated quote, which cannot be checked"
+			}
+			for _, q := range rs[i+1 : j] {
+				if q != ' ' && q != '\t' && (unicode.IsSpace(q) || unicode.IsControl(q)) {
+					return nil, "the command has a control or non-ASCII space character, which cannot be checked"
+				}
+			}
+			cur.WriteString(string(rs[i+1 : j]))
+			inWord, quoted = true, true
+			i = j + 1
+		case r == '#':
+			return nil, "the command has an unquoted #, which cannot be checked"
+		case unicode.IsSpace(r) || unicode.IsControl(r):
+			return nil, "the command has a control or non-ASCII space character, which cannot be checked"
+		case r == '~' && (!inWord || strings.HasSuffix(cur.String(), "=") || strings.HasSuffix(cur.String(), ":")):
+			return nil, "the command uses ~ expansion, which is never routine"
+		case r == '{' || r == '}':
+			return nil, "the command uses brace expansion, which cannot be checked"
+		default:
+			if r == '*' || r == '?' || r == '[' {
+				glob = true
+			}
+			cur.WriteRune(r)
+			inWord = true
+			i++
+		}
+	}
+	if why := flush(); why != "" {
+		return nil, why
+	}
+	if pendingOp {
+		return nil, "the command ends with an operator, so it is incomplete"
+	}
+	endSeg(false)
+	return segs, ""
 }
 
 // checkCommand matches one segment against routineCommands and checks every

@@ -1,6 +1,10 @@
 package domain
 
-import "testing"
+import (
+	"os/exec"
+	"strings"
+	"testing"
+)
 
 // TestClassifyPrompt pins ADR-0095 § 6's routine rule: in-sandbox reads, edits,
 // builds and tests are routine; remote git, GitHub, network, secrets,
@@ -178,6 +182,24 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "cat \\' .e?? \\'", false},
 		{"execute", "go test ./... # && rm -rf x", false},
 		{"execute", "git commit -m 'fix #12'", true},
+		// Sixth fresh review (2026-12-11): words bash sees that a quote-strip
+		// lost or split; redirects joining words.
+		{"execute", "go test -run '\"\"' -toolexec=./x ./...", false},
+		{"execute", "go test -run \"''\" -exec=./x", false},
+		{"execute", "go test -run \u00a0 -toolexec=./x", false},
+		{"execute", "rg -e '\"\"' --pre=./x foo", false},
+		{"execute", "pytest -k '\"\"' -pevil", false},
+		{"execute", "git commit -m '\"\"' --amend", false},
+		{"execute", "go test -run '\"\"' -mod=mod", false},
+		{"execute", "go test -run x 2>&1 -toolexec=y ./...", false},
+		{"execute", "go test\v-toolexec=y", false},
+		{"execute", "cat 'go.mod", false},
+		{"execute", "cat go.mod >out", false},
+		{"execute", "cat go.mod 2>/dev/null", true},
+		{"execute", "go test -run 'TestA TestB' ./...", true},
+		{"execute", "git diff HEAD~1", true},
+		{"execute", "ls ~/x", false},
+		{"execute", "cat a=~/x", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
 		{"execute", "gh pr create --draft --title x", false},
@@ -231,5 +253,53 @@ func TestMayOrchestratorAnswer(t *testing.T) {
 	}
 	if _, ok := ParseOrchestratorAnswers("some"); ok {
 		t.Error("ParseOrchestratorAnswers(some) accepted")
+	}
+}
+
+// TestLexShellMatchesBash: for every line lexShell accepts, its words are the
+// argv bash builds (printf stands in for each segment's command, so nothing
+// runs). Skipped when bash is absent.
+func TestLexShellMatchesBash(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not found")
+	}
+	for _, line := range []string{
+		`go test -run 'TestA TestB' ./...`,
+		`git commit -m "fix: a thing" -a`,
+		`grep -rn 'func .*Orch' internal 2>/dev/null`,
+		`go test ./... 2>&1`,
+		`find . -name '*.go' -type f`,
+		`git log --format='%h %s' -5`,
+		`ls -la	internal`,
+		`go test -run x"y"'z' ./...`,
+		`git diff HEAD~1`,
+		`[ -f go.mod ]`,
+		`echo "it's" 'say "hi"'`,
+	} {
+		segs, why := lexShell(line)
+		if why != "" {
+			t.Errorf("lexShell(%q) refused: %s", line, why)
+			continue
+		}
+		if len(segs) != 1 {
+			t.Fatalf("lexShell(%q) = %d segments, want 1", line, len(segs))
+		}
+		// Replace the command word with printf, keeping the rest of the line
+		// verbatim (the first word never needs quoting in these lines).
+		head := segs[0][0]
+		script := `printf '%s\0' ` + strings.TrimPrefix(line, head)
+		if head == "[" {
+			script = `printf '%s\0' ` + strings.TrimPrefix(line, "[")
+		}
+		out, err := exec.Command(bash, "--norc", "--noprofile", "-c", script).Output()
+		if err != nil {
+			t.Fatalf("bash %q: %v", script, err)
+		}
+		got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+		want := segs[0][1:]
+		if strings.Join(got, "\x01") != strings.Join(want, "\x01") {
+			t.Errorf("%q: bash argv %q, lexShell %q", line, got, want)
+		}
 	}
 }

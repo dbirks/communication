@@ -25,6 +25,8 @@ func TestPermissionPromptUsesRawInputCommand(t *testing.T) {
 		{"description title", "Run the tests", map[string]any{"command": "rm -rf ."}, "rm -rf ."},
 		{"argv with bash -lc", "go test ./...", map[string]any{"command": []any{"bash", "-lc", "git push"}}, "git push"},
 		{"no raw input", "go test ./...", nil, "go test ./..."},
+		{"relative bash", "go version", map[string]any{"command": []any{"./bash", "-c", "go version"}}, "./bash -c 'go version'"},
+		{"argv with empty element", "go test", map[string]any{"command": []any{"go", "test", "-run", "", "-toolexec=./x"}}, "go test -run '' -toolexec=./x"},
 	} {
 		if got := permissionPrompt(mk(tc.title, tc.raw)).Title; got != tc.want {
 			t.Errorf("%s: title = %q, want %q", tc.name, got, tc.want)

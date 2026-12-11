@@ -898,12 +898,34 @@ func rawInputCommand(raw any) string {
 			}
 			parts = append(parts, sx)
 		}
-		if len(parts) == 3 && (parts[0] == "bash" || parts[0] == "sh" || strings.HasSuffix(parts[0], "/bash") || strings.HasSuffix(parts[0], "/sh")) && strings.HasPrefix(parts[1], "-") && strings.Contains(parts[1], "c") {
+		// Only a real shell's -c form carries its command as one string.
+		if len(parts) == 3 && trustedShells[parts[0]] && (parts[1] == "-c" || parts[1] == "-lc") {
 			return strings.TrimSpace(parts[2])
+		}
+		// Otherwise each element is shell-quoted, so an empty or spaced
+		// element stays one word to the classifier, as it is to exec.
+		for i, a := range parts {
+			parts[i] = shellQuote(a)
 		}
 		return strings.Join(parts, " ")
 	}
 	return ""
+}
+
+// trustedShells are the shells whose `-c` argument is the command itself;
+// a relative or other path named bash is not one of them.
+var trustedShells = map[string]bool{
+	"bash": true, "sh": true, "/bin/bash": true, "/bin/sh": true, "/usr/bin/bash": true, "/usr/bin/sh": true,
+}
+
+// shellQuote quotes one argv element for display and classification: safe
+// characters stay bare, anything else is single-quoted (an embedded single
+// quote becomes '\” which the classifier refuses as an escape).
+func shellQuote(a string) string {
+	if a != "" && strings.Trim(a, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:,+@%") == "" {
+		return a
+	}
+	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 }
 
 func findOptionID(options []acp.PermissionOption, id acp.PermissionOptionId) (acp.PermissionOptionId, bool) {

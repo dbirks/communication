@@ -168,6 +168,13 @@ plan. This section replaces anything it contradicts above.
       glob look quoted; `#` hides the rest of the line). An execute prompt whose adapter title differs from the
       command in the tool call's `rawInput` is titled with that command (string, or the last element of a
       `sh -c` argv), so the classifier and a person judge what will run, not the adapter's description.
+    - Sixth fresh review: quote-stripping and whitespace splitting did not reproduce bash's words (`'""'`
+      vanished, NBSP split, `2>&1` removal joined neighbours). The classifier now lexes the line itself
+      (`lexShell`): single and double quotes joined into words, only space and tab separating, the benign
+      redirections as dropped tokens; it refuses other whitespace and control characters, unterminated quotes,
+      words empty after unquoting, unquoted globs, braces, tilde expansion and `#`, any other redirection, and
+      a trailing operator. A test compares its argv with real bash's. rawInput argv is taken as a command only
+      for `bash`/`sh` at their system paths with `-c`/`-lc`; other argv is shell-quoted element by element.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,
