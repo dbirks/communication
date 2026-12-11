@@ -112,7 +112,10 @@ plan. This section replaces anything it contradicts above.
    (`mcp__communication__*`) unless the session pre-authorizes it. We do not pre-authorize in v1, so a Claude
    orchestrator's tool calls surface as permission prompts the owner answers in the orchestrator chat itself.
    Pi uses the CLI through its bash tool and has no prompting mode, so it never raises these.
-9. **Pi and MCP.** pi-acp 0.0.34–0.0.36 advertises `mcpCapabilities.http = false` and stores ACP `mcpServers`
+9. **No project secrets.** An orchestrator's unit skips secret materialization (`UnitRequest.NoProjectSecrets`):
+   it coordinates other chats and never needs the project's secrets, so it never holds them. Observed reason:
+   the first production orchestrator turn failed materializing the project's `GH_TOKEN` binding.
+10. **Pi and MCP.** pi-acp 0.0.34–0.0.36 advertises `mcpCapabilities.http = false` and stores ACP `mcpServers`
    without wiring them to pi (its README says so), so a pi orchestrator gets only the CLI. pi itself loads MCP
    servers from `~/.pi/agent/mcp.json` (headers may read a file), which is a later option if the CLI proves
    insufficient. Source: research notes of 2026-12-11 against the npm tarballs.

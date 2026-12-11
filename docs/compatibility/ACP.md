@@ -113,3 +113,14 @@ Image `communication-worker:dev` (worker/Dockerfile: golang:1.27.3-trixie build,
 - The copied-interactive-login path is **measured failing** for server launches: the worker's `CLAUDE_CONFIG_DIR` seeded from a copy of the owner's `~/.claude/.credentials.json` produced `{"code":-32000,"message":"Authentication required"}` on the home cluster — the access token expires in hours and the refresh token is rotated by the owner's local sessions, so a copied login cannot stay valid on a server.
 - Claude Code's long-lived headless credential is `claude setup-token` (value prefix `sk-ant-oat`), which Claude Code reads from the environment variable `CLAUDE_CODE_OAUTH_TOKEN`. The worker now takes the token from a FILE (`COMMUNICATION_CLAUDE_OAUTH_TOKEN_FILE`, e.g. a mounted Secret key), reads it at each launch, and hands it to the claude launcher through the sandbox launcher's process environment (nono 0.80.0 inherits its own process environment into the sandboxed child — measured, see ADR-0040 Verification) — never argv (nono's audit journal records argv verbatim), never a log or event field. `CLAUDE_CONFIG_DIR` is unchanged: a writable config directory is still required for agent state. The alternatives rejected (copied interactive login, `ANTHROPIC_API_KEY`, env-in-argv) and the ADR-0019 D4 caveat (still a shared owner credential, not isolation) are recorded in ADR-0040.
 
+
+## Project orchestrator session tools (ADR-0095, observed 2026-12-11)
+
+Only what was observed. "CLI" is `communication sessions` run by the agent through its own shell tool with the
+session-lived token file under `$HOME/.communication/`; "MCP" is the `communication` HTTP MCP server passed on
+`session/new` when the agent advertises `mcpCapabilities.http`.
+
+| Orchestrator agent | Where | CLI | MCP | Evidence |
+|---|---|---|---|---|
+| pi 1.5.2 via `pi-acp@0.0.34` | kind (kubernetes launcher, nono allowlist, stub LLM) | PASS — `communication sessions --json list` exited 0 from the sandbox over plain HTTP to serve's Service; listed the project's chat and not the orchestrator; no `cot_` in the worker log | not offered — pi-acp advertises `mcpCapabilities.http: false` and does not forward `mcpServers` (its README) | [kind run 48840843146](https://github.com/dbirks/communication/actions/runs/48840843146) on b1e6e9c |
+| Claude Code ACP adapter | — | not observed | not observed (adapter advertises http MCP; each MCP tool call would be a permission prompt) | — |

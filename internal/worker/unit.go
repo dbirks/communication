@@ -192,6 +192,10 @@ type UnitRequest struct {
 	// COMMUNICATION_ORCHESTRATOR_URL and serve's host. Never a credential.
 	ExtraEnv         []string
 	ExtraEgressHosts []string
+	// NoProjectSecrets (ADR-0095) skips secret materialization: a project
+	// orchestrator coordinates other chats and never needs the project's
+	// secrets, so it never holds them (least privilege).
+	NoProjectSecrets bool
 	OrganizationID   string
 	ProjectID        string
 	ConversationID   string
@@ -1018,7 +1022,7 @@ func (u *Unit) stageAPM(ctx context.Context, req UnitRequest) error {
 
 // materializeSecrets is contract § 4.2 step 3.
 func (u *Unit) materializeSecrets(ctx context.Context, req UnitRequest) error {
-	if u.svc.Secrets == nil {
+	if u.svc.Secrets == nil || req.NoProjectSecrets {
 		return nil
 	}
 	var extra []string

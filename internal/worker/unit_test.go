@@ -845,3 +845,27 @@ func TestUnitEnvMountSentinelUnsandboxedStaysInExecEnv(t *testing.T) {
 		t.Fatalf("the env-delivered secret value reached the plan argv: %q", argv)
 	}
 }
+
+// TestUnitNoProjectSecretsSkipsMaterialization is ADR-0095's least-privilege
+// rule: an orchestrator's unit never asks for the project's secrets, so even a
+// secret store that would refuse (production's bad_shape) cannot fail it.
+func TestUnitNoProjectSecretsSkipsMaterialization(t *testing.T) {
+	fx := newUnitFixture(t)
+	fx.svc.Secrets = &secretsStub{err: errors.New("secret materialization refused (bad_shape)")}
+
+	req := fx.request()
+	if _, err := fx.svc.Prepare(context.Background(), req); err == nil {
+		t.Fatal("control: an ordinary unit must hit the refusing secret store")
+	}
+	fx2 := newUnitFixture(t)
+	fx2.svc.Secrets = &secretsStub{err: errors.New("secret materialization refused (bad_shape)")}
+	req2 := fx2.request()
+	req2.NoProjectSecrets = true
+	unit, err := fx2.svc.Prepare(context.Background(), req2)
+	if err != nil {
+		t.Fatalf("an orchestrator unit asked for secrets: %v", err)
+	}
+	if _, err := unit.Cleanup(context.Background()); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+}

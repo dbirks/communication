@@ -78,7 +78,7 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 		return nil, err
 	}
 	unit, prepErr := svc.Prepare(ctx, UnitRequest{
-		ExtraEnv: orchEnv, ExtraEgressHosts: orchEgress,
+		ExtraEnv: orchEnv, ExtraEgressHosts: orchEgress, NoProjectSecrets: c.isOrchestrator(),
 		OrganizationID: c.OrganizationID, ProjectID: c.ProjectID,
 		ConversationID: c.ConversationID, TurnID: c.TurnID, WorkerID: c.WorkerID,
 		Axes: axes, LauncherID: c.LauncherID, FencingToken: c.FencingToken,
