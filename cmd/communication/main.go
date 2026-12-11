@@ -36,6 +36,8 @@ modes:
             environment and print the result as one JSON line:
             env-prepare --repo <dir> [--override auto|none|<kind>] [--timeout 15m]
             (ADR-0093)
+  sessions  (inside an orchestrator session) list, read, send to, start, wait on
+            and answer the project's sessions (ADR-0095); "sessions help"
   version   print the binary version
   help      show this help
 `
@@ -80,6 +82,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runPodExec(args[1:], stdout, stderr)
 	case "env-prepare":
 		return runEnvPrepare(args[1:], stdout, stderr)
+	case "sessions":
+		return runSessions(args[1:], stdout, stderr)
 	case "acp-echo":
 		// Deliberately absent from the usage text above: it is not a run mode, it is
 		// the ACP peer the Kubernetes launcher's spike S2 needs, and it refuses to
