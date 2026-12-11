@@ -563,3 +563,44 @@ func TestDecidePermissionByPolicy(t *testing.T) {
 		t.Fatalf("rejected for the wrong reason: %v", err)
 	}
 }
+
+// TestTurnsClaimKindFilter is ADR-0095's two-loop split: a store limited to
+// one conversation kind never claims the other's turns, and an unlimited store
+// claims both (the worker without COMMUNICATION_ORCHESTRATOR_URL).
+func TestTurnsClaimKindFilter(t *testing.T) {
+	pool, f := trnSetup(t)
+	ctx := testCtx(t)
+	orchConv := migM2Conversation(t, ctx, pool, f.ProjectID, f.UserID, f.ProfileID, "trn-orch "+fmt.Sprint(time.Now().UnixNano()))
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orchConv); err != nil {
+		t.Fatalf("mark orchestrator: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		for _, q := range []string{
+			"DELETE FROM domain_events WHERE conversation_id = $1",
+			"DELETE FROM conversation_turns WHERE conversation_id = $1",
+		} {
+			_, _ = pool.Exec(bg, q, orchConv)
+		}
+	})
+	chatTurn := f.queueTurn(t, "chat prompt")
+	var orchTurn string
+	if err := pool.QueryRow(ctx, `INSERT INTO conversation_turns (conversation_id, prompt, submitted_by)
+		VALUES ($1, 'orchestrator prompt', $2) RETURNING id::text`, orchConv, f.UserID).Scan(&orchTurn); err != nil {
+		t.Fatalf("queue orchestrator turn: %v", err)
+	}
+
+	orchStore := &TurnStore{Pool: pool, Kind: "orchestrator"}
+	c, ok, err := orchStore.ClaimTurn(ctx, f.WorkerA)
+	if err != nil || !ok || c.TurnID != orchTurn || c.Kind != "orchestrator" {
+		t.Fatalf("orchestrator store claimed %+v ok=%v err=%v, want turn %s", c, ok, err, orchTurn)
+	}
+	if c, ok, err := orchStore.ClaimTurn(ctx, f.WorkerA); err != nil || ok {
+		t.Fatalf("orchestrator store claimed a chat turn: %s ok=%v err=%v", c.TurnID, ok, err)
+	}
+	chatStore := &TurnStore{Pool: pool, Kind: "chat"}
+	c, ok, err = chatStore.ClaimTurn(ctx, f.WorkerB)
+	if err != nil || !ok || c.TurnID != chatTurn || c.Kind != "chat" {
+		t.Fatalf("chat store claimed %+v ok=%v err=%v, want turn %s", c, ok, err, chatTurn)
+	}
+}

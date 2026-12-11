@@ -30,6 +30,12 @@ import (
 type TurnStore struct {
 	Pool *pgxpool.Pool
 
+	// Kind limits ClaimTurn to conversations of one kind ("chat" or
+	// "orchestrator"); empty claims every kind. ADR-0095: a worker runs a
+	// second turn loop for orchestrator turns, because an orchestrator turn
+	// waits on chat turns, and one sequential loop would deadlock behind it.
+	Kind string
+
 	// LeaseTTL is the lease this store hands out at claim time; zero uses
 	// worker.DefaultLeaseTTL (30 s, ADR-0016 §3).
 	LeaseTTL time.Duration
@@ -68,6 +74,7 @@ const trnClaimSQL = `
 		WHERE t2.status = 'queued'
 		  AND c.status <> 'archived'
 		  AND (b.worker_id IS NULL OR b.worker_id = $1::uuid)
+		  AND ($3::text = '' OR c.kind = $3::text)
 		ORDER BY t2.created_at, t2.id
 		FOR UPDATE OF t2 SKIP LOCKED
 		LIMIT 1
@@ -90,7 +97,7 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		conversation string
 		owner        string
 	)
-	err := s.Pool.QueryRow(ctx, trnClaimSQL, workerID, ttl.Seconds()).
+	err := s.Pool.QueryRow(ctx, trnClaimSQL, workerID, ttl.Seconds(), s.Kind).
 		Scan(&turnID, &conversation, &owner, &c.FencingToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return worker.Claim{}, false, nil

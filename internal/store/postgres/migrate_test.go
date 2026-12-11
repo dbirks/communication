@@ -606,7 +606,8 @@ func TestMembershipRoleCheckRejectsOwner(t *testing.T) {
 // FOR UPDATE SKIP LOCKED, conversation affinity through the live ACP binding,
 // and a fencing token drawn from the sequence at claim time. It lives here as
 // much to be read as to be exercised — if this shape changes, the ADR and the
-// worker change together.
+// worker change together. ADR-0095 added the optional conversation-kind
+// filter ($3, empty = every kind) for the worker's orchestrator turn loop.
 const migClaimSQL = `
 	UPDATE conversation_turns t
 	SET status = 'leased',
@@ -622,6 +623,7 @@ const migClaimSQL = `
 		WHERE t2.status = 'queued'
 		  AND c.status <> 'archived'
 		  AND (b.worker_id IS NULL OR b.worker_id = $1::uuid)
+		  AND ($3::text = '' OR c.kind = $3::text)
 		ORDER BY t2.created_at, t2.id
 		FOR UPDATE OF t2 SKIP LOCKED
 		LIMIT 1
@@ -1076,7 +1078,7 @@ func TestMigrate0003ClaimQuery(t *testing.T) {
 	}
 	claim := func(worker string) (claimed, bool) {
 		var c claimed
-		err := pool.QueryRow(ctx, migClaimSQL, worker, 30).
+		err := pool.QueryRow(ctx, migClaimSQL, worker, 30, "").
 			Scan(&c.turn, &c.conv, &c.worker, &c.token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return claimed{}, false

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -600,31 +601,46 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		log.Error("invalid chat session idle timeout", slog.String("error", err.Error()))
 		return 2
 	}
-	loop, err := worker.NewTurnLoop(
-		worker.TurnConfig{AskModeID: acpAskModeID, SessionIdle: sessionIdle},
-		&postgres.TurnStore{Pool: pool},
-		&acp.Factory{
-			Runtime: &acp.Runtime{Logger: log, Transporter: opts.agentTransporter},
-			// RequirePlan is the enforcement axis: with it set, a session whose
-			// context carries no verified launch plan is refused by the factory
-			// rather than quietly exec'd unsandboxed. There is no path from a
-			// sandbox refusal to an exec in `required` mode (ADR-0019 D6), and an
-			// interface-level guarantee beats a convention about call order.
-			RequirePlan: opts.sandboxEnforcement == domain.EnforceRequired,
-		},
-		&worker.Workspace{Root: opts.workspaceRoot, AllowFileGitURLs: opts.allowFileGitURLs},
-		w.ID,
-		worker.WithTurnLogger(log),
-		worker.WithJournalWake(wakes.Watch),
-		worker.WithUnits(units),
-		// ADR-0095: project orchestrator sessions get the session tools when
-		// the worker knows serve's address as agent sandboxes reach it.
-		worker.WithOrchestrator(worker.OrchestratorConfig{
-			URL:    strings.TrimSpace(os.Getenv("COMMUNICATION_ORCHESTRATOR_URL")),
-			Tokens: workerOrchTokens{s: &postgres.OrchestratorTokenStore{Pool: pool}},
-			MCP:    os.Getenv("COMMUNICATION_ORCHESTRATOR_MCP") != "off",
-		}),
-	)
+	// ADR-0095: an orchestrator turn waits on chat turns, and the turn loop
+	// runs one turn at a time, so orchestrator turns get a loop of their own.
+	// Without COMMUNICATION_ORCHESTRATOR_URL the main loop claims every kind
+	// and refuses orchestrator turns with a sentence naming the variable.
+	orchURL := strings.TrimSpace(os.Getenv("COMMUNICATION_ORCHESTRATOR_URL"))
+	orchCfg := worker.OrchestratorConfig{
+		URL:    orchURL,
+		Tokens: workerOrchTokens{s: &postgres.OrchestratorTokenStore{Pool: pool}},
+		MCP:    os.Getenv("COMMUNICATION_ORCHESTRATOR_MCP") != "off",
+	}
+	mainKind := ""
+	if orchURL != "" {
+		mainKind = "chat"
+	}
+	newTurnLoop := func(kind string) (*worker.TurnLoop, error) {
+		return worker.NewTurnLoop(
+			worker.TurnConfig{AskModeID: acpAskModeID, SessionIdle: sessionIdle},
+			&postgres.TurnStore{Pool: pool, Kind: kind},
+			&acp.Factory{
+				Runtime: &acp.Runtime{Logger: log, Transporter: opts.agentTransporter},
+				// RequirePlan is the enforcement axis: with it set, a session whose
+				// context carries no verified launch plan is refused by the factory
+				// rather than quietly exec'd unsandboxed. There is no path from a
+				// sandbox refusal to an exec in `required` mode (ADR-0019 D6), and an
+				// interface-level guarantee beats a convention about call order.
+				RequirePlan: opts.sandboxEnforcement == domain.EnforceRequired,
+			},
+			&worker.Workspace{Root: opts.workspaceRoot, AllowFileGitURLs: opts.allowFileGitURLs},
+			w.ID,
+			worker.WithTurnLogger(log.With(slog.String("turn_loop", cmp.Or(kind, "all")))),
+			worker.WithJournalWake(wakes.Watch),
+			worker.WithUnits(units),
+			worker.WithOrchestrator(orchCfg),
+		)
+	}
+	loop, err := newTurnLoop(mainKind)
+	var orchLoop *worker.TurnLoop
+	if err == nil && orchURL != "" {
+		orchLoop, err = newTurnLoop("orchestrator")
+	}
 	if err != nil {
 		stop()
 		log.Error("invalid turn loop configuration", slog.String("error", err.Error()))
@@ -876,12 +892,23 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 				}).Run(ctx)
 			}
 		}
+		if orchLoop != nil {
+			go func() {
+				if err := orchLoop.Start(ctx); err != nil {
+					log.Warn("orchestrator turn loop stopped", slog.String("error", err.Error()))
+				}
+			}()
+		}
 		if err := loop.Start(ctx); err != nil {
 			log.Warn("turn loop stopped", slog.String("error", err.Error()))
 		}
 	}
 	w.Drain = func(ctx context.Context) error {
-		return errors.Join(loop.Drain(ctx), attemptLoop.Drain(ctx), apmLockLoop.Drain(ctx), agentLoginLoop.Drain(ctx))
+		var orchDrain error
+		if orchLoop != nil {
+			orchDrain = orchLoop.Drain(ctx)
+		}
+		return errors.Join(loop.Drain(ctx), orchDrain, attemptLoop.Drain(ctx), apmLockLoop.Drain(ctx), agentLoginLoop.Drain(ctx))
 	}
 
 	log.Info("worker starting",

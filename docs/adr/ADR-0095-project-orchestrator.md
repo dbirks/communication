@@ -115,7 +115,13 @@ plan. This section replaces anything it contradicts above.
 9. **No project secrets.** An orchestrator's unit skips secret materialization (`UnitRequest.NoProjectSecrets`):
    it coordinates other chats and never needs the project's secrets, so it never holds them. Observed reason:
    the first production orchestrator turn failed materializing the project's `GH_TOKEN` binding.
-10. **Pi and MCP.** pi-acp 0.0.34–0.0.36 advertises `mcpCapabilities.http = false` and stores ACP `mcpServers`
+10. **A turn loop of its own.** The worker's chat turn loop runs one turn at a time, and an orchestrator turn
+    waits (`sessions wait`) on chat turns it started: on one loop the chat turn queues behind the orchestrator
+    and the two deadlock (observed in production 2026-12-11). With `COMMUNICATION_ORCHESTRATOR_URL` set, the
+    worker runs a second turn loop whose claims are limited to `kind = 'orchestrator'` conversations and the main
+    loop claims only `kind = 'chat'`; the ADR-0016 claim statement gains that optional kind filter (empty = every
+    kind) and is otherwise unchanged.
+11. **Pi and MCP.** pi-acp 0.0.34–0.0.36 advertises `mcpCapabilities.http = false` and stores ACP `mcpServers`
    without wiring them to pi (its README says so), so a pi orchestrator gets only the CLI. pi itself loads MCP
    servers from `~/.pi/agent/mcp.json` (headers may read a file), which is a later option if the CLI proves
    insufficient. Source: research notes of 2026-12-11 against the npm tarballs.
