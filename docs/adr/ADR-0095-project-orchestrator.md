@@ -152,6 +152,13 @@ plan. This section replaces anything it contradicts above.
       separator-only or `...`-truncated title is not routine. Residual, accepted: `go test` fetches modules a
       `go.mod` already names, through the sandbox's egress allowlist — the allowlist, not the classifier, bounds
       what the network can reach.
+    - Third fresh review: the orchestrator may choose only `allow_once` or `reject_once` at every level — an
+      "always" option persists a rule in the agent's own configuration (claude-agent-acp writes
+      `.claude/settings.local.json`) and ends prompting for later commands. Only an orchestrator's creator may
+      write to it (post, take control, answer, cancel): it acts with the creator's token, so anyone else
+      driving it would act with the creator's authority. Agent instruction and hook files (`CLAUDE.md`,
+      `AGENTS.md`, `.mcp.json`, `.husky/`, `.cargo/`, `.env*`, `.pgpass`) joined the sensitive paths, and a
+      file prompt that names no file is not routine.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -134,14 +134,15 @@ var neverRoutine = regexp.MustCompile(
 // blanket permission), git internals and hooks, credentials, the home
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
-	`(?i)(^|[\s/'"=:(])\.(claude|codex|pi|gemini|cursor|vscode|git|github|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|git-credentials|env)\b|` +
+	`(?i)(^|[\s/'"=:(` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git|github|husky|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)\.md\b|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
 // benignRedirect is the redirection a routine command may carry: merging
 // stderr into stdout, or discarding output. Every other `<` or `>` writes or
 // reads a file the head check never sees.
-var benignRedirect = regexp.MustCompile(`\s*(?:[12]?>&[12]|&>\s*/dev/null|[12]?>\s*/dev/null)`)
+var benignRedirect = regexp.MustCompile(`\s*(?:[12]?>&[12]|&>\s*/dev/null|[12]?>\s*/dev/null)(?:\s|$)`)
 
 // Separators between command segments; every segment must be routine. A
 // single `&` (background) separates too.
@@ -185,7 +186,9 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		if m := sensitivePath.FindString(title); m != "" {
 			return PromptClass{Reason: "the " + kind + " touches " + strings.TrimSpace(m) + ", which is never routine"}
 		}
-		if strings.TrimSpace(title) == "" {
+		// A file prompt must name its file: the verb alone ("Edit", when the
+		// adapter had no path) hides what it touches.
+		if f := strings.Fields(title); len(f) == 0 || (len(f) == 1 && !strings.ContainsAny(f[0], "/.")) {
 			return PromptClass{Reason: "a " + kind + " prompt without a path is not routine"}
 		}
 		return PromptClass{Routine: true}

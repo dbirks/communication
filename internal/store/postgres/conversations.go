@@ -2893,6 +2893,13 @@ func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationI
 			if kind == "orchestrator" || conversationID == orch.ConversationID {
 				return fmt.Errorf("%w: an orchestrator session is never a target", ErrOrchestratorAnswerRefused)
 			}
+			// Only one-shot answers: an "always" option persists a rule in
+			// the agent's own configuration (claude-agent-acp writes
+			// .claude/settings.local.json), after which later commands never
+			// prompt and the answer level stops applying.
+			if kind := cnvOptionKind(p.Options, optionID); kind != "allow_once" && kind != "reject_once" {
+				return fmt.Errorf("%w: the orchestrator may choose only a one-time answer (allow once or reject once), not %q", ErrOrchestratorAnswerRefused, kind)
+			}
 			lvl, _ := domain.ParseOrchestratorAnswers(level)
 			if ok, why := domain.MayOrchestratorAnswer(lvl, p.ToolKind, p.ToolTitle); !ok {
 				return fmt.Errorf("%w: %s", ErrOrchestratorAnswerRefused, why)
@@ -2968,6 +2975,17 @@ func cnvOffersOption(options []events.PermissionOption, optionID string) bool {
 	return false
 }
 
+// cnvOptionKind is the ACP kind of the offered option with this id ("" when
+// it is not offered).
+func cnvOptionKind(options []events.PermissionOption, optionID string) string {
+	for _, o := range options {
+		if o.OptionID == optionID {
+			return o.Kind
+		}
+	}
+	return ""
+}
+
 // RecordConversationDenied writes the audit_events row every refused
 // conversation attempt leaves behind (ADR-0014 §3, ADR-0016 Security). The
 // project is resolved without authorizing it: audit is server-side bookkeeping
@@ -3013,6 +3031,12 @@ func cnvWritableConversation(ctx context.Context, tx pgx.Tx, c Caller, conversat
 		return CnvConversation{}, "", "", fmt.Errorf("postgres: get conversation for write: %w", err)
 	}
 	if !cnvMayWrite(c.IsOrgAdmin, authz.Role(chat.MyRole)) {
+		return CnvConversation{}, "", "", ErrConversationForbidden
+	}
+	// ADR-0095: an orchestrator acts with its creator's token, so only its
+	// creator may drive it (post, take control, answer, cancel) — anyone else
+	// would be acting with the creator's authority.
+	if chat.Kind == "orchestrator" && chat.CreatedBy != c.UserID {
 		return CnvConversation{}, "", "", ErrConversationForbidden
 	}
 	return chat, chat.ProjectID, chat.OrganizationID, nil

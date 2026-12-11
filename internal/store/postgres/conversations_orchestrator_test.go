@@ -87,6 +87,27 @@ func TestDecidePermissionAsOrchestrator(t *testing.T) {
 		t.Errorf("routine git push: err = %v, want ErrOrchestratorAnswerRefused", err)
 	}
 
+	// An "always" option is refused at every level: it would persist a rule
+	// in the agent's configuration and end prompting for later commands.
+	setLevel("all")
+	chatA, reqA := ask("execute", "go test ./...")
+	f.exec(t, `UPDATE permission_requests SET options = options || '[{"option_id":"allow-with-updates","label":"Yes, and don''t ask again","kind":"allow_always"}]'::jsonb WHERE id = $1::uuid`, reqA)
+	if _, err := f.store.DecidePermissionAsOrchestrator(ctx, f.caller(f.alice), decider, chatA, reqA, "allow-with-updates"); !errors.Is(err, ErrOrchestratorAnswerRefused) {
+		t.Errorf("allow_always: err = %v, want ErrOrchestratorAnswerRefused", err)
+	}
+	if _, err := f.store.DecidePermissionAsOrchestrator(ctx, f.caller(f.alice), decider, chatA, reqA, "reject_once"); err != nil {
+		t.Errorf("reject_once: %v", err)
+	}
+
+	// Another member cannot drive alice's orchestrator (it acts with her
+	// token): posting and taking control are forbidden.
+	if _, err := f.store.PostMessage(ctx, f.caller(f.bob), orch.ID, "do something"); !errors.Is(err, ErrConversationForbidden) {
+		t.Errorf("bob posts to alice's orchestrator: err = %v, want ErrConversationForbidden", err)
+	}
+	if _, err := f.store.TakeControl(ctx, f.caller(f.bob), orch.ID, orch.Control.Version); !errors.Is(err, ErrConversationForbidden) {
+		t.Errorf("bob takes control of alice's orchestrator: err = %v, want ErrConversationForbidden", err)
+	}
+
 	// all: the push is answered.
 	setLevel("all")
 	if _, err := f.store.DecidePermissionAsOrchestrator(ctx, f.caller(f.alice), decider, chat2, req2, "allow_once"); err != nil {

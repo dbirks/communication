@@ -24,6 +24,7 @@ Every tool is one shell command beginning `communication sessions`. Add `--json`
 - `communication sessions prompts ID` — the prompts that session waits on, with option ids.
   Example: `communication sessions prompts s-17`
 - `communication sessions answer ID PROMPT_ID OPTION_ID` — answer one prompt; the repository's level decides.
+  Only one-time options are accepted (allow once, reject once); "always" options are refused.
   Example: `communication sessions answer s-17 p-3 allow_once`
 
 ## The loop
