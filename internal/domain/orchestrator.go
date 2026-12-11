@@ -79,12 +79,26 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		return PromptClass{Reason: "tool kind " + quoteOrNone(kind) + " is not routine"}
 	}
 	cmd := strings.TrimSpace(title)
+	// Some adapter versions title a shell prompt as the command in one pair of
+	// backticks; unwrap that pair (only when no other backtick is inside) and
+	// classify the command itself. Substitution inside it is refused below.
+	if len(cmd) >= 2 && strings.HasPrefix(cmd, "`") && strings.HasSuffix(cmd, "`") &&
+		!strings.Contains(cmd[1:len(cmd)-1], "`") {
+		cmd = strings.TrimSpace(cmd[1 : len(cmd)-1])
+	}
 	if cmd == "" {
 		return PromptClass{Reason: "an execute prompt without a command is not routine"}
 	}
 	// A title cut short ("…") hides the rest of the command: unclassifiable.
 	if strings.HasSuffix(cmd, "…") {
 		return PromptClass{Reason: "the command is truncated, so it cannot be checked"}
+	}
+	// Command and process substitution run a second command the head check
+	// never sees (`echo $(rm file)`): not classifiable, so not routine.
+	for _, sub := range []string{"$(", "<(", ">(", "`"} {
+		if strings.Contains(cmd, sub) {
+			return PromptClass{Reason: "the command uses " + sub + " substitution, which cannot be checked"}
+		}
 	}
 	if m := neverRoutine.FindString(cmd); m != "" {
 		return PromptClass{Reason: "the command uses " + strings.TrimSpace(m) + ", which is never routine"}
