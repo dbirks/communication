@@ -1,8 +1,9 @@
 # ADR-0095 — A project orchestrator: an ACP session that drives the project's other sessions
 
-- **Date:** 2026-12-10
+- **Date:** 2026-12-10 (implementation notes 2026-12-11)
 - **Status:** Proposed (owner brief 2026-12-10; decisions D1–D4 on plan page `orchestrator.html` default to the
-  recommended options below until the owner changes them)
+  recommended options below until the owner changes them). The build landed in commits `8802901`…`ab516f5`
+  (2026-12-11); see "Implementation notes" below for what was actually built and what still lacks proof.
 - **Owners:** David (owner), implementation orchestrator
 - **Related:** ADR-0039 (permission verdicts, `decided_by_kind`), ADR-0035 (egress allowlist through nono's proxy),
   ADR-0067 (conversation repository), ADR-0069 (`autonomous_within_sandbox` for never-asks launchers), ADR-0082 and
@@ -70,6 +71,52 @@ Option A.
    owner may, including ones people started. It may not start or message an orchestrator conversation (no
    recursion), and sessions it starts never receive the session tools.
 
+## Implementation notes (2026-12-11)
+
+The decision above is unchanged, with these amendments and additions where what was built differs from the
+plan. This section replaces anything it contradicts above.
+
+1. **Token lifetime is the live session, not one turn (§ 4 amended).** An MCP server's `Authorization` header is
+   fixed at `session/new`, so a per-turn token cannot survive the session. The worker therefore mints one token
+   when the orchestrator's session starts (TTL 12h, `DefaultOrchestratorTokenTTL`), writes it to
+   `$HOME/.communication/orchestrator-token` (directory 0700, file 0400) and revokes it when the session closes
+   (idle reap, failed launch, drain). `migration 00039` does not touch tokens; `orchestrator_tokens.expires_at`
+   bounds the live session, not a turn lease. The resolver also refuses tokens of archived conversations and of
+   conversations that are no longer `kind = 'orchestrator'`.
+2. **Workspace (§ 1 amended).** The orchestrator's sandbox gets read-only clones of the project's repositories:
+   a workspace is what makes a sandbox, and reading the code it coordinates is useful. A project with no
+   repositories cannot host an orchestrator yet (the worker refuses the turn without a sandboxed workspace) — a
+   known limitation.
+3. **Worker configuration (§ 5 elaborated).** `COMMUNICATION_ORCHESTRATOR_URL` names serve's address as agent
+   sandboxes reach it; its bare host is added to the sandbox egress allowlist; the environment carries only the
+   URL (the CLI and MCP default to the token file under HOME). `COMMUNICATION_ORCHESTRATOR_MCP=off` disables the
+   MCP server for that worker. The worker refuses orchestrator turns it is not configured for.
+4. **Routes (§ 2 elaborated).** Browser side: `POST /api/v1/projects/{projectId}/orchestrator` opens or creates
+   the caller's orchestrator (200 existing, 201 created, 409 `orchestrator_off` without a profile); project
+   `PATCH` sets `orchestrator_profile_id`; repository `PATCH` sets `orchestrator_answers`. Bearer side under
+   `/api/v1/orchestrator/`: `project`, `sessions` list/start/get/transcript/messages/wait and
+   `sessions/{id}/prompts/{requestId}` (answer), plus `POST /api/v1/orchestrator/mcp` — an MCP Streamable HTTP
+   server in JSON-response mode (no SSE, no batches; GET answers 405) whose eight tools dispatch through the
+   bearer routes themselves, so authorization is exactly the routes'.
+5. **Attribution (§ 3 elaborated).** Turns the orchestrator sends carry `submitted_via = 'orchestrator'` with
+   `submitted_by_conversation_id` (`migration 00039`, a CHECK in both directions that the two fields are set or unset
+   together); `conversation.message.user` carries both fields only for such turns. Answered prompts carry
+   `decided_by_kind = 'orchestrator'` with `decided_by_conversation_id` and the person in `decided_by`.
+   Control is unchanged: the person must control the target chat.
+6. **Busy sessions.** Sending to a session with an active turn is 409; the CLI and the MCP tell the agent to
+   `wait` first.
+7. **Mail and recursion.** Orchestrator turns never dispatch agent mail (`MailAllowed` is forced false for
+   `kind = 'orchestrator'` at claim time, ADR-0072 unchanged). Orchestrator conversations are never valid targets
+   of `send` or `answer`, and chats an orchestrator starts get no session tools.
+8. **Claude Code prompting.** Claude Code's adapter asks permission for each MCP tool call
+   (`mcp__communication__*`) unless the session pre-authorizes it. We do not pre-authorize in v1, so a Claude
+   orchestrator's tool calls surface as permission prompts the owner answers in the orchestrator chat itself.
+   Pi uses the CLI through its bash tool and has no prompting mode, so it never raises these.
+9. **Pi and MCP.** pi-acp 0.0.34–0.0.36 advertises `mcpCapabilities.http = false` and stores ACP `mcpServers`
+   without wiring them to pi (its README says so), so a pi orchestrator gets only the CLI. pi itself loads MCP
+   servers from `~/.pi/agent/mcp.json` (headers may read a file), which is a later option if the CLI proves
+   insufficient. Source: research notes of 2026-12-11 against the npm tarballs.
+
 ## Consequences
 - The owner can coordinate a project from one chat with any agent, including a local pi model.
 - The product gains its first agent-held API credential. Its blast radius is one project's sessions, bounded by
@@ -99,8 +146,15 @@ Option A.
   routine prompt in a `routine` repository, refused in an `off` one.
 - Production: the Communication project's orchestrator does the same; screenshots at 1280 and 390.
 - No PASS is claimed for MCP delivery or pi tool use until observed.
+- **Implementation status (2026-12-11):** the code above is built and covered by unit, Postgres and route tests
+  in the repository, but the kind-cluster and production rows above are still pending. Nothing here is verified
+  behaviour yet.
 
 ## Migration/rollback
-Additive: nullable `projects.orchestrator_profile_id`, `repositories.orchestrator_answers` default `off`,
-`conversations.kind` default `chat`, `decided_by_kind` value, token table. Rollback: clear the profile id (no orchestrator
-starts), revoke all orchestrator tokens; the columns can stay.
+Additive, in two migrations: `00038` (nullable `projects.orchestrator_profile_id`,
+`repositories.orchestrator_answers` default `off`, `conversations.kind` default `chat` with one open orchestrator
+per project and owner, `permission_requests.decided_by_conversation_id` plus the widened `decided_by_kind` and
+decision CHECKs, and the `orchestrator_tokens` table storing only SHA-256) and `00039`
+(`conversation_turns.submitted_by_conversation_id` with the two-way honesty CHECK, `submitted_via` gaining
+`orchestrator`). Rollback: clear the profile id (no orchestrator starts), revoke all orchestrator tokens; the
+columns can stay.
