@@ -365,7 +365,7 @@ export interface paths {
     head?: never;
     /**
      * Move a project setting — agent mail (ADR-0072) or the default agent (ADR-0086)
-     * @description The project has two mutable settings: `agent_mail_enabled` — the opt-in switch (default `false`) for chats in this project asking the agent of another repository in the project — and `default_agent_profile_id`, the project's default agent profile (ADR-0086), which is what the agent chip preselects for a chat started in the project. Each field is optional, but the body must name at least one of them: a body that names nothing is `400` with `code: invalid_request`, never a `200` for a request that changed nothing. A `default_agent_profile_id` must name an agent profile of this project's own organization, or be `null` to clear the default; any other id is `400` with `code: invalid_agent_profile`. Maintainer only. The write is optimistic against `version` (the token every project mutation already increments): a body naming a stale version is `409` and changes nothing, and one body that moves both settings bumps the version exactly once. A successful patch returns the fresh project with `version` incremented. A default-agent change appends the `project.default_agent.changed` journal row; moving only the mail switch appends none — that setting is read where it is enforced.
+     * @description The project has two mutable settings: `agent_mail_enabled` — the opt-in switch (default `false`) for chats in this project asking the agent of another repository in the project — and `default_agent_profile_id`, the project's default agent profile (ADR-0086), which is what the agent chip preselects for a chat started in the project. Each field is optional, but the body must name at least one of them: a body that names nothing is `400` with `code: invalid_request`, never a `200` for a request that changed nothing. A `default_agent_profile_id` must name an agent profile of this project's own organization, or be `null` to clear the default; any other id is `400` with `code: invalid_agent_profile`. Maintainer only. The write is optimistic against `version` (the token every project mutation already increments): a body naming a stale version is `409` and changes nothing, and one body that moves both settings bumps the version exactly once. A successful patch returns the fresh project with `version` incremented. A default-agent change appends the `project.default_agent.changed` journal row; an orchestrator-profile move that actually changes `orchestrator_profile_id` appends `project.orchestrator.changed` (ADR-0095 audit: the profile grant is auditable, old and new value named); moving only the mail switch, or naming the orchestrator profile the project already has, appends none — the mail setting is read where it is enforced.
      */
     patch: operations["patchProject"];
     trace?: never;
@@ -765,6 +765,14 @@ export interface paths {
      *       Its `payload` carries `project_id`, `repository_id`, `from` and `to`,
      *       every one a canonical override word (auto, none or one of the five
      *       kinds — never a null, the column is NOT NULL).
+     *     * ADR-0095 adds the two orchestrator audit rows, appended by the same
+     *       transaction that makes the move and only when the value actually
+     *       changes. `project.orchestrator.changed` carries `project_id`,
+     *       `previous_orchestrator_profile_id`, `orchestrator_profile_id`
+     *       (either id JSON `null` when there is none) and `actor_user_id`. Its
+     *       repository counterpart, `repository.orchestrator_answers.changed`,
+     *       carries `project_id`, `repository_id`, `repository_name`,
+     *       `previous`, `orchestrator_answers` and `actor_user_id`.
      *
      *     M3 adds the workspace, sandbox, secret and artifact vocabulary below
      *     (`docs/m3-contract.md` § 3, ADR-0017..0020). These are project-scoped and
@@ -3686,7 +3694,7 @@ export interface components {
         | "devenv"
         | "flake";
       /**
-       * @description Optional ADR-0095 answer level for the project orchestrator. Anything else is `422` with `code: invalid_orchestrator_answers`.
+       * @description Optional ADR-0095 answer level for the project orchestrator. Anything else is `422` with `code: invalid_orchestrator_answers`. A change appends the `repository.orchestrator_answers.changed` journal row (old and new level named).
        * @enum {string}
        */
       orchestrator_answers?: "off" | "routine" | "all";
@@ -3701,7 +3709,7 @@ export interface components {
       default_agent_profile_id?: string | null;
       /**
        * Format: uuid
-       * @description ADR-0095: the project orchestrator's agent profile; `null` turns the orchestrator off. A profile of another organization is `400` with `code: invalid_agent_profile`.
+       * @description ADR-0095: the project orchestrator's agent profile; `null` turns the orchestrator off. A profile of another organization is `400` with `code: invalid_agent_profile`. A move that actually changes the profile appends the `project.orchestrator.changed` journal row (old and new id named).
        */
       orchestrator_profile_id?: string | null;
       version: number;

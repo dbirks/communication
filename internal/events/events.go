@@ -149,6 +149,29 @@ const (
 	// word (auto, none, or one of the five kinds — the column is NOT NULL,
 	// so "from" is always an answer, never a null).
 	TypeRepositoryEnvironmentOverrideChanged = "repository.environment_override.changed"
+	// TypeProjectOrchestratorChanged is ADR-0095's audit row: a maintainer
+	// moved the project's orchestrator profile through
+	// PATCH /api/v1/projects/{projectId}. The move grants an agent authority
+	// over the project's sessions, so it is auditable exactly the way
+	// TypeProjectDefaultAgentChanged is: the row names the old and the new
+	// value, appended in the same transaction as the move, and a body that
+	// names the profile the project already has moves nothing and appends
+	// nothing. The payload carries project_id, the two profile ids (*string,
+	// JSON null on the side that is absent — "the orchestrator was cleared")
+	// and the human who moved it (actor_user_id, the envelope's actor repeated
+	// in the payload the way ADR-0086 § 4 asks).
+	TypeProjectOrchestratorChanged = "project.orchestrator.changed"
+	// TypeRepositoryOrchestratorAnswersChanged is ADR-0095's audit row: a
+	// maintainer moved a repository's answer level (off, routine or all)
+	// through PATCH /api/v1/projects/{projectId}/repos/{repositoryId}. The
+	// level grants the orchestrator the authority to answer the repository's
+	// permission prompts, so every move that actually changes the value is
+	// journaled in the same transaction, naming the old and the new level.
+	// The payload carries project_id, repository_id, repository_name,
+	// previous, orchestrator_answers and the human who moved it
+	// (actor_user_id); the level column is NOT NULL, so "previous" is always
+	// an answer, never a null.
+	TypeRepositoryOrchestratorAnswersChanged = "repository.orchestrator_answers.changed"
 )
 
 // ---------------------------------------------------------------- M2 events

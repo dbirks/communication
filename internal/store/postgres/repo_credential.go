@@ -457,7 +457,9 @@ func (u *UnitSecrets) ResolveMirrorCredential(ctx context.Context, repositoryID,
 // the project gets the same answer AddRepository gives, a named credential
 // the project may not make is ErrRepositoryCredentialInvalid, and a named
 // override outside the closed vocabulary is ErrRepositoryEnvironmentInvalid
-// (the migration-00037 CHECK is the same rule at the row).
+// (the migration-00037 CHECK is the same rule at the row). An answer-level
+// move (ADR-0095) appends repository.orchestrator_answers.changed in the same
+// transaction when the level actually changes.
 func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID, repositoryID string, in RepositoryPatch) (Repository, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return Repository{}, err
@@ -508,6 +510,22 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 				return Repository{}, ErrProjectNotFound
 			}
 			return Repository{}, fmt.Errorf("postgres: read repository override: %w", err)
+		}
+	}
+
+	// The same "from" read for ADR-0095's answer level: the audit row
+	// repository.orchestrator_answers.changed must name the level the
+	// repository had before this write, read in the same transaction.
+	var fromAnswers string
+	if in.OrchestratorAnswers != nil {
+		if err := tx.QueryRow(ctx,
+			`SELECT orchestrator_answers FROM repositories
+			 WHERE id = $1::uuid AND project_id = $2::uuid FOR UPDATE`,
+			prjCleanUUID(repositoryID), projectID).Scan(&fromAnswers); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Repository{}, ErrProjectNotFound
+			}
+			return Repository{}, fmt.Errorf("postgres: read repository answer level: %w", err)
 		}
 	}
 
@@ -570,6 +588,29 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 				"repository_id": repo.ID,
 				"from":          fromOverride,
 				"to":            *in.EnvironmentOverride,
+			},
+		}); err != nil {
+			return Repository{}, err
+		}
+	}
+	if in.OrchestratorAnswers != nil && fromAnswers != *in.OrchestratorAnswers {
+		// ADR-0095 audit: the answer level grants the orchestrator authority
+		// to answer this repository's permission prompts, so a move that
+		// actually changes the level is journaled in this same transaction,
+		// naming the old and the new level. A body that names the level the
+		// repository already has moves nothing and appends nothing.
+		if _, err := AppendEvent(ctx, tx, events.New{
+			Type:           events.TypeRepositoryOrchestratorAnswersChanged,
+			OrganizationID: project.OrganizationID,
+			ProjectID:      projectID,
+			Actor:          events.Human(c.UserID),
+			Payload: map[string]any{
+				"project_id":           projectID,
+				"repository_id":        repo.ID,
+				"repository_name":      repo.Name,
+				"previous":             fromAnswers,
+				"orchestrator_answers": *in.OrchestratorAnswers,
+				"actor_user_id":        c.UserID,
 			},
 		}); err != nil {
 			return Repository{}, err

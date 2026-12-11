@@ -234,6 +234,9 @@ func TestM1TypeConstants(t *testing.T) {
 		// its name follows the same dotted-lowercase rule the envelope schema's
 		// type pattern pins.
 		{TypeProjectDefaultAgentChanged, "project.default_agent.changed"},
+		// ADR-0095: the orchestrator grants are auditable the same way.
+		{TypeProjectOrchestratorChanged, "project.orchestrator.changed"},
+		{TypeRepositoryOrchestratorAnswersChanged, "repository.orchestrator_answers.changed"},
 	} {
 		if tt.got != tt.want {
 			t.Errorf("event type constant = %q, want %q", tt.got, tt.want)

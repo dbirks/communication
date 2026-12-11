@@ -456,6 +456,37 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 			args = append(args, nil)
 		}
 		set += ", orchestrator_profile_id = $" + strconv.Itoa(len(args)) + "::uuid"
+
+		// ADR-0095 audit: the profile move grants an agent authority, so the
+		// move that actually changes the value is journaled as
+		// project.orchestrator.changed in this same transaction, exactly the
+		// way project.default_agent.changed is above. A body that names the
+		// profile the project already has moves nothing and appends nothing.
+		moved := (in.OrchestratorProfileID == nil) != (current.OrchestratorProfileID == nil)
+		if !moved && in.OrchestratorProfileID != nil && current.OrchestratorProfileID != nil {
+			moved = *in.OrchestratorProfileID != *current.OrchestratorProfileID
+		}
+		if moved {
+			if _, err := AppendEvent(ctx, tx, events.New{
+				Type:           events.TypeProjectOrchestratorChanged,
+				OrganizationID: current.OrganizationID,
+				ProjectID:      projectID,
+				Actor:          events.Human(c.UserID),
+				Payload: map[string]any{
+					"project_id": projectID,
+					// Both ids ride as *string, so an absent side is an explicit
+					// JSON null: "the orchestrator was cleared" and "this row
+					// predates the field" must not read the same.
+					"previous_orchestrator_profile_id": current.OrchestratorProfileID,
+					"orchestrator_profile_id":          in.OrchestratorProfileID,
+					// The payload repeats the actor, the way the default-agent
+					// row does, so a payload-only reader answers who moved it.
+					"actor_user_id": c.UserID,
+				},
+			}); err != nil {
+				return Project{}, err
+			}
+		}
 	}
 
 	tag, err := tx.Exec(ctx,
