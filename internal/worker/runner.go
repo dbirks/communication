@@ -258,7 +258,7 @@ func (l *TurnLoop) mapOutcome(rt *runningTurn, reason domain.StopReason, promptE
 		// word is "interrupted" — we are leaving, outcome unknown (J7).
 		return TurnOutcome{Status: events.TurnStatusInterrupted, Reason: events.InterruptShutdown}
 	case promptErr != nil:
-		return TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(promptErr.Error(), 512)}
+		return TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(rt.redactTitle(promptErr.Error()), 512)}
 	case rt.cancelRequested.Load() || reason == domain.StopCancelled:
 		requestedBy := ""
 		if p := rt.cancelledBy.Load(); p != nil {

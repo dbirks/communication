@@ -247,6 +247,12 @@ plan. This section replaces anything it contradicts above.
       packages/foo/LICENSE x && … | tee -a x` wrote two levels up); plain `cp` follows links and stays;
       `pnpm run`/`npm run` take the script name only (further words reach the script); `.huskyrc`,
       `husky.config.*`, `.lintstagedrc`, `lint-staged.config.*`, `.venv/` and `*.pth` are sensitive.
+    - Sixteenth review, second half: an orchestrator's agent and scope cannot be switched by its creator (the
+      project settings choose them; the composer's agent chip says so), and a token is minted and resolved
+      only while the conversation runs on the project's orchestrator profile; a cut-short token in a tool
+      preview has its visible part masked; the stream filter masks only a word starting `cot_` (not
+      `apricot_count`) and writes the mask with the first hidden character (an echoed `cot_[REDACTED]` is
+      left alone); the agent's prompt error is masked before it becomes the turn's failure message.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

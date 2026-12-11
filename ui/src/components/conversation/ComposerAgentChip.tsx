@@ -36,6 +36,9 @@ export interface ComposerAgentChipProps {
 export function agentSwitchBlockedReason(
   session: Pick<ConversationSession, "isController" | "turnInProgress" | "data">,
 ): string | null {
+  // ADR-0095: the project's settings choose the orchestrator's agent.
+  if (session.data?.kind === "orchestrator")
+    return "The project settings choose the orchestrator's agent.";
   if (!session.isController)
     return "Only the controller can choose which agent runs the next turn.";
   if (session.turnInProgress)

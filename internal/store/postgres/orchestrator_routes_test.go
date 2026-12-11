@@ -306,4 +306,17 @@ func TestOrchestratorProfileMoveSwitchesOpenOrchestrators(t *testing.T) {
 	if _, _, err := tokens.MintOrchestratorToken(ctx, f.project, orch.ID, f.alice, time.Hour); err == nil {
 		t.Fatal("minting with the orchestrator off succeeded")
 	}
+
+	// Its creator cannot swap the orchestrator's agent or scope: the project
+	// settings choose them. A conversation whose profile is not the project's
+	// orchestrator profile gets no token.
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = $2::uuid WHERE id = $1::uuid`, f.project, second)
+	cc := Caller{UserID: f.alice, OrganizationID: f.orgID}
+	if _, err := f.store.SwitchAgent(ctx, cc, orch.ID, first); !errors.Is(err, ErrConversationForbidden) {
+		t.Fatalf("switch orchestrator agent: err=%v, want ErrConversationForbidden", err)
+	}
+	f.exec(t, `UPDATE conversations SET agent_profile_id = $2::uuid WHERE id = $1::uuid`, orch.ID, first)
+	if _, _, err := tokens.MintOrchestratorToken(ctx, f.project, orch.ID, f.alice, time.Hour); err == nil {
+		t.Fatal("minted a token for an orchestrator on another profile")
+	}
 }

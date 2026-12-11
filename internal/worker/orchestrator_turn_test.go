@@ -113,3 +113,30 @@ func TestTokenFilterAcrossChunks(t *testing.T) {
 		t.Errorf("plain text: %q", got)
 	}
 }
+
+// TestTokenFilterWordStart: only a word starting "cot_" is a token, and an
+// already masked token is left as it is.
+func TestTokenFilterWordStart(t *testing.T) {
+	for in, want := range map[string]string{
+		"apricot_count = 3":                     "apricot_count = 3",
+		"echo cot_[REDACTED] done":              "echo cot_[REDACTED] done",
+		"TOKEN=cot_abcDEF-_9 next":              "TOKEN=cot_[REDACTED] next",
+		"(cot_" + strings.Repeat("z", 43) + ")": "(cot_[REDACTED])",
+	} {
+		var f tokenFilter
+		if got := f.filter(in); got != want {
+			t.Errorf("filter(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRedactPartialToken: a preview cut inside a token masks the part shown.
+func TestRedactPartialToken(t *testing.T) {
+	out, n := redactOrchestratorTokens("Authorization: Bearer cot_" + strings.Repeat("Q", 20))
+	if out != "Authorization: Bearer cot_[REDACTED]" || n != 1 {
+		t.Errorf("partial = %q (%d)", out, n)
+	}
+	if out, _ := redactOrchestratorTokens("apricot_count"); out != "apricot_count" {
+		t.Errorf("word inside = %q", out)
+	}
+}

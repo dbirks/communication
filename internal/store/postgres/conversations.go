@@ -2198,6 +2198,11 @@ func (s *CnvStore) SwitchAgent(ctx context.Context, c Caller, conversationID, pr
 		if err != nil {
 			return err
 		}
+		if chat.Kind == "orchestrator" {
+			// ADR-0095: a maintainer chooses the orchestrator's profile in
+			// project settings; its creator cannot swap it (nor its scope).
+			return fmt.Errorf("%w: the project settings choose the orchestrator's agent and scope", ErrConversationForbidden)
+		}
 		if chat.Status == "archived" {
 			conflict = &CnvConflict{
 				Kind:           ConflictArchived,
@@ -2336,6 +2341,11 @@ func (s *CnvStore) ChangeScope(ctx context.Context, c Caller, conversationID, re
 		chat, project, org, err := cnvWritableConversation(ctx, tx, c, conversationID)
 		if err != nil {
 			return err
+		}
+		if chat.Kind == "orchestrator" {
+			// ADR-0095: a maintainer chooses the orchestrator's profile in
+			// project settings; its creator cannot swap it (nor its scope).
+			return fmt.Errorf("%w: the project settings choose the orchestrator's agent and scope", ErrConversationForbidden)
 		}
 		if conflict = cnvControllerConflict(&chat, c); conflict != nil {
 			return conflict

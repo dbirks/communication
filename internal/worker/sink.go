@@ -113,6 +113,10 @@ func (l *TurnLoop) unitRedact(conversationID string) func(string) (string, int) 
 // hands the owner's authority to other readers of the chat.
 var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
 
+// orchestratorTokenPartPattern is a cut-short token (a preview truncated
+// inside one) starting a word: its visible part is masked too.
+var orchestratorTokenPartPattern = regexp.MustCompile(`(^|[^A-Za-z0-9_-])cot_[A-Za-z0-9_-]{1,42}`)
+
 // tokenFilter masks ADR-0095 orchestrator tokens in a stream of text chunks
 // as they arrive, so no flush boundary (an idle pause, the size cap, a tool
 // call, a retry line, finish) can split a token past the redactor: the state
@@ -122,8 +126,10 @@ var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
 // they come ("c", "co", "cot" are ordinary text until the underscore).
 type tokenFilter struct {
 	// matched counts the prefix letters seen ("cot_" → 4); body counts the
-	// dropped token characters after it.
+	// dropped token characters after it. prev is the last byte seen: a token
+	// starts a word, so "apricot_count" is left alone.
 	matched, body int
+	prev          byte
 }
 
 const orchTokenPrefix, orchTokenBody = "cot_", 43
@@ -136,26 +142,33 @@ func isTokenChar(c byte) bool {
 // masked, carrying its state to the next chunk.
 func (f *tokenFilter) filter(chunk string) string {
 	if f.matched == 0 && !strings.Contains(chunk, "c") {
+		if chunk != "" {
+			f.prev = chunk[len(chunk)-1]
+		}
 		return chunk
 	}
 	var out strings.Builder
 	for i := 0; i < len(chunk); i++ {
 		c := chunk[i]
+		prev := f.prev
+		f.prev = c
 		if f.matched == len(orchTokenPrefix) {
 			if isTokenChar(c) && f.body < orchTokenBody {
+				// The mask is written with the first hidden character, so an
+				// echoed "cot_[REDACTED]" is not masked twice.
+				if f.body == 0 {
+					out.WriteString("[REDACTED]")
+				}
 				f.body++
 				continue
 			}
 			f.matched, f.body = 0, 0
 		}
 		switch {
-		case c == orchTokenPrefix[f.matched]:
+		case f.matched > 0 && c == orchTokenPrefix[f.matched]:
 			f.matched++
 			out.WriteByte(c)
-			if f.matched == len(orchTokenPrefix) {
-				out.WriteString("[REDACTED]")
-			}
-		case c == orchTokenPrefix[0]:
+		case c == orchTokenPrefix[0] && !isTokenChar(prev):
 			f.matched = 1
 			out.WriteByte(c)
 		default:
@@ -171,6 +184,10 @@ func redactOrchestratorTokens(text string) (string, int) {
 	out := orchestratorTokenPattern.ReplaceAllStringFunc(text, func(string) string {
 		n++
 		return "cot_[REDACTED]"
+	})
+	out = orchestratorTokenPartPattern.ReplaceAllStringFunc(out, func(m string) string {
+		n++
+		return m[:strings.Index(m, "cot_")] + "cot_[REDACTED]"
 	})
 	return out, n
 }

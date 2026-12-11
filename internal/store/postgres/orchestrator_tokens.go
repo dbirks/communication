@@ -85,7 +85,7 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 			SELECT 1 FROM conversations c
 			JOIN projects p ON p.id = c.project_id
 			WHERE c.id = $2 AND c.project_id = $3 AND c.created_by = $4
-			  AND p.orchestrator_profile_id IS NOT NULL
+			  AND c.agent_profile_id = p.orchestrator_profile_id
 			  AND c.kind = 'orchestrator' AND c.status <> 'archived'
 			FOR SHARE OF p)
 		INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
@@ -120,7 +120,7 @@ func (s *OrchestratorTokenStore) ResolveOrchestratorToken(ctx context.Context, t
 		JOIN memberships m ON m.project_id = t.project_id AND m.user_id = t.user_id
 		  AND m.role IN ('maintainer', 'contributor')
 		WHERE t.token_sha256 = $1
-		  AND p.orchestrator_profile_id IS NOT NULL
+		  AND c.agent_profile_id = p.orchestrator_profile_id
 		  AND t.revoked_at IS NULL
 		  AND t.expires_at > $2
 		  AND c.kind = 'orchestrator' AND c.status <> 'archived'`,
