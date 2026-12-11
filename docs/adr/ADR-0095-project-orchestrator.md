@@ -242,6 +242,11 @@ plan. This section replaces anything it contradicts above.
       through). A message chunk flushes a buffered thought first, and a notice or retry line flushes both,
       so transcript order holds. The resolver requires the token's owner to still be a maintainer or
       contributor of the project.
+    - Sixteenth fresh review: `mv` and recursive `cp` are off the routine list (they move a symlink as a
+      link, and a committed relative link from deeper in the tree then points outside it — `mv
+      packages/foo/LICENSE x && … | tee -a x` wrote two levels up); plain `cp` follows links and stays;
+      `pnpm run`/`npm run` take the script name only (further words reach the script); `.huskyrc`,
+      `husky.config.*`, `.lintstagedrc`, `lint-staged.config.*`, `.venv/` and `*.pth` are sensitive.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

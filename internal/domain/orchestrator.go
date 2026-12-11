@@ -87,7 +87,8 @@ var routineCommands = []cmdSpec{
 	{head: "go version"},
 	{head: "gofmt", goStyle: true, flags: "l d s w", operands: true},
 	{head: "pnpm test"}, {head: "pnpm build"}, {head: "pnpm lint"}, {head: "pnpm --version"},
-	{head: "pnpm run", operands: true},
+	// run takes the script name only: further words go to the script.
+	{head: "pnpm run", operands: true, maxOperands: 1},
 	// pnpm exec tsc is not routine: even with --noEmit the repository's
 	// tsconfig names files it writes (tsBuildInfoFile, generateTrace)
 	// anywhere, outside the tree included.
@@ -95,7 +96,7 @@ var routineCommands = []cmdSpec{
 	{head: "pnpm exec oxfmt", long: "--check", operands: true},
 	{head: "pnpm exec vitest", long: "--run", operands: true},
 	{head: "pnpm exec eslint", long: "--fix", operands: true},
-	{head: "npm test"}, {head: "npm run", operands: true},
+	{head: "npm test"}, {head: "npm run", operands: true, maxOperands: 1},
 	{head: "node --version"}, {head: "yarn test"},
 	{head: "cargo test", flags: "qv", valFlags: "p", long: "--all --workspace --release --all-targets --all-features --lib --tests --quiet --offline --frozen --locked", longVal: "--package --features --test", operands: true, require: "--offline --frozen"},
 	{head: "cargo build", flags: "qv", valFlags: "p", long: "--all --workspace --release --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
@@ -130,7 +131,10 @@ var routineCommands = []cmdSpec{
 	{head: "pwd"}, {head: "which", operands: true},
 	{head: "mkdir", flags: "p", operands: true}, {head: "touch", operands: true},
 	{head: "tee", flags: "a", operands: true},
-	{head: "cp", flags: "rRp", operands: true, dashdash: true}, {head: "mv", flags: "n", operands: true, dashdash: true},
+	// cp only plain (it follows a symlink and copies the file); mv and a
+	// recursive cp move links as links, and a relative link from deeper in
+	// the tree then points outside it.
+	{head: "cp", flags: "p", operands: true, dashdash: true},
 	{head: "sort", flags: "unr", operands: true}, {head: "uniq", flags: "c", operands: true},
 	{head: "diff", flags: "urq", operands: true}, {head: "true"},
 	{head: "test", goStyle: true, flags: "f d e z n s x r w eq ne lt gt le ge", operands: true},
@@ -150,7 +154,7 @@ var neverRoutine = regexp.MustCompile(
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm)/|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm|\.?venv)/|(^|[\s/'"=:(])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 

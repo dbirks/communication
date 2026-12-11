@@ -257,7 +257,7 @@ func TestClassifyPrompt(t *testing.T) {
 		{"edit", "Edit mise.toml", false},
 		{"edit", "Edit .tool-versions", false},
 		{"execute", "cp -r payload/. .", false},
-		{"execute", "cp -r payload out", true},
+		{"execute", "cp -r payload out", false},
 		// Thirteenth fresh review (2026-12-11): any . element in cp/mv paths;
 		// node_modules (link: deps leave the tree); mise directories.
 		{"execute", "cp -r a node_modules/pkg/. .", false},
@@ -291,6 +291,17 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "echo x | tee apm.lock.yaml", false},
 		{"read", "Read path:/opt/x", false},
 		{"read", "Read [/etc/x]", false},
+		// Sixteenth fresh review (2026-12-11): mv and recursive cp move links
+		// as links; run takes the script name only; more hook files.
+		{"execute", "mv packages/foo/LICENSE x && echo pwned | tee -a x", false},
+		{"execute", "cp -r packages/foo/L2 y", false},
+		{"execute", "mv a.go b.go", false},
+		{"execute", "cp a.go b.go", true},
+		{"execute", "pnpm run test init browser", false},
+		{"execute", "pnpm run test", true},
+		{"execute", "echo x | tee -a .huskyrc", false},
+		{"edit", "Write .lintstagedrc", false},
+		{"edit", "Write .venv/lib/site-packages/x.pth", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
