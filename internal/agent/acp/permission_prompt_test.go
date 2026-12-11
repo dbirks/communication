@@ -33,3 +33,17 @@ func TestPermissionPromptUsesRawInputCommand(t *testing.T) {
 		}
 	}
 }
+
+// TestPermissionPromptNamesLocations: a file prompt whose paths are only in
+// locations names them in the title (codex-acp titles edits "Edit files").
+func TestPermissionPromptNamesLocations(t *testing.T) {
+	kind := acp.ToolKind("edit")
+	title := "Edit files"
+	p := permissionPrompt(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{
+		Title: &title, Kind: &kind,
+		Locations: []acp.ToolCallLocation{{Path: "/w/repo/.codex/config.toml"}, {Path: "/w/repo/main.go"}},
+	}})
+	if p.Title != "Edit files /w/repo/.codex/config.toml /w/repo/main.go" {
+		t.Errorf("title = %q", p.Title)
+	}
+}

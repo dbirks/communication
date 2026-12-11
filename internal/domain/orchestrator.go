@@ -183,7 +183,15 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		}
 		// A file prompt must name its file: the verb alone ("Edit", when the
 		// adapter had no path) hides what it touches.
-		if f := strings.Fields(title); len(f) == 0 || (len(f) == 1 && !strings.ContainsAny(f[0], "/.")) {
+		// A file prompt must name a file: at least one path-like word ("Edit
+		// files" or a bare verb hides what it touches).
+		named := kind == "search"
+		for _, w := range strings.Fields(title) {
+			if strings.ContainsAny(w, "/.") {
+				named = true
+			}
+		}
+		if !named {
 			return PromptClass{Reason: "a " + kind + " prompt without a path is not routine"}
 		}
 		return PromptClass{Routine: true}
@@ -407,6 +415,10 @@ func lexShell(cmd string) ([][]string, string) {
 			return nil, "the command has a control or non-ASCII space character, which cannot be checked"
 		case r == '~' && (!inWord || strings.HasSuffix(cur.String(), "=") || strings.HasSuffix(cur.String(), ":")):
 			return nil, "the command uses ~ expansion, which is never routine"
+		case r == '(' || r == ')':
+			// Subshells and function definitions (`cat () (pnpm install); cat`)
+			// run commands the segment heads never show.
+			return nil, "the command uses ( or ), which cannot be checked"
 		case r == '{' || r == '}':
 			return nil, "the command uses brace expansion, which cannot be checked"
 		default:
@@ -461,6 +473,7 @@ func checkCommand(words []string) string {
 	}
 	bad := func(w string) string { return "the option " + w + " of " + spec.head + " is not routine" }
 	operands := 0
+	endOpts := false
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		// The value-taking option at the end of the line has no value.
@@ -474,8 +487,15 @@ func checkCommand(words []string) string {
 			return args[i], true
 		}
 		switch {
+		case w == "--" && spec.operands && !endOpts:
+			// Every later word is an operand (git diff HEAD -- path).
+			endOpts = true
 		case w == "--" || w == "-":
 			return bad(w)
+		case endOpts:
+			if r := value(w); r != "" {
+				return r
+			}
 		case spec.goStyle && strings.HasPrefix(w, "-") && len(w) > 1:
 			name, v, hasVal := strings.Cut(strings.TrimLeft(w, "-"), "=")
 			switch {
@@ -552,6 +572,11 @@ func checkCommand(words []string) string {
 			operands++
 			if spec.maxOperands > 0 && operands > spec.maxOperands {
 				return "the command " + spec.head + " takes at most " + strconv.Itoa(spec.maxOperands) + " argument when routine"
+			}
+			// vitest's operands are file filters; a bare word may be one of
+			// its subcommands (init installs dependencies).
+			if spec.head == "pnpm exec vitest" && w != "run" && !strings.ContainsAny(w, "/.") {
+				return "the vitest argument " + w + " is not routine"
 			}
 			if spec.head == "make" && strings.Contains(w, "=") {
 				return "the make variable " + w + " is not routine"

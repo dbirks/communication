@@ -179,6 +179,10 @@ plan. This section replaces anything it contradicts above.
       only when one follows, so `make -j -E '…'` ran inline code); options whose tool treats the value as
       optional are attached-only (`make -j4`, `git log --pretty=…`); `git checkout -b`/`switch -c` take no
       start point; `CLAUDE.local.md`, `AGENTS.override.md` and `.agents/` are sensitive.
+    - Eighth fresh review: unquoted `(` and `)` are refused (`cat () (pnpm install); cat x` defined and ran
+      a function); a file prompt's ACP `locations` are named in its title (codex-acp titles every edit "Edit
+      files"), and a read/edit/move prompt must name a path-like word; vitest operands must be file filters or
+      `run` (not `init`); `--` ends options for commands that take operands.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

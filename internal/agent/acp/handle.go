@@ -865,6 +865,20 @@ func permissionPrompt(params acp.RequestPermissionRequest) domain.PermissionProm
 			p.Title = cmd
 		}
 	}
+	// A file prompt's paths may live only in locations (codex-acp titles every
+	// edit "Edit files"): name them in the title, so a person sees what is
+	// touched and the orchestrator classifier checks those paths.
+	if p.Kind != "execute" && len(params.ToolCall.Locations) > 0 {
+		var paths []string
+		for _, l := range params.ToolCall.Locations {
+			if l.Path != "" && !strings.Contains(p.Title, l.Path) {
+				paths = append(paths, l.Path)
+			}
+		}
+		if len(paths) > 0 {
+			p.Title = strings.TrimSpace(p.Title + " " + strings.Join(paths, " "))
+		}
+	}
 	for _, o := range params.Options {
 		p.Options = append(p.Options, domain.PermissionOption{
 			OptionID: string(o.OptionId),
