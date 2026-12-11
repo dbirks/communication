@@ -217,6 +217,8 @@ type TurnLoop struct {
 	// not speak it leaves every workspace read-write, which is what a worker
 	// before migration 00026 has always done).
 	mailBox MailSandboxPort
+	// orch is the ADR-0095 orchestrator wiring (zero: off).
+	orch OrchestratorConfig
 
 	mu     sync.Mutex
 	live   map[string]*liveSession // conversation id → live agent instance
@@ -540,6 +542,9 @@ type liveSession struct {
 	// process: the profile is the launcher, permission and packaged-context
 	// decision, and a live instance carries all three from its launch.
 	profileID string
+	// orchFiles is the ADR-0095 token file this orchestrator session's agent
+	// reads (zero for every other session); closeSession revokes and removes it.
+	orchFiles OrchestratorTurnFiles
 
 	// lastUsed is the unix-nano stamp (TurnLoop.nowFn) of the session's
 	// creation or last finished turn; reapIdle closes sessions that sat
@@ -674,6 +679,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	}
 	l.mu.Unlock()
 
+	if err := l.orchestratorReady(c); err != nil {
+		return nil, err
+	}
 	repos, err := l.store.ProjectRepos(ctx, c.ProjectID)
 	if err != nil {
 		return nil, err
@@ -696,6 +704,11 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		return nil, err
 	}
 	readOnlyRepo := repoAccess.ReadOnlyRepo()
+	if c.isOrchestrator() {
+		// ADR-0095: the orchestrator reads the project's repositories; it
+		// changes them only through the chats it drives.
+		readOnlyRepo = true
+	}
 	if l.units != nil {
 		unit, err = l.prepareUnit(ctx, c, repos, readOnlyRepo)
 		if err != nil {
@@ -846,8 +859,31 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		}
 	}
 
+	var orchFiles OrchestratorTurnFiles
+	if c.isOrchestrator() {
+		if unit == nil {
+			return nil, errors.New("worker: a project orchestrator needs a sandboxed workspace (the project has no repository, or this worker runs without execution units)")
+		}
+		files, token, err := l.startOrchestratorSession(ctx, c, unit.Layout.Home)
+		if err != nil {
+			return nil, err
+		}
+		orchFiles = files
+		if l.orch.MCP {
+			if u, err := orchestratorURLParts(l.orch.URL); err == nil {
+				req.MCPServers = []domain.MCPServer{{
+					Name:    "communication",
+					URL:     u.url + OrchestratorMCPPath,
+					Headers: map[string]string{"Authorization": "Bearer " + token},
+				}}
+			}
+		}
+	}
 	sess, err := l.spawn.NewSession(ctx, req)
 	if err != nil {
+		if c.isOrchestrator() {
+			l.stopOrchestratorSession(ctx, c.ConversationID, orchFiles)
+		}
 		// A harness that will not start without a sign-in is not a workspace
 		// failure: say which component refused, in words a reader cannot
 		// mistake for the repository's git address (launchfailure.go).
@@ -884,6 +920,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		info:           info,
 		bindingID:      bindingID,
 		unit:           unit,
+		orchFiles:      orchFiles,
 		done:           make(chan struct{}),
 	}
 	// The idle clock starts at birth (ADR-0092): a session that is launched
@@ -931,6 +968,9 @@ func (l *TurnLoop) closeSession(ctx context.Context, s *liveSession, reason stri
 	}
 	if err := s.handle.Close(); err != nil {
 		l.log.Warn("agent process close", slog.String("error", err.Error()))
+	}
+	if s.orchFiles.TokenPath != "" {
+		l.stopOrchestratorSession(ctx, s.conversationID, s.orchFiles)
 	}
 	l.releaseSessionUnit(ctx, s)
 }

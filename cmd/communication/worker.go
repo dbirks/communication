@@ -617,6 +617,13 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		worker.WithTurnLogger(log),
 		worker.WithJournalWake(wakes.Watch),
 		worker.WithUnits(units),
+		// ADR-0095: project orchestrator sessions get the session tools when
+		// the worker knows serve's address as agent sandboxes reach it.
+		worker.WithOrchestrator(worker.OrchestratorConfig{
+			URL:    strings.TrimSpace(os.Getenv("COMMUNICATION_ORCHESTRATOR_URL")),
+			Tokens: workerOrchTokens{s: &postgres.OrchestratorTokenStore{Pool: pool}},
+			MCP:    os.Getenv("COMMUNICATION_ORCHESTRATOR_MCP") != "off",
+		}),
 	)
 	if err != nil {
 		stop()
@@ -1971,4 +1978,20 @@ func parseSessionIdle(raw string) (time.Duration, error) {
 		return 0, fmt.Errorf("COMMUNICATION_AGENT_POD_IDLE %s must be positive", d)
 	}
 	return d, nil
+}
+
+// workerOrchTokens adapts postgres.OrchestratorTokenStore to the worker's
+// OrchestratorTokens port (the worker package never imports postgres).
+type workerOrchTokens struct {
+	s *postgres.OrchestratorTokenStore
+}
+
+func (w workerOrchTokens) MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (string, error) {
+	token, _, err := w.s.MintOrchestratorToken(ctx, projectID, conversationID, userID, ttl)
+	return token, err
+}
+
+func (w workerOrchTokens) RevokeOrchestratorTokens(ctx context.Context, conversationID string) error {
+	_, err := w.s.RevokeOrchestratorTokens(ctx, conversationID)
+	return err
 }

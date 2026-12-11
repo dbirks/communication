@@ -187,11 +187,16 @@ type ProfileSource interface {
 
 // UnitRequest is what a unit is created from.
 type UnitRequest struct {
-	OrganizationID string
-	ProjectID      string
-	ConversationID string
-	TurnID         string
-	WorkerID       string
+	// ExtraEnv and ExtraEgressHosts (ADR-0095) join the agent's launch env
+	// and its egress allowlist: an orchestrator session's
+	// COMMUNICATION_ORCHESTRATOR_URL and serve's host. Never a credential.
+	ExtraEnv         []string
+	ExtraEgressHosts []string
+	OrganizationID   string
+	ProjectID        string
+	ConversationID   string
+	TurnID           string
+	WorkerID         string
 	// LauncherID is the claim's launcher, and the only launcher a unit will
 	// resolve credential directories for.
 	LauncherID string
@@ -273,7 +278,11 @@ func (s *UnitService) mirrorSpec(ctx context.Context, r ProjectRepo, workerID st
 // Unit is one execution unit: the workspace, the policy computed for it, and
 // what came back.
 type Unit struct {
-	svc *UnitService
+	// extraEnv / extraEgress are UnitRequest.ExtraEnv / ExtraEgressHosts
+	// (ADR-0095): joined into adapterEnv and the unit profile's egress hosts.
+	extraEnv    []string
+	extraEgress []string
+	svc         *UnitService
 
 	WorkspaceID    string
 	OrganizationID string
@@ -502,6 +511,8 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 		EnvOverride:     envOverrideOf(req.Repos),
 		Profile:         req.Axes,
 		RepoAccess:      req.RepoAccess,
+		extraEnv:        append([]string(nil), req.ExtraEnv...),
+		extraEgress:     append([]string(nil), req.ExtraEgressHosts...),
 		Enforcement:     s.enforcement(), logger: log,
 	}
 
@@ -606,7 +617,7 @@ func (u *Unit) ownProfile() (*nono.Profile, error) {
 	if id == "" {
 		id = u.WorkspaceID
 	}
-	up, err := u.svc.unitProfileFor(id, u.Env.EgressHosts)
+	up, err := u.svc.unitProfileFor(id, append(append([]string(nil), u.Env.EgressHosts...), u.extraEgress...))
 	if err != nil {
 		return nil, err
 	}
@@ -785,6 +796,7 @@ func (u *Unit) adapterEnv(launcher acp.Launcher) ([]string, error) {
 		// evidence as COMMUNICATION_ATTEMPT_ID (agentturn.go).
 		extra = append(extra, egressTurnMarker(u.TurnID))
 	}
+	extra = append(extra, u.extraEnv...)
 	if u.ConversationID != "" {
 		// A chat launch names its pod (ADR-0092 Decision 1): the k8s launcher
 		// keys a conversation's long-lived pod on this entry when the plan

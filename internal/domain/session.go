@@ -69,6 +69,17 @@ type SessionRequest struct {
 	// Decider answers session/request_permission for this session's whole
 	// lifetime. Nil means the runtime's default policy (deny).
 	Decider PermissionDecider
+	// MCPServers (ADR-0095) are HTTP MCP servers offered to the agent at
+	// session/new when it advertises mcpCapabilities.http; header values are
+	// credentials and are never logged.
+	MCPServers []MCPServer
+}
+
+// MCPServer is one HTTP MCP server for a session (ADR-0095).
+type MCPServer struct {
+	Name    string
+	URL     string
+	Headers map[string]string
 }
 
 // SessionInfo is what was actually negotiated at session setup. It is

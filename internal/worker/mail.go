@@ -148,6 +148,9 @@ func MailRejectionPrompt(results []MailResult) string {
 // about repos that exist; a failed name read still gets the generic
 // instruction, and a failed mail-dispatching read is not a turn failure.
 func (l *TurnLoop) turnPrompt(base context.Context, c Claim) string {
+	if c.isOrchestrator() {
+		return orchestratorPrompt(c, c.Prompt)
+	}
 	if !c.MailAllowed || l.mail == nil {
 		return c.Prompt
 	}

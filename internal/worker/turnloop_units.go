@@ -73,7 +73,12 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 			l.log.Warn("conversation.environment.preparing progress could not be journalled", slog.String("error", err.Error()))
 		}
 	})
+	orchEnv, orchEgress, err := l.orchestratorUnitExtras(c)
+	if err != nil {
+		return nil, err
+	}
 	unit, prepErr := svc.Prepare(ctx, UnitRequest{
+		ExtraEnv: orchEnv, ExtraEgressHosts: orchEgress,
 		OrganizationID: c.OrganizationID, ProjectID: c.ProjectID,
 		ConversationID: c.ConversationID, TurnID: c.TurnID, WorkerID: c.WorkerID,
 		Axes: axes, LauncherID: c.LauncherID, FencingToken: c.FencingToken,

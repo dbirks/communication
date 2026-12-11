@@ -61,6 +61,17 @@ type Claim struct {
 	// repository alone: the design scopes a chat to one repository, and with
 	// one repository its declared environment can be prepared (ADR-0093).
 	RepositoryID string
+
+	// Kind is the conversation's ADR-0095 kind: "chat" or "orchestrator". An
+	// orchestrator turn gets the session tools (token file, CLI env, egress
+	// to serve, MCP where the launcher takes it) and the tool brief.
+	Kind string
+	// ProjectName, OwnerID and OwnerName name the project and the person the
+	// conversation belongs to (the orchestrator brief's placeholders; the
+	// orchestrator token is minted for OwnerID).
+	ProjectName string
+	OwnerID     string
+	OwnerName   string
 }
 
 // TurnEvent is one journal append made on behalf of a turn or conversation.

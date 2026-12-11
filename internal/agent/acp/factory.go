@@ -99,8 +99,21 @@ func (f *Factory) NewSession(ctx context.Context, req domain.SessionRequest) (do
 		LoadSessionID:   req.LoadSessionID,
 		Decider:         req.Decider,
 		LauncherVersion: l.Version,
+		MCPServers:      httpMCPServers(req.MCPServers),
 		// The profile's pinned model rides the context (WithModel), the same
 		// way the launch plan does: domain.SessionRequest stays unchanged.
 		Model: modelFromContext(ctx),
 	})
+}
+
+// httpMCPServers maps the domain's MCP servers onto StartOptions'.
+func httpMCPServers(in []domain.MCPServer) []HTTPMCPServer {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]HTTPMCPServer, 0, len(in))
+	for _, m := range in {
+		out = append(out, HTTPMCPServer{Name: m.Name, URL: m.URL, Headers: m.Headers})
+	}
+	return out
 }

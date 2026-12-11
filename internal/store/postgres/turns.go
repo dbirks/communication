@@ -109,13 +109,21 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		             SELECT 1 FROM conversation_links ml
 		             WHERE ml.to_conversation_id = c.id
 		         ),
-		       COALESCE(c.repository_id::text, '')
+		       COALESCE(c.repository_id::text, ''),
+		       c.kind, p.name, c.created_by::text, COALESCE(owner.display_name, '')
 		FROM conversation_turns t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = c.project_id
 		JOIN agent_profiles ap ON ap.id = COALESCE(t.agent_profile_id, c.agent_profile_id)
+		LEFT JOIN users owner ON owner.id = c.created_by
 		WHERE t.id = $1`, turnID).
-		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed, &c.RepositoryID)
+		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed, &c.RepositoryID,
+			&c.Kind, &c.ProjectName, &c.OwnerID, &c.OwnerName)
+	if c.Kind == "orchestrator" {
+		// ADR-0095: an orchestrator drives chats through its session tools,
+		// never through agent mail.
+		c.MailAllowed = false
+	}
 	if err != nil {
 		return worker.Claim{}, false, fmt.Errorf("postgres: read claimed turn %s: %w", turnID, err)
 	}

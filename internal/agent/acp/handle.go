@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -31,6 +32,11 @@ type handle struct {
 	sessionID       string
 	protocolVersion int
 	loadSession     bool
+
+	// mcpDelivered records that the session requested HTTP MCP servers AND
+	// the agent accepted them (it advertised mcpCapabilities.http and they
+	// were sent on session/new or session/load). Read by MCPDelivered.
+	mcpDelivered bool
 
 	// modelNotice records why the profile's model could not be pinned (the
 	// harness offers no matching model option, or refused the switch). It is
@@ -117,6 +123,12 @@ func (h *handle) Info() domain.SessionInfo { return h.info }
 // ProtocolVersion reports the negotiated ACP protocol version.
 func (h *handle) ProtocolVersion() int { return h.protocolVersion }
 
+// MCPDelivered reports whether the session's HTTP MCP servers actually
+// reached the agent: true only when servers were requested and the agent
+// advertised mcpCapabilities.http (ADR-0095). A false result means the
+// session runs without them — the handshake logged the server names.
+func (h *handle) MCPDelivered() bool { return h.mcpDelivered }
+
 // Stderr returns the last bytes the agent wrote to stderr (bounded ring).
 func (h *handle) Stderr() string {
 	if h.stderr != nil {
@@ -136,6 +148,16 @@ func (h *handle) Stderr() string {
 // Events returns the normalized event stream (buffered, capacity 1024).
 func (h *handle) Events() <-chan domain.ConversationEvent { return h.events }
 
+// HTTPMCPServer is one HTTP MCP server the session should carry to the
+// agent (ADR-0095). Header values are credentials: they are sent only in
+// session/new or session/load to the configured agent and are never logged
+// or journalled.
+type HTTPMCPServer struct {
+	Name    string
+	URL     string
+	Headers map[string]string
+}
+
 // StartOptions customises one session launch beyond the process spec.
 type StartOptions struct {
 	// ModeID switches the session into a prompting mode via session/set_mode
@@ -152,6 +174,12 @@ type StartOptions struct {
 	// LauncherVersion is recorded verbatim into Info for the binding row;
 	// the caller resolved it from the launcher registry.
 	LauncherVersion string
+	// MCPServers are HTTP MCP servers to pass to the agent on session/new
+	// or session/load, when the agent advertises mcpCapabilities.http
+	// (ADR-0095). When the agent lacks the capability they are dropped and
+	// MCPDelivered() reports false; header values are credentials and are
+	// never logged.
+	MCPServers []HTTPMCPServer
 	// Model is the profile's pinned model (agent_profiles.model, ADR-0068).
 	// When non-empty, the handshake looks for the harness's model config
 	// option in the session/new or session/load answer and selects the
@@ -182,9 +210,21 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 	h.protocolVersion = int(initResp.ProtocolVersion)
 	h.loadSession = initResp.AgentCapabilities.LoadSession
 
+	mcpServers, mcpAccepted := sessionMCPServers(initResp.AgentCapabilities, opts.MCPServers)
+	h.mcpDelivered = mcpAccepted && len(opts.MCPServers) > 0
+	if len(opts.MCPServers) > 0 && !mcpAccepted && h.logger != nil {
+		// Names only: URLs may carry query-string credentials and headers
+		// are credentials outright (spec security note, ADR-0095).
+		nameArgs := make([]any, 0, len(opts.MCPServers))
+		for _, s := range opts.MCPServers {
+			nameArgs = append(nameArgs, s.Name)
+		}
+		h.logger.Info("acp: agent does not accept http MCP servers", "servers", nameArgs)
+	}
+
 	newReq := acp.NewSessionRequest{
 		Cwd:        spec.WorkDir,
-		McpServers: []acp.McpServer{},
+		McpServers: mcpServers,
 	}
 	if len(spec.AdditionalDirs) > 0 && initResp.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
 		newReq.AdditionalDirectories = append([]string(nil), spec.AdditionalDirs...)
@@ -196,7 +236,7 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 	case opts.LoadSessionID != "" && h.loadSession:
 		loadResp, err := h.conn.LoadSession(ctx, acp.LoadSessionRequest{
 			Cwd:        spec.WorkDir,
-			McpServers: []acp.McpServer{},
+			McpServers: mcpServers,
 			SessionId:  acp.SessionId(opts.LoadSessionID),
 		})
 		if err == nil {
@@ -253,6 +293,38 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 		ModeID:            opts.ModeID,
 	}
 	return nil
+}
+
+// sessionMCPServers converts the requested HTTP MCP servers into ACP wire
+// entries for session/new or session/load, gated on the agent's
+// mcpCapabilities.http (ADR-0095). When the agent supports HTTP it returns
+// the converted list (headers sorted by name for deterministic output) and
+// true; otherwise it returns an EMPTY non-nil slice and false — the agent
+// cannot take them and an empty list keeps the wire shape stable.
+func sessionMCPServers(caps acp.AgentCapabilities, servers []HTTPMCPServer) ([]acp.McpServer, bool) {
+	if !caps.McpCapabilities.Http {
+		return []acp.McpServer{}, false
+	}
+	out := []acp.McpServer{}
+	for _, s := range servers {
+		names := make([]string, 0, len(s.Headers))
+		for name := range s.Headers {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		headers := make([]acp.HttpHeader, 0, len(names))
+		for _, name := range names {
+			headers = append(headers, acp.HttpHeader{Name: name, Value: s.Headers[name]})
+		}
+		out = append(out, acp.McpServer{
+			Http: &acp.McpServerHttpInline{
+				Name:    s.Name,
+				Url:     s.URL,
+				Headers: headers,
+			},
+		})
+	}
+	return out, true
 }
 
 // capabilitiesMap renders the agent's own initialize answer as plain data
