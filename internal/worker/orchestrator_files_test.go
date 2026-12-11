@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dbirks/communication/internal/sandbox/nono"
 )
 
 func TestWriteOrchestratorTurnFiles(t *testing.T) {
@@ -26,7 +28,7 @@ func TestWriteOrchestratorTurnFiles(t *testing.T) {
 	if dst.Mode().Perm() != 0o700 {
 		t.Errorf("dir mode = %v, want 0700", dst.Mode().Perm())
 	}
-	if f.EgressHost != "communication.communication.svc:8080" {
+	if f.EgressHost != "communication.communication.svc" {
 		t.Errorf("egress host = %q", f.EgressHost)
 	}
 	want := []string{"COMMUNICATION_ORCHESTRATOR_URL=http://communication.communication.svc:8080",
@@ -98,7 +100,7 @@ func TestOrchestratorPromptAndExtras(t *testing.T) {
 	}
 	l := &TurnLoop{orch: OrchestratorConfig{URL: "http://serve:8080"}}
 	env, egress, err := l.orchestratorUnitExtras(orch)
-	if err != nil || len(env) != 1 || env[0] != "COMMUNICATION_ORCHESTRATOR_URL=http://serve:8080" || len(egress) != 1 || egress[0] != "serve:8080" {
+	if err != nil || len(env) != 1 || env[0] != "COMMUNICATION_ORCHESTRATOR_URL=http://serve:8080" || len(egress) != 1 || egress[0] != "serve" {
 		t.Errorf("extras = %v %v %v", env, egress, err)
 	}
 	if env, egress, _ := l.orchestratorUnitExtras(chat); env != nil || egress != nil {
@@ -106,5 +108,17 @@ func TestOrchestratorPromptAndExtras(t *testing.T) {
 	}
 	if err := l.orchestratorReady(orch); err == nil || !strings.Contains(err.Error(), "COMMUNICATION_ORCHESTRATOR_URL") {
 		t.Errorf("ready without tokens: %v", err)
+	}
+}
+
+func TestOrchestratorEgressHostIsSandboxValid(t *testing.T) {
+	for _, raw := range []string{"http://communication.default.svc.cluster.local", "http://Serve:8080/base/", "https://communication.example.net"} {
+		u, err := orchestratorURLParts(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if _, err := nono.NormalizeEgressHosts([]string{u.host}); err != nil {
+			t.Errorf("%s: host %q refused by the sandbox: %v", raw, u.host, err)
+		}
 	}
 }

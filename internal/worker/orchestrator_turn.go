@@ -94,17 +94,16 @@ type orchURL struct{ url, host string }
 
 // orchestratorURLParts validates serve's URL (http or https, a host, no
 // userinfo, query or fragment) and returns it without a trailing slash plus
-// its host[:port] for the egress allowlist.
+// its bare hostname for the egress allowlist.
 func orchestratorURLParts(raw string) (orchURL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
 		u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" {
 		return orchURL{}, errors.New("worker: COMMUNICATION_ORCHESTRATOR_URL must be an http(s) URL with a host and no credentials, query or fragment")
 	}
-	host := u.Hostname()
-	if p := u.Port(); p != "" {
-		host += ":" + p
-	}
+	// The sandbox allowlist takes bare hostnames (nono.NormalizeEgressHosts
+	// refuses a port); the hostname tunnel covers whichever port the URL names.
+	host := strings.ToLower(u.Hostname())
 	return orchURL{url: strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"), host: host}, nil
 }
 
