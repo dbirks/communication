@@ -226,6 +226,10 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "pnpm exec vitest run src/a.test.ts", true},
 		{"execute", "git diff HEAD -- internal/x.go", true},
 		{"execute", "git diff -- --output=x", true},
+		// Ninth fresh review (2026-12-11): titles the ACP layer builds for another
+		// cwd or for extra permissions fail closed.
+		{"execute", "cd /home/u/.codex && echo x | tee -a config.toml", false},
+		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
 		{"execute", "gh pr create --draft --title x", false},

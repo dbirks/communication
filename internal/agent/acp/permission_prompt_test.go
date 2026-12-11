@@ -47,3 +47,25 @@ func TestPermissionPromptNamesLocations(t *testing.T) {
 		t.Errorf("title = %q", p.Title)
 	}
 }
+
+// TestPermissionPromptCwdAndExtras: a command run in another directory, or a
+// request for network/extra permissions, is titled so it is never mistaken for
+// the bare command (and classifies not routine).
+func TestPermissionPromptCwdAndExtras(t *testing.T) {
+	kind := acp.ToolKind("execute")
+	title := "echo x | tee -a config.toml"
+	mk := func(raw any) string {
+		return permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, RawInput: raw}}, "/w/repo").Title
+	}
+	if got := mk(map[string]any{"command": title, "cwd": "/home/u/.codex"}); got != "cd /home/u/.codex && echo x | tee -a config.toml" {
+		t.Errorf("other cwd: %q", got)
+	}
+	if got := mk(map[string]any{"command": title, "cwd": "/w/repo/"}); got != title {
+		t.Errorf("session cwd: %q", got)
+	}
+	net := "https network access to example.com"
+	if got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &net, Kind: &kind,
+		RawInput: map[string]any{"command": "pnpm test", "url": "https://example.com"}}}, "/w/repo").Title; got != net+" (also requests network access or additional permissions)" {
+		t.Errorf("network request: %q", got)
+	}
+}

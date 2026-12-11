@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +31,10 @@ type handle struct {
 	transport Transport
 	stdin     io.Closer
 
-	sessionID       string
+	sessionID string
+	// workDir is the session's working directory (the cwd it was opened
+	// with), so a prompt naming another cwd can say so.
+	workDir         string
 	protocolVersion int
 	loadSession     bool
 
@@ -223,6 +227,7 @@ func (h *handle) handshake(ctx context.Context, spec domain.AgentLaunchSpec, opt
 		h.logger.Info("acp: agent does not accept http MCP servers", "servers", nameArgs)
 	}
 
+	h.workDir = spec.WorkDir
 	newReq := acp.NewSessionRequest{
 		Cwd:        spec.WorkDir,
 		McpServers: mcpServers,
@@ -796,7 +801,7 @@ func (h *handle) RequestPermission(ctx context.Context, params acp.RequestPermis
 			case <-dctx.Done():
 			}
 		}()
-		choice, err := decider(dctx, permissionPrompt(params))
+		choice, err := decider(dctx, permissionPromptIn(params, h.workDir))
 		if err != nil {
 			if h.logger != nil {
 				h.logger.Warn("acp: permission decider failed; answering cancelled",
@@ -845,6 +850,11 @@ func (h *handle) RequestPermission(ctx context.Context, params acp.RequestPermis
 // permissionPrompt normalises an ACP permission request into the domain
 // shape the worker bridges to a human.
 func permissionPrompt(params acp.RequestPermissionRequest) domain.PermissionPrompt {
+	return permissionPromptIn(params, "")
+}
+
+// permissionPromptIn is permissionPrompt for a session opened in workDir.
+func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) domain.PermissionPrompt {
 	title := ""
 	if params.ToolCall.Title != nil {
 		title = *params.ToolCall.Title
@@ -861,8 +871,23 @@ func permissionPrompt(params acp.RequestPermissionRequest) domain.PermissionProm
 	// command itself, so a person and the orchestrator classifier both judge
 	// what will run rather than a description of it.
 	if p.Kind == "execute" {
-		if cmd := rawInputCommand(params.ToolCall.RawInput); cmd != "" && cmd != strings.TrimSpace(strings.Trim(strings.TrimSpace(title), "`")) {
+		raw, _ := params.ToolCall.RawInput.(map[string]any)
+		cmd := rawInputCommand(params.ToolCall.RawInput)
+		// A request for more than running the command (codex-acp: network
+		// access, additional write paths) keeps the adapter's own title, so
+		// nobody mistakes it for the bare command.
+		_, wantsURL := raw["url"]
+		_, wantsPerms := raw["additionalPermissions"]
+		if cmd != "" && cmd != strings.TrimSpace(strings.Trim(strings.TrimSpace(title), "`")) && !wantsURL && !wantsPerms {
 			p.Title = cmd
+		}
+		if wantsURL || wantsPerms {
+			p.Title = strings.TrimSpace(p.Title + " (also requests network access or additional permissions)")
+		}
+		// The agent may choose the command's working directory: when it is
+		// not the session's, the title says so (and `cd` is never routine).
+		if cwd, _ := raw["cwd"].(string); cwd != "" && filepath.Clean(cwd) != filepath.Clean(workDir) {
+			p.Title = "cd " + shellQuote(cwd) + " && " + p.Title
 		}
 	}
 	// A file prompt's paths may live only in locations (codex-acp titles every

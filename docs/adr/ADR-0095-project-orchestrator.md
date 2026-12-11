@@ -183,6 +183,11 @@ plan. This section replaces anything it contradicts above.
       a function); a file prompt's ACP `locations` are named in its title (codex-acp titles every edit "Edit
       files"), and a read/edit/move prompt must name a path-like word; vitest operands must be file filters or
       `run` (not `init`); `--` ends options for commands that take operands.
+    - Ninth fresh review: an execute prompt whose `rawInput.cwd` is not the session's working directory is
+      titled `cd <cwd> && <command>` (codex-acp lets the model choose the cwd; `cd` is never routine), and a
+      request that also asks for network access or additional permissions (`rawInput.url`,
+      `additionalPermissions`) keeps the adapter's title with that request named. Note: codex-acp 2.6.0 strips
+      any `…/bash|sh|zsh -lc` prefix itself, so `trustedShells` applies only to adapters that send argv.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,
