@@ -890,14 +890,25 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 			p.Title = "cd " + shellQuote(cwd) + " && " + p.Title
 		}
 	}
+	// File prompts name paths inside the session's directory relative to it,
+	// so the orchestrator classifier can tell them from paths elsewhere.
+	rel := func(path string) string {
+		if workDir == "" {
+			return path
+		}
+		return strings.ReplaceAll(path, strings.TrimSuffix(filepath.Clean(workDir), "/")+"/", "")
+	}
+	if p.Kind != "execute" {
+		p.Title = rel(p.Title)
+	}
 	// A file prompt's paths may live only in locations (codex-acp titles every
 	// edit "Edit files"): name them in the title, so a person sees what is
 	// touched and the orchestrator classifier checks those paths.
 	if p.Kind != "execute" && len(params.ToolCall.Locations) > 0 {
 		var paths []string
 		for _, l := range params.ToolCall.Locations {
-			if l.Path != "" && !strings.Contains(p.Title, l.Path) {
-				paths = append(paths, l.Path)
+			if lp := rel(l.Path); lp != "" && !strings.Contains(p.Title, lp) {
+				paths = append(paths, lp)
 			}
 		}
 		if len(paths) > 0 {

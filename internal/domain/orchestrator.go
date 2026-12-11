@@ -147,7 +147,7 @@ var neverRoutine = regexp.MustCompile(
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions)\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -184,6 +184,17 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		}
 		if m := sensitivePath.FindString(title); m != "" {
 			return PromptClass{Reason: "the " + kind + " touches " + strings.TrimSpace(m) + ", which is never routine"}
+		}
+		if m := neverRoutine.FindString(title); m != "" {
+			return PromptClass{Reason: "the " + kind + " names " + strings.TrimSpace(m) + ", which is never routine"}
+		}
+		// Every path it names is inside the working tree: the worker writes
+		// paths under the session's directory as relative ones, so an
+		// absolute, home or .. path is somewhere else.
+		for _, w := range strings.Fields(title) {
+			if outsideTree(strings.Trim(w, "`'\",:;()")) {
+				return PromptClass{Reason: "the " + kind + " touches " + w + ", outside the working tree"}
+			}
 		}
 		// A file prompt must name a file: at least one path-like word ("Edit
 		// files" or a bare verb hides what it touches).
@@ -340,7 +351,7 @@ func lexShell(cmd string) ([][]string, string) {
 				return nil, why
 			}
 			i++
-		case r == '\n' || r == '\r' || r == ';':
+		case r == '\n' || r == ';':
 			if why := flush(); why != "" {
 				return nil, why
 			}
@@ -495,6 +506,11 @@ func checkCommand(words []string) string {
 		// its subcommands (init installs dependencies).
 		if spec.head == "pnpm exec vitest" && w != "run" && !strings.ContainsAny(w, "/.") {
 			return "the vitest argument " + w + " is not routine"
+		}
+		// cp/mv of a directory's contents (src/.) move dotfiles whose names
+		// never appear on the line.
+		if (spec.head == "cp" || spec.head == "mv") && (w == "." || strings.HasSuffix(w, "/.")) && operands == 1 {
+			return "copying a directory's contents with " + w + " is not routine"
 		}
 		if spec.head == "make" && strings.Contains(w, "=") {
 			return "the make variable " + w + " is not routine"

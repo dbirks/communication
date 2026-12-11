@@ -126,7 +126,7 @@ plan. This section replaces anything it contradicts above.
    servers from `~/.pi/agent/mcp.json` (headers may read a file), which is a later option if the CLI proves
    insufficient. Source: research notes of 2026-12-11 against the npm tarballs.
 12. **Fresh-review hardening (2026-12-11).** An independent review found `routine` did not fail closed; fixed:
-    - `ClassifyPrompt` splits on a single `&` and `\r`; refuses any `VAR=` assignment, any redirect other than
+    - `ClassifyPrompt` splits on a single `&` (a `\r` is refused since the twelfth review); refuses any `VAR=` assignment, any redirect other than
       `2>&1`/`>/dev/null`, `find` actions (`-exec`, `-delete`, `-fprint`…), substitution, and sensitive paths
       (agent config `.claude/` `.codex/` `.pi/`, `.git/`, dotfile credentials, `~`/`$HOME`, `/etc` …); the
       checks also run on the command with quotes and backslashes removed (`g''it push`). Heads that execute
@@ -197,6 +197,12 @@ plan. This section replaces anything it contradicts above.
       so any pnpm setting could be set). Residual, accepted with `go test`'s: `pnpm test`/`run` install what
       `package.json` names before running (pnpm's default), through the egress allowlist; dependency install
       scripts stay blocked by pnpm's build allowlist.
+    - Twelfth fresh review: a carriage return is refused (bash keeps it inside a word, so `make all x<CR>echo
+      SHELL=…` ran inline code); file prompts are held to the working tree — the worker names paths under the
+      session's directory relative to it, and any absolute, home or `..` path in a read/edit/move/search title
+      is not routine, nor is a never-routine word such as `secret`; `pnpm-workspace.yaml`, `mise*.toml` and
+      `.tool-versions` are sensitive (they change tool settings, including pnpm's build allowlist); `cp`/`mv` of
+      `dir/.` is refused (it moves dotfiles whose names never appear).
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

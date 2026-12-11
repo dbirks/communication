@@ -69,3 +69,18 @@ func TestPermissionPromptCwdAndExtras(t *testing.T) {
 		t.Errorf("network request: %q", got)
 	}
 }
+
+// TestPermissionPromptRelativePaths: file prompts name paths under the
+// session's directory relative to it; paths elsewhere stay absolute, so the
+// classifier can refuse them.
+func TestPermissionPromptRelativePaths(t *testing.T) {
+	kind := acp.ToolKind("edit")
+	title := "Edit /w/repo/internal/x.go"
+	p := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{
+		Title: &title, Kind: &kind,
+		Locations: []acp.ToolCallLocation{{Path: "/w/repo/internal/x.go"}, {Path: "/usr/local/bin/pnpm"}},
+	}}, "/w/repo")
+	if p.Title != "Edit internal/x.go /usr/local/bin/pnpm" {
+		t.Errorf("title = %q", p.Title)
+	}
+}
