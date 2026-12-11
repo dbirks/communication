@@ -134,8 +134,8 @@ var neverRoutine = regexp.MustCompile(
 // blanket permission), git internals and hooks, credentials, the home
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
-	`(?i)(^|[\s/'"=:(` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git|github|husky|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)\.md\b|` +
+	`(?i)(^|[\s/'"=:(` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)\.md\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -147,6 +147,9 @@ var benignRedirect = regexp.MustCompile(`\s*(?:[12]?>&[12]|&>\s*/dev/null|[12]?>
 // Separators between command segments; every segment must be routine. A
 // single `&` (background) separates too.
 var segmentSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||&|\n|\r)\s*`)
+
+// emptyQuotedWord matches a word made only of empty quote pairs.
+var emptyQuotedWord = regexp.MustCompile(`(^|\s)(?:''|"")+(\s|$)`)
 
 // quotedSpan matches one single- or double-quoted span; the shell never
 // expands a glob inside one.
@@ -224,6 +227,12 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	// Quoting and escapes can hide a word (`g''it push`, `gi\t push`): the
 	// shell joins the pieces, so every check also runs on the command with
 	// quotes and backslashes removed, and segments are read from that form.
+	// An empty quoted word ('' or "") is a real argument to the shell but
+	// vanishes once quotes are removed, so a value-taking option before it
+	// would swallow the next word unchecked (go test -run '' -toolexec=x).
+	if emptyQuotedWord.MatchString(cmd) {
+		return PromptClass{Reason: "the command has an empty quoted argument, which cannot be checked"}
+	}
 	bare := strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(cmd)
 	for _, form := range []string{cmd, bare} {
 		if m := neverRoutine.FindString(form); m != "" {

@@ -159,6 +159,11 @@ plan. This section replaces anything it contradicts above.
       driving it would act with the creator's authority. Agent instruction and hook files (`CLAUDE.md`,
       `AGENTS.md`, `.mcp.json`, `.husky/`, `.cargo/`, `.env*`, `.pgpass`) joined the sensitive paths, and a
       file prompt that names no file is not routine.
+    - Fourth fresh review: a word made only of empty quotes (`''`) is refused — it is a real shell argument
+      that vanishes when quotes are stripped, letting a value option swallow the next word unchecked; `.git*`,
+      `.pnpmfile.cjs`, `lefthook*`, `.pre-commit-config*` and shell rc files joined the sensitive paths.
+      Residual, accepted: a recursive read (`grep -r`) may print in-tree dotfile contents into the transcript;
+      it reads only what the sandboxed workspace holds, and materialized secrets are redacted.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,
