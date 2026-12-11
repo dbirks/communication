@@ -586,7 +586,16 @@ func orchLine(e events.Envelope) string {
 		if st != "completed" && st != "failed" {
 			return ""
 		}
-		return fmt.Sprintf("[tool %s] %s", st, str("title"))
+		line := fmt.Sprintf("[tool %s] %s", st, str("title"))
+		// The journal's own bounded, redacted preview — what a person watching
+		// the chat sees — so the orchestrator can report a test summary.
+		if out := strings.TrimSpace(str("output_preview")); out != "" {
+			line += "\n" + out
+			if tb, _ := p["truncated"].(bool); tb {
+				line += "\n(output truncated)"
+			}
+		}
+		return line
 	case events.TypeConversationPermissionRequested:
 		return fmt.Sprintf("[prompt %s] %s (%s)", str("permission_request_id"), str("title"), str("kind"))
 	case events.TypeConversationPermissionDecided:
