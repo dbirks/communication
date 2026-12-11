@@ -235,6 +235,13 @@ plan. This section replaces anything it contradicts above.
       `tsBuildInfoFile`/`generateTrace` write anywhere, outside the tree included); `apm.yml`,
       `apm.lock.yaml`, `apm_modules/` and `.apm/` are sensitive (APM staging installs agent config from them);
       a file prompt's path glued to a prefix (`path:/opt/x`, `[/etc/x]`) is still held to the tree.
+    - Fifteenth review, second half: the sink's holdback is replaced by a per-stream token filter applied as
+      text arrives. It remembers a token in progress across chunks and flushes, emits `cot_[REDACTED]` the
+      moment the underscore arrives and drops up to 43 token characters after it, so no pause, size cap, tool
+      call, retry line or finish can split a token past redaction (a 1.5 s pause or a retry line had let one
+      through). A message chunk flushes a buffered thought first, and a notice or retry line flushes both,
+      so transcript order holds. The resolver requires the token's owner to still be a maintainer or
+      contributor of the project.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

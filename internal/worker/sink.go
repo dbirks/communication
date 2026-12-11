@@ -42,11 +42,9 @@ type turnSink struct {
 	mu      sync.Mutex
 	msg     strings.Builder
 	thought strings.Builder
-	// holding is set only around a flush made while text is still streaming
-	// (the idle timer, the size cap): such a flush keeps back a tail that
-	// might begin an orchestrator token. Every other flush (a tool call,
-	// notice, stream switch, finish) ends the text segment and takes it all.
-	holding bool
+	// msgTok and thoughtTok mask orchestrator tokens as each stream's text
+	// arrives, remembering a token in progress across chunks and flushes.
+	msgTok, thoughtTok tokenFilter
 	// full keeps the whole agent message text (bounded by MailScanCap) for
 	// the end-of-turn agent-mail command scan (ADR-0072): the coalesced
 	// journal chunks are what a human reads, but a mail command can straddle
@@ -115,53 +113,57 @@ func (l *TurnLoop) unitRedact(conversationID string) func(string) (string, int) 
 // hands the owner's authority to other readers of the chat.
 var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
 
-// takeLocked empties buf for a flush. While holding it keeps back a tail
-// that could be the start of an orchestrator token ("…cot_AbC" with the rest
-// still streaming): redacting each flush alone would miss a token split by an
-// idle flush, and the reader joins the chunks back together.
-func (s *turnSink) takeLocked(buf *strings.Builder) string {
-	text := buf.String()
-	buf.Reset()
-	if !s.holding {
-		return text
-	}
-	if i := tokenTailStart(text); i < len(text) {
-		buf.WriteString(text[i:])
-		text = text[:i]
-	}
-	return text
+// tokenFilter masks ADR-0095 orchestrator tokens in a stream of text chunks
+// as they arrive, so no flush boundary (an idle pause, the size cap, a tool
+// call, a retry line, finish) can split a token past the redactor: the state
+// of a token in progress lives here, not in a buffer. "cot_" becomes
+// "cot_[REDACTED]" the moment its underscore arrives, and up to 43 base64url
+// characters after it are dropped. The prefix letters themselves are shown as
+// they come ("c", "co", "cot" are ordinary text until the underscore).
+type tokenFilter struct {
+	// matched counts the prefix letters seen ("cot_" → 4); body counts the
+	// dropped token characters after it.
+	matched, body int
 }
 
-// tokenTailStart returns where a trailing partial orchestrator token begins
-// (a suffix that is a proper prefix of cot_ + 43 base64url characters), or
-// len(text) when there is none.
-func tokenTailStart(text string) int {
-	const prefix = "cot_"
-	full := len(prefix) + 43
-	// Scan only after the last complete token: holding back the end of a
-	// whole token would leave the rest unmatched by the redactor.
-	start := max(0, len(text)-full+1)
-	if m := orchestratorTokenPattern.FindAllStringIndex(text, -1); len(m) > 0 {
-		start = max(start, m[len(m)-1][1])
+const orchTokenPrefix, orchTokenBody = "cot_", 43
+
+func isTokenChar(c byte) bool {
+	return c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// filter returns chunk with every orchestrator token (or token in progress)
+// masked, carrying its state to the next chunk.
+func (f *tokenFilter) filter(chunk string) string {
+	if f.matched == 0 && !strings.Contains(chunk, "c") {
+		return chunk
 	}
-	for i := start; i < len(text); i++ {
-		tail := text[i:]
-		n := min(len(tail), len(prefix))
-		if tail[:n] != prefix[:n] {
-			continue
-		}
-		ok := true
-		for _, r := range tail[n:] {
-			if !(r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
-				ok = false
-				break
+	var out strings.Builder
+	for i := 0; i < len(chunk); i++ {
+		c := chunk[i]
+		if f.matched == len(orchTokenPrefix) {
+			if isTokenChar(c) && f.body < orchTokenBody {
+				f.body++
+				continue
 			}
+			f.matched, f.body = 0, 0
 		}
-		if ok {
-			return i
+		switch {
+		case c == orchTokenPrefix[f.matched]:
+			f.matched++
+			out.WriteByte(c)
+			if f.matched == len(orchTokenPrefix) {
+				out.WriteString("[REDACTED]")
+			}
+		case c == orchTokenPrefix[0]:
+			f.matched = 1
+			out.WriteByte(c)
+		default:
+			f.matched = 0
+			out.WriteByte(c)
 		}
 	}
-	return len(text)
+	return out.String()
 }
 
 func redactOrchestratorTokens(text string) (string, int) {
@@ -190,18 +192,21 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		// answer, the thread-list preview or the mail, which all quote this
 		// turn's conversation.message.agent rows (round-6 review defect).
 		if line := retryStatusLine(ev.Text); line != "" {
-			s.flushMsgLocked(false)
+			s.flushAllLocked()
 			s.retryNoticeLocked(line)
+			// The launcher restarts the answer: a token in progress ended.
+			s.msgTok = tokenFilter{}
 			return
 		}
-		s.msg.WriteString(ev.Text)
+		// Order is transcript order: a buffered thought goes first.
+		s.flushThoughtLocked()
+		text := s.msgTok.filter(ev.Text)
+		s.msg.WriteString(text)
 		if s.full.Len() < MailScanCap {
-			s.full.WriteString(ev.Text)
+			s.full.WriteString(text)
 		}
 		if s.msg.Len() >= s.w.cfg.MaxChunkBytes {
-			s.holding = true
 			s.flushMsgLocked(false)
-			s.holding = false
 			s.armIdleLocked()
 			return
 		}
@@ -210,11 +215,9 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		// Order is transcript order: thoughts and messages cannot share a
 		// buffer, so a stream switch flushes the other one first.
 		s.flushMsgLocked(false)
-		s.thought.WriteString(ev.Text)
+		s.thought.WriteString(s.thoughtTok.filter(ev.Text))
 		if s.thought.Len() >= s.w.cfg.MaxChunkBytes {
-			s.holding = true
 			s.flushThoughtLocked()
-			s.holding = false
 			s.armIdleLocked()
 			return
 		}
@@ -317,7 +320,7 @@ func (s *turnSink) notice(kind, text string) {
 	if s.closed || s.lost {
 		return
 	}
-	s.flushMsgLocked(false)
+	s.flushAllLocked()
 	text = s.redact(text)
 	s.appendLocked(TurnEvent{
 		Type:      events.TypeConversationNotice,
@@ -404,25 +407,7 @@ func (s *turnSink) armIdleLocked() {
 		if s.closed || s.lost || s.flushGen != gen {
 			return
 		}
-		s.holding = true
 		s.flushAllLocked()
-		s.holding = false
-		// A held tail ("…spec" ends in c) is shown after a longer quiet
-		// spell even if no more text comes: by then it is not a token in
-		// flight.
-		if s.msg.Len() > 0 || s.thought.Len() > 0 {
-			s.flushGen++
-			again := s.flushGen
-			go func() {
-				<-clock.After(4 * idle)
-				s.mu.Lock()
-				defer s.mu.Unlock()
-				if s.closed || s.lost || s.flushGen != again {
-					return
-				}
-				s.flushAllLocked()
-			}()
-		}
 	}()
 }
 
@@ -433,7 +418,8 @@ func (s *turnSink) flushAllLocked() {
 
 // flushMsgLocked writes the buffered agent text as ordered, bounded chunks.
 func (s *turnSink) flushMsgLocked(final bool) {
-	text := s.redact(s.takeLocked(&s.msg))
+	text := s.redact(s.msg.String())
+	s.msg.Reset()
 	if text == "" {
 		return
 	}
@@ -478,7 +464,8 @@ func (s *turnSink) flushMsgLocked(final bool) {
 }
 
 func (s *turnSink) flushThoughtLocked() {
-	text := s.redact(s.takeLocked(&s.thought))
+	text := s.redact(s.thought.String())
+	s.thought.Reset()
 	if text == "" {
 		return
 	}

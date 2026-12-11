@@ -24,6 +24,12 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 	t.Cleanup(pool.Close)
 
 	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships (project_id, user_id, role) VALUES ($1, $2, 'contributor') ON CONFLICT DO NOTHING`, projectID, userID); err != nil {
+		t.Fatalf("add membership: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM memberships WHERE project_id = $1 AND user_id = $2`, projectID, userID)
+	})
 	chat := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "plain chat")
 	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
 	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
@@ -82,6 +88,18 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 	}
 	if got.ProjectID != projectID || got.ConversationID != orch || got.UserID != userID || got.TokenID != scope.TokenID {
 		t.Errorf("resolved scope = %+v, want project %s conversation %s user %s", got, projectID, orch, userID)
+	}
+
+	// A removed owner's token is dead; re-adding the owner as a viewer does
+	// not revive it (only a writing member's token resolves).
+	if _, err := pool.Exec(ctx, `UPDATE memberships SET role = 'viewer' WHERE project_id = $1 AND user_id = $2`, projectID, userID); err != nil {
+		t.Fatalf("demote: %v", err)
+	}
+	if _, err := s.ResolveOrchestratorToken(ctx, token); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Errorf("viewer owner's token err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE memberships SET role = 'contributor' WHERE project_id = $1 AND user_id = $2`, projectID, userID); err != nil {
+		t.Fatalf("restore: %v", err)
 	}
 
 	// Malformed and unknown tokens.
@@ -186,6 +204,12 @@ func TestAPIOrchestratorResolver(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO memberships (project_id, user_id, role) VALUES ($1, $2, 'contributor') ON CONFLICT DO NOTHING`, projectID, userID); err != nil {
+		t.Fatalf("add membership: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM memberships WHERE project_id = $1 AND user_id = $2`, projectID, userID)
+	})
 	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "orchestrator")
 	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1`, orch); err != nil {
 		t.Fatalf("mark orchestrator: %v", err)

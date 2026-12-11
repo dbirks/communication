@@ -90,43 +90,26 @@ func TestOrchTokenAlive(t *testing.T) {
 	}
 }
 
-// TestTokenTailStart: a flush keeps back only a tail that could still grow
-// into an orchestrator token.
-func TestTokenTailStart(t *testing.T) {
-	for _, tc := range []struct {
-		in   string
-		want int
-	}{
-		{"hello", 5},
-		{"token c", 6},
-		{"token cot", 6},
-		{"token cot_AbC-9", 6},
-		{"token cot_AbC 9", 15},
-		{"x cot_" + strings.Repeat("a", 42), 2},
-		{"x cot_" + strings.Repeat("a", 43), 49},
-		// A whole token ending in c, co or cot is not a partial one.
-		{"x cot_" + strings.Repeat("a", 42) + "c", 49},
-		{"x cot_" + strings.Repeat("a", 40) + "cot", 49},
-		{"x cot_" + strings.Repeat("a", 43) + " cot_A", 50},
-	} {
-		if got := tokenTailStart(tc.in); got != tc.want {
-			t.Errorf("tokenTailStart(%q) = %d, want %d", tc.in, got, tc.want)
+// TestTokenFilterAcrossChunks: however a token is split across chunks
+// (a pause, a retry, any flush between them), the joined output never holds
+// more than its prefix and the mask; ordinary text passes untouched.
+func TestTokenFilterAcrossChunks(t *testing.T) {
+	tok := "cot_" + strings.Repeat("A", 42) + "c"
+	text := "token: " + tok + " done; spec, cot, co"
+	for cut1 := 0; cut1 <= len(text); cut1++ {
+		for cut2 := cut1; cut2 <= len(text); cut2 += 7 {
+			var f tokenFilter
+			got := f.filter(text[:cut1]) + f.filter(text[cut1:cut2]) + f.filter(text[cut2:])
+			if want := "token: cot_[REDACTED] done; spec, cot, co"; got != want {
+				t.Fatalf("cuts %d/%d: %q, want %q", cut1, cut2, got, want)
+			}
 		}
 	}
-}
-
-// TestTakeLockedHoldsOnlyWhileStreaming: a flush that ends the text segment
-// (tool call, notice, finish) takes every byte; only a streaming flush keeps a
-// possible token start back.
-func TestTakeLockedHoldsOnlyWhileStreaming(t *testing.T) {
-	s := &turnSink{}
-	s.msg.WriteString("Checking go vet, etc")
-	if got := s.takeLocked(&s.msg); got != "Checking go vet, etc" || s.msg.Len() != 0 {
-		t.Errorf("segment-ending flush = %q (kept %q)", got, s.msg.String())
+	var f tokenFilter
+	if got := f.filter("x cot_AbC") + f.filter("-9 y"); got != "x cot_[REDACTED] y" {
+		t.Errorf("partial token: %q", got)
 	}
-	s.msg.WriteString("token cot_AbC")
-	s.holding = true
-	if got := s.takeLocked(&s.msg); got != "token " || s.msg.String() != "cot_AbC" {
-		t.Errorf("streaming flush = %q (kept %q)", got, s.msg.String())
+	if got := f.filter("no token here"); got != "no token here" {
+		t.Errorf("plain text: %q", got)
 	}
 }
