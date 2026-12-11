@@ -188,6 +188,11 @@ plan. This section replaces anything it contradicts above.
       request that also asks for network access or additional permissions (`rawInput.url`,
       `additionalPermissions`) keeps the adapter's title with that request named. Note: codex-acp 2.6.0 strips
       any `…/bash|sh|zsh -lc` prefix itself, so `trustedShells` applies only to adapters that send argv.
+    - Tenth fresh review: `--` is accepted only by commands that read every later word as a path (git
+      diff/log/show/add/restore, grep, rg, cat, ls, wc, cp, mv), and those words still pass every operand rule
+      (`find -- . -exec`, `make -- GO=…` had skipped them); permission-prompt titles are masked for secrets and
+      `cot_` tokens before they are stored; moving the orchestrator to another profile revokes its tokens like
+      turning it off; a long `wait` re-checks its token on every poll.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

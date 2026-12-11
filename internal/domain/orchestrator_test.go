@@ -229,6 +229,16 @@ func TestClassifyPrompt(t *testing.T) {
 		// Ninth fresh review (2026-12-11): titles the ACP layer builds for another
 		// cwd or for extra permissions fail closed.
 		{"execute", "cd /home/u/.codex && echo x | tee -a config.toml", false},
+		// Tenth fresh review (2026-12-11): words after -- keep every check.
+		{"execute", "find -- . -name a.txt -exec python3 -c 1 ';'", false},
+		{"execute", "find -- . -delete", false},
+		{"execute", "make -- test 'GO=python3'", false},
+		{"execute", "git checkout -b -- x y", false},
+		{"execute", "pnpm exec vitest -- init", false},
+		{"execute", "go build -- -toolexec=x", false},
+		{"execute", "sort -- -o x", false},
+		{"execute", "grep -rn foo -- internal", true},
+		{"execute", "cat -- ../x", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

@@ -68,6 +68,10 @@ type cmdSpec struct {
 	attached string
 	// maxOperands caps the operands (0: no cap).
 	maxOperands int
+	// dashdash: the command reads every word after `--` as a path operand
+	// (git diff, grep, cat…). Elsewhere `--` is refused: find, make, go and
+	// script runners give the words after it other meanings.
+	dashdash bool
 }
 
 // routineCommands are builds, tests, linters, formatters, read-only
@@ -100,30 +104,30 @@ var routineCommands = []cmdSpec{
 	{head: "python -m pytest", flags: "qvxs", valFlags: "k", long: "--lf --ff", longVal: "--tb --maxfail", operands: true},
 	{head: "mise ls"},
 	{head: "git status", flags: "sb", long: "--short --porcelain --branch", operands: true},
-	{head: "git diff", long: "--stat --cached --staged --name-only --name-status --shortstat --check", operands: true},
-	{head: "git log", flags: "p", valFlags: "n", numeric: true, long: "--oneline --stat --graph --name-only --decorate --reverse", longVal: "--format --pretty --since --until --author", attached: "--format --pretty", operands: true},
-	{head: "git show", long: "--stat --name-only --oneline", longVal: "--format --pretty", attached: "--format --pretty", operands: true},
-	{head: "git add", flags: "Au", long: "--all", operands: true},
+	{head: "git diff", long: "--stat --cached --staged --name-only --name-status --shortstat --check", operands: true, dashdash: true},
+	{head: "git log", flags: "p", valFlags: "n", numeric: true, long: "--oneline --stat --graph --name-only --decorate --reverse", longVal: "--format --pretty --since --until --author", attached: "--format --pretty", operands: true, dashdash: true},
+	{head: "git show", long: "--stat --name-only --oneline", longVal: "--format --pretty", attached: "--format --pretty", operands: true, dashdash: true},
+	{head: "git add", flags: "Au", long: "--all", operands: true, dashdash: true},
 	{head: "git commit", flags: "a", valFlags: "m", long: "--no-edit", operands: true},
 	{head: "git checkout -b", operands: true, maxOperands: 1},
 	{head: "git switch -c", operands: true, maxOperands: 1},
 	{head: "git branch", flags: "av", long: "--show-current --list", operands: true},
 	{head: "git rev-parse", long: "--abbrev-ref --short --show-toplevel", operands: true},
-	{head: "git restore", long: "--staged --worktree", operands: true},
+	{head: "git restore", long: "--staged --worktree", operands: true, dashdash: true},
 	{head: "git stash list"},
-	{head: "ls", flags: "laRh1tSdFArs", operands: true},
-	{head: "cat", flags: "n", operands: true},
+	{head: "ls", flags: "laRh1tSdFArs", operands: true, dashdash: true},
+	{head: "cat", flags: "n", operands: true, dashdash: true},
 	{head: "head", valFlags: "nc", numeric: true, operands: true},
 	{head: "tail", valFlags: "nc", numeric: true, operands: true},
-	{head: "grep", flags: "rnilcvEFwohHqsRxz", valFlags: "eABCm", long: "--color", longVal: "--include --exclude --exclude-dir", operands: true},
-	{head: "rg", flags: "nilcwFSHN", valFlags: "tgeABCm", long: "--files --hidden --no-heading --count", longVal: "--type --glob --max-count --type-not", operands: true},
+	{head: "grep", flags: "rnilcvEFwohHqsRxz", valFlags: "eABCm", long: "--color", longVal: "--include --exclude --exclude-dir", operands: true, dashdash: true},
+	{head: "rg", flags: "nilcwFSHN", valFlags: "tgeABCm", long: "--files --hidden --no-heading --count", longVal: "--type --glob --max-count --type-not", operands: true, dashdash: true},
 	{head: "find", goStyle: true, flags: "print empty not o a", valFlags: "name iname path ipath type maxdepth mindepth newer size", operands: true},
-	{head: "wc", flags: "lwcm", operands: true},
+	{head: "wc", flags: "lwcm", operands: true, dashdash: true},
 	{head: "echo", flags: "ne", operands: true},
 	{head: "pwd"}, {head: "which", operands: true},
 	{head: "mkdir", flags: "p", operands: true}, {head: "touch", operands: true},
 	{head: "tee", flags: "a", operands: true},
-	{head: "cp", flags: "rRp", operands: true}, {head: "mv", flags: "n", operands: true},
+	{head: "cp", flags: "rRp", operands: true, dashdash: true}, {head: "mv", flags: "n", operands: true, dashdash: true},
 	{head: "sort", flags: "unr", operands: true}, {head: "uniq", flags: "c", operands: true},
 	{head: "diff", flags: "urq", operands: true}, {head: "true"},
 	{head: "test", goStyle: true, flags: "f d e z n s x r w eq ne lt gt le ge", operands: true},
@@ -474,6 +478,26 @@ func checkCommand(words []string) string {
 	bad := func(w string) string { return "the option " + w + " of " + spec.head + " is not routine" }
 	operands := 0
 	endOpts := false
+	// operand checks one operand: allowed at all, under the cap, and the
+	// per-command rules (make variables, vitest subcommands, the tree).
+	operand := func(w string) string {
+		if !spec.operands {
+			return "the command " + spec.head + " takes no argument " + w + " when routine"
+		}
+		operands++
+		if spec.maxOperands > 0 && operands > spec.maxOperands {
+			return "the command " + spec.head + " takes at most " + strconv.Itoa(spec.maxOperands) + " argument when routine"
+		}
+		// vitest's operands are file filters; a bare word may be one of
+		// its subcommands (init installs dependencies).
+		if spec.head == "pnpm exec vitest" && w != "run" && !strings.ContainsAny(w, "/.") {
+			return "the vitest argument " + w + " is not routine"
+		}
+		if spec.head == "make" && strings.Contains(w, "=") {
+			return "the make variable " + w + " is not routine"
+		}
+		return value(w)
+	}
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		// The value-taking option at the end of the line has no value.
@@ -487,13 +511,13 @@ func checkCommand(words []string) string {
 			return args[i], true
 		}
 		switch {
-		case w == "--" && spec.operands && !endOpts:
-			// Every later word is an operand (git diff HEAD -- path).
+		case w == "--" && spec.dashdash && !endOpts:
+			// Every later word is a path operand (git diff HEAD -- path).
 			endOpts = true
 		case w == "--" || w == "-":
 			return bad(w)
 		case endOpts:
-			if r := value(w); r != "" {
+			if r := operand(w); r != "" {
 				return r
 			}
 		case spec.goStyle && strings.HasPrefix(w, "-") && len(w) > 1:
@@ -566,22 +590,7 @@ func checkCommand(words []string) string {
 				break
 			}
 		default:
-			if !spec.operands {
-				return "the command " + spec.head + " takes no argument " + w + " when routine"
-			}
-			operands++
-			if spec.maxOperands > 0 && operands > spec.maxOperands {
-				return "the command " + spec.head + " takes at most " + strconv.Itoa(spec.maxOperands) + " argument when routine"
-			}
-			// vitest's operands are file filters; a bare word may be one of
-			// its subcommands (init installs dependencies).
-			if spec.head == "pnpm exec vitest" && w != "run" && !strings.ContainsAny(w, "/.") {
-				return "the vitest argument " + w + " is not routine"
-			}
-			if spec.head == "make" && strings.Contains(w, "=") {
-				return "the make variable " + w + " is not routine"
-			}
-			if r := value(w); r != "" {
+			if r := operand(w); r != "" {
 				return r
 			}
 		}

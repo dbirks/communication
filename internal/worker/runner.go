@@ -444,6 +444,14 @@ func (l *TurnLoop) turnWake(ctx context.Context) <-chan struct{} {
 // decider (ADR-0039 Option A). Nobody is ever asked, so the turn must not
 // sit pending until expiry waiting for a controller who was never consulted
 // (that is how a deny became an ask in a live run).
+// redactTitle masks a permission prompt's title like every journalled text
+// (materialized secrets, orchestrator tokens): the title is stored and shown
+// to every reader of the chat.
+func (rt *runningTurn) redactTitle(title string) string {
+	out, _ := rt.loop.unitRedact(rt.claim.ConversationID)(title)
+	return out
+}
+
 func (rt *runningTurn) decidePermission(ctx context.Context, p domain.PermissionPrompt) (domain.PermissionChoice, error) {
 	l := rt.loop
 	c := rt.claim
@@ -458,7 +466,7 @@ func (rt *runningTurn) decidePermission(ctx context.Context, p domain.Permission
 		// (UNIQUE (turn_id, acp_request_id) is the backstop).
 		ACPRequestID: fmt.Sprintf("%s-%d", safeKey(p.ToolCallID), l.now().UnixNano()),
 		ToolCallID:   p.ToolCallID,
-		Title:        bounded(p.Title, 200),
+		Title:        bounded(rt.redactTitle(p.Title), 200),
 		Kind:         p.Kind,
 		Options:      options,
 		Deadline:     deadline,

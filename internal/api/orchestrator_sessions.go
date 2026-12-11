@@ -55,6 +55,7 @@ type OrchestratorJournal interface {
 }
 
 type orchHandlers struct {
+	srv     *Server
 	cnv     *cnvHandlers
 	store   ConversationStore
 	journal OrchestratorJournal
@@ -76,6 +77,7 @@ const (
 // token's project, through the same store calls as the browser routes.
 func RegisterOrchestratorSessions(s *Server, store ConversationStore, profiles ProfileStore, journal OrchestratorJournal, orch OrchestratorSessionStore) {
 	h := &orchHandlers{
+		srv:       s,
 		cnv:       &cnvHandlers{store: store, profiles: profiles, srv: s},
 		store:     store,
 		journal:   journal,
@@ -132,6 +134,20 @@ func (h *orchHandlers) scope(w http.ResponseWriter, r *http.Request) (Caller, Or
 		return Caller{}, OrchestratorScope{}, false
 	}
 	return c, sc, true
+}
+
+// tokenStillValid re-resolves the request's bearer token. Without a resolver
+// (tests that stub the middleware) it trusts the original check.
+func (h *orchHandlers) tokenStillValid(r *http.Request) bool {
+	if h.srv == nil || h.srv.orchestrator == nil {
+		return true
+	}
+	token, ok := bearerToken(r)
+	if !ok {
+		return false
+	}
+	p, sc, err := h.srv.orchestrator.ResolveOrchestrator(r.Context(), token)
+	return err == nil && p != nil && p.UserID != "" && sc.ConversationID != ""
 }
 
 // target resolves a session id the orchestrator may act on: a chat of its own
@@ -467,6 +483,12 @@ func (h *orchHandlers) wait(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, map[string]any{"reason": "timeout", "session": st})
 			return
 		case <-time.After(h.pollEvery):
+		}
+		// A long wait re-checks its token each poll: a revoked or expired
+		// token (session closed, orchestrator turned off) ends the wait.
+		if !h.tokenStillValid(r) {
+			WriteProblem(w, http.StatusUnauthorized, "Unauthenticated", "The orchestrator token is not valid.")
+			return
 		}
 		next, err := h.store.GetConversation(ctx, c, view.ID)
 		if err != nil {

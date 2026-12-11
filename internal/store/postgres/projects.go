@@ -505,8 +505,10 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		return Project{}, ErrConflict
 	}
 
-	if in.OrchestratorProfileSet && in.OrchestratorProfileID == nil {
-		// ADR-0095: turning the orchestrator off ends its live tokens in the
+	if in.OrchestratorProfileSet && (in.OrchestratorProfileID == nil || current.OrchestratorProfileID == nil ||
+		*in.OrchestratorProfileID != *current.OrchestratorProfileID) {
+		// ADR-0095: turning the orchestrator off (or moving it to another
+		// profile) ends its live tokens in the
 		// same transaction (the resolver also refuses tokens of a project
 		// without an orchestrator profile, so this is belt and braces against
 		// a later re-enable inside the tokens' TTL).
