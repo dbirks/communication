@@ -2,8 +2,10 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -11,6 +13,12 @@ import (
 type fakeOrchTokens struct {
 	n       int
 	revoked []string
+	dead    map[string]bool
+	err     error
+}
+
+func (f *fakeOrchTokens) OrchestratorTokenValid(_ context.Context, token string) (bool, error) {
+	return !f.dead[token], f.err
 }
 
 func (f *fakeOrchTokens) MintOrchestratorToken(_ context.Context, _, _, _ string, _ time.Duration) (string, string, error) {
@@ -58,5 +66,47 @@ func TestRedactOrchestratorTokens(t *testing.T) {
 	l := &TurnLoop{}
 	if got, _ := l.unitRedact("none")("x " + tok); got != "x cot_[REDACTED]" {
 		t.Errorf("unitRedact without a unit = %q", got)
+	}
+}
+
+// TestOrchTokenAlive: a live orchestrator session whose token died is not
+// reused; a store error keeps it (a transient failure must not kill an agent).
+func TestOrchTokenAlive(t *testing.T) {
+	tokens := &fakeOrchTokens{dead: map[string]bool{"cot_dead": true}}
+	l := &TurnLoop{orch: OrchestratorConfig{Tokens: tokens}}
+	ctx := context.Background()
+	if !l.orchTokenAlive(ctx, &liveSession{}) {
+		t.Error("a non-orchestrator session must be kept")
+	}
+	if !l.orchTokenAlive(ctx, &liveSession{orchToken: "cot_live"}) {
+		t.Error("a live token must be kept")
+	}
+	if l.orchTokenAlive(ctx, &liveSession{orchToken: "cot_dead"}) {
+		t.Error("a dead token must relaunch the session")
+	}
+	tokens.err = errors.New("db down")
+	if !l.orchTokenAlive(ctx, &liveSession{orchToken: "cot_dead"}) {
+		t.Error("a store error must keep the session")
+	}
+}
+
+// TestTokenTailStart: a flush keeps back only a tail that could still grow
+// into an orchestrator token.
+func TestTokenTailStart(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"hello", 5},
+		{"token c", 6},
+		{"token cot", 6},
+		{"token cot_AbC-9", 6},
+		{"token cot_AbC 9", 15},
+		{"x cot_" + strings.Repeat("a", 42), 2},
+		{"x cot_" + strings.Repeat("a", 43), 49},
+	} {
+		if got := tokenTailStart(tc.in); got != tc.want {
+			t.Errorf("tokenTailStart(%q) = %d, want %d", tc.in, got, tc.want)
+		}
 	}
 }

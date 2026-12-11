@@ -69,9 +69,11 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 	var ok bool
 	if err := s.Pool.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM conversations
-			WHERE id = $1 AND project_id = $2 AND created_by = $3
-			  AND kind = 'orchestrator' AND status <> 'archived')`,
+			SELECT 1 FROM conversations c
+			JOIN projects p ON p.id = c.project_id
+			WHERE c.id = $1 AND c.project_id = $2 AND c.created_by = $3
+			  AND p.orchestrator_profile_id IS NOT NULL
+			  AND c.kind = 'orchestrator' AND c.status <> 'archived')`,
 		conversationID, projectID, userID).Scan(&ok); err != nil {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: check orchestrator conversation: %w", err)
 	}

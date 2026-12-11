@@ -38,6 +38,10 @@ type OrchestratorTokens interface {
 	// token another worker minted for the conversation's next session.
 	MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (token, tokenID string, err error)
 	RevokeOrchestratorToken(ctx context.Context, tokenID string) error
+	// OrchestratorTokenValid reports whether a token still resolves (not
+	// revoked, not expired, the project's orchestrator still on). A live
+	// session whose token died is relaunched with a fresh one.
+	OrchestratorTokenValid(ctx context.Context, token string) (bool, error)
 }
 
 // OrchestratorConfig is the worker's orchestrator wiring. A zero value turns
@@ -164,4 +168,15 @@ func orchestratorPrompt(c Claim, prompt string) string {
 		project = "this project"
 	}
 	return orchestrator.Brief(project, owner) + "\n\n---\n\n" + prompt
+}
+
+// orchTokenAlive reports whether a live session may keep its orchestrator
+// token. Non-orchestrator sessions and a check that cannot decide (store
+// error) keep the session: a transient error must not kill a working agent.
+func (l *TurnLoop) orchTokenAlive(ctx context.Context, s *liveSession) bool {
+	if s.orchToken == "" || l.orch.Tokens == nil {
+		return true
+	}
+	ok, err := l.orch.Tokens.OrchestratorTokenValid(ctx, s.orchToken)
+	return ok || err != nil
 }

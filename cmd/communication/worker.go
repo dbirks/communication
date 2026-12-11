@@ -2018,6 +2018,14 @@ func (w workerOrchTokens) MintOrchestratorToken(ctx context.Context, projectID, 
 	return token, sc.TokenID, err
 }
 
+func (w workerOrchTokens) OrchestratorTokenValid(ctx context.Context, token string) (bool, error) {
+	_, err := w.s.ResolveOrchestratorToken(ctx, token)
+	if errors.Is(err, postgres.ErrOrchestratorTokenInvalid) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (w workerOrchTokens) RevokeOrchestratorToken(ctx context.Context, tokenID string) error {
 	return w.s.RevokeOrchestratorToken(ctx, tokenID)
 }

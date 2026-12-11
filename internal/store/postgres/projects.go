@@ -517,6 +517,20 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 			WHERE project_id = $1::uuid AND revoked_at IS NULL`, projectID); err != nil {
 			return Project{}, fmt.Errorf("postgres: revoke orchestrator tokens: %w", err)
 		}
+		// A move switches the project's open orchestrators to the new
+		// profile (the ADR-0068 switch: the worker retires a live instance
+		// launched on another profile before the next turn).
+		if in.OrchestratorProfileID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE conversations c
+				SET agent_profile_id = ap.id, agent_profile_version = ap.version, updated_at = now()
+				FROM agent_profiles ap
+				WHERE ap.id = $2::uuid AND c.project_id = $1::uuid
+				  AND c.kind = 'orchestrator' AND c.status <> 'archived'
+				  AND c.agent_profile_id <> ap.id`, projectID, *in.OrchestratorProfileID); err != nil {
+				return Project{}, fmt.Errorf("postgres: switch orchestrator profile: %w", err)
+			}
+		}
 	}
 
 	updated, err := prjGetProject(ctx, tx, c, projectID)

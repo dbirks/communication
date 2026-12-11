@@ -832,11 +832,13 @@ export function AgentConversationComposer({
           className="text-[12.5px] text-muted"
           data-testid={ids.composerExplainer}
         >
-          {!canRequestControl
-            ? "You can watch this thread. Prompting and taking control need a project contributor role."
-            : control?.kind === "human"
-              ? `Only the controller (${control.display_name ?? nameOf(control.user_id ?? "")}) can send prompts. Take control to drive.`
-              : "Nobody is driving. Take control to send a prompt."}
+          {session.othersOrchestrator
+            ? "This is another member's orchestrator. Only the person who opened it can drive it."
+            : !canRequestControl
+              ? "You can watch this thread. Prompting and taking control need a project contributor role."
+              : control?.kind === "human"
+                ? `Only the controller (${control.display_name ?? nameOf(control.user_id ?? "")}) can send prompts. Take control to drive.`
+                : "Nobody is driving. Take control to send a prompt."}
         </p>
       ) : turnInProgress ? (
         <p

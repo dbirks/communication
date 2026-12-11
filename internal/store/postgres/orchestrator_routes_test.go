@@ -252,3 +252,58 @@ func TestOpenOrchestratorAndAttribution(t *testing.T) {
 		t.Fatalf("plain turn via=%q conv=%q", via, viaConv)
 	}
 }
+
+// TestOrchestratorProfileMoveSwitchesOpenOrchestrators: moving the project's
+// orchestrator to another profile switches its open orchestrator
+// conversations (so the worker relaunches them on the new profile) and
+// revokes their tokens; turning it off then makes minting refuse.
+func TestOrchestratorProfileMoveSwitchesOpenOrchestrators(t *testing.T) {
+	f := cnvSetup(t)
+	ctx := f.ctx()
+	caller := api.Caller{UserID: f.alice, OrganizationID: f.orgID}
+	orchStore := APIOrchestratorSessionStore{S: f.store}
+	first := f.cnvCreate(t, f.alice, "seed", "").AgentProfileID
+	var second string
+	if err := f.pool.QueryRow(ctx, `
+		INSERT INTO agent_profiles (organization_id, name, launcher_id)
+		VALUES ($1::uuid, 'Second orchestrator', 'pi') RETURNING id::text`, f.orgID).Scan(&second); err != nil {
+		t.Fatalf("insert profile: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1::uuid`, f.project)
+	})
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = $2::uuid WHERE id = $1::uuid`, f.project, first)
+	orch, _, err := orchStore.OpenOrchestrator(ctx, caller, f.project)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	tokens := &OrchestratorTokenStore{Pool: f.pool}
+	tok, _, err := tokens.MintOrchestratorToken(ctx, f.project, orch.ID, f.alice, time.Hour)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+
+	pc := Caller{UserID: f.alice, OrganizationID: f.orgID, IsOrgAdmin: true}
+	p, err := f.events.GetProject(ctx, pc, f.project)
+	if err != nil {
+		t.Fatalf("get project: %v", err)
+	}
+	p, err = f.events.SetProjectSettings(ctx, pc, f.project, ProjectSettings{OrchestratorProfileSet: true, OrchestratorProfileID: &second}, p.Version)
+	if err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	var now string
+	if err := f.pool.QueryRow(ctx, `SELECT agent_profile_id::text FROM conversations WHERE id = $1::uuid`, orch.ID).Scan(&now); err != nil || now != second {
+		t.Fatalf("orchestrator profile after move = %q (%v), want %s", now, err, second)
+	}
+	if _, err := tokens.ResolveOrchestratorToken(ctx, tok); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+		t.Fatalf("token after move: err=%v, want invalid", err)
+	}
+
+	if _, err := f.events.SetProjectSettings(ctx, pc, f.project, ProjectSettings{OrchestratorProfileSet: true}, p.Version); err != nil {
+		t.Fatalf("turn off: %v", err)
+	}
+	if _, _, err := tokens.MintOrchestratorToken(ctx, f.project, orch.ID, f.alice, time.Hour); err == nil {
+		t.Fatal("minting with the orchestrator off succeeded")
+	}
+}

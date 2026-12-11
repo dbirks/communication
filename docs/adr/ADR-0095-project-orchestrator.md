@@ -203,6 +203,15 @@ plan. This section replaces anything it contradicts above.
       is not routine, nor is a never-routine word such as `secret`; `pnpm-workspace.yaml`, `mise*.toml` and
       `.tool-versions` are sensitive (they change tool settings, including pnpm's build allowlist); `cp`/`mv` of
       `dir/.` is refused (it moves dotfiles whose names never appear).
+    - Twelfth review, second half (tokens, API, worker, UI): a reused live orchestrator session whose token
+      died (turned off and on, moved, past its TTL) is relaunched with a fresh token, since the MCP header is
+      fixed at `session/new`; moving the orchestrator to another profile switches the project's open
+      orchestrators to it (the ADR-0068 switch) as well as revoking their tokens; the sink holds back a trailing
+      partial `cot_…` until the next flush, so an idle flush cannot split a token past redaction; minting
+      refuses a project whose orchestrator is off; the UI hides the pin from viewers and offers nobody but the
+      creator the controls of an orchestrator. Kept on purpose: `start` may use any profile the owner could
+      pick (the answer level governs answering, not starting); one orchestrator turn loop per worker (other
+      workers claim the rest); settings gating follows every other project panel (`my_role`).
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

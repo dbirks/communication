@@ -660,6 +660,13 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 			l.mu.Unlock()
 			l.closeSession(ctx, s, "process_exited")
 			l.mu.Lock()
+		case sameProfile && !l.orchTokenAlive(ctx, s):
+			// The orchestrator's token died (turned off and on, moved, or past
+			// its TTL): its agent's tools would all answer 401, and the MCP
+			// header is fixed at session/new, so relaunch with a fresh token.
+			l.mu.Unlock()
+			l.closeSession(ctx, s, "token_revoked")
+			l.mu.Lock()
 		case sameProfile:
 			l.mu.Unlock()
 			if s.unit != nil {

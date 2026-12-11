@@ -42,6 +42,9 @@ type turnSink struct {
 	mu      sync.Mutex
 	msg     strings.Builder
 	thought strings.Builder
+	// finishing is set by finish: its flushes take every byte, including a
+	// held-back tail that might begin an orchestrator token.
+	finishing bool
 	// full keeps the whole agent message text (bounded by MailScanCap) for
 	// the end-of-turn agent-mail command scan (ADR-0072): the coalesced
 	// journal chunks are what a human reads, but a mail command can straddle
@@ -109,6 +112,49 @@ func (l *TurnLoop) unitRedact(conversationID string) func(string) (string, int) 
 // that prints its token file (an injected instruction, a careless cat) never
 // hands the owner's authority to other readers of the chat.
 var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
+
+// takeLocked empties buf for a flush. Before finish it keeps back a tail
+// that could be the start of an orchestrator token ("…cot_AbC" with the rest
+// still streaming): redacting each flush alone would miss a token split by an
+// idle flush, and the reader joins the chunks back together.
+func (s *turnSink) takeLocked(buf *strings.Builder) string {
+	text := buf.String()
+	buf.Reset()
+	if s.finishing {
+		return text
+	}
+	if i := tokenTailStart(text); i < len(text) {
+		buf.WriteString(text[i:])
+		text = text[:i]
+	}
+	return text
+}
+
+// tokenTailStart returns where a trailing partial orchestrator token begins
+// (a suffix that is a proper prefix of cot_ + 43 base64url characters), or
+// len(text) when there is none.
+func tokenTailStart(text string) int {
+	const prefix = "cot_"
+	full := len(prefix) + 43
+	for i := max(0, len(text)-full+1); i < len(text); i++ {
+		tail := text[i:]
+		n := min(len(tail), len(prefix))
+		if tail[:n] != prefix[:n] {
+			continue
+		}
+		ok := true
+		for _, r := range tail[n:] {
+			if !(r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return i
+		}
+	}
+	return len(text)
+}
 
 func redactOrchestratorTokens(text string) (string, int) {
 	n := 0
@@ -304,6 +350,7 @@ func (s *turnSink) finish(ctx context.Context, completed bool) {
 	if ctx != nil {
 		s.ctx = ctx
 	}
+	s.finishing = true
 	s.flushThoughtLocked()
 	s.flushMsgLocked(completed)
 	if completed && s.full.Len() == 0 {
@@ -353,8 +400,7 @@ func (s *turnSink) flushAllLocked() {
 
 // flushMsgLocked writes the buffered agent text as ordered, bounded chunks.
 func (s *turnSink) flushMsgLocked(final bool) {
-	text := s.redact(s.msg.String())
-	s.msg.Reset()
+	text := s.redact(s.takeLocked(&s.msg))
 	if text == "" {
 		return
 	}
@@ -399,8 +445,7 @@ func (s *turnSink) flushMsgLocked(final bool) {
 }
 
 func (s *turnSink) flushThoughtLocked() {
-	text := s.redact(s.thought.String())
-	s.thought.Reset()
+	text := s.redact(s.takeLocked(&s.thought))
 	if text == "" {
 		return
 	}

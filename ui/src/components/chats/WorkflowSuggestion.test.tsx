@@ -34,6 +34,7 @@ function makeSession(): ConversationSession {
     isController: true,
     roleKnown: true,
     canRequestControl: true,
+    othersOrchestrator: false,
     nameOf: () => meFixture.display_name,
     events: [],
     status: "live",

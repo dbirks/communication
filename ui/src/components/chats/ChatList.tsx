@@ -296,7 +296,7 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
         </div>
       </div>
 
-      {pinProject && pinProject.orchestrator_profile_id ? (
+      {pinProject && pinProject.orchestrator_profile_id && pinProject.my_role !== "viewer" ? (
         <OrchestratorPin
           project={pinProject}
           scope={projectId}

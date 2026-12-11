@@ -59,6 +59,8 @@ export interface ConversationSession {
   roleKnown: boolean;
   /** A contributor-or-above can ask for control; a viewer may only watch. */
   canRequestControl: boolean;
+  /** ADR-0095: another member's orchestrator — only its creator may drive it. */
+  othersOrchestrator: boolean;
   /** Merged actor name lookup (directory + hints from the conversation row). */
   nameOf: (userId: string) => string;
   events: EventEnvelope[];
@@ -185,7 +187,13 @@ export function useConversationSession(
   // While the role is still loading the button renders disabled rather than
   // appearing and vanishing; a viewer never gets an enabled one.
   const roleKnown = project.data !== undefined;
-  const canRequestControl = roleKnown ? project.data.my_role !== "viewer" : true;
+  // ADR-0095: only an orchestrator's creator may drive it; the server refuses
+  // anyone else, so nobody else is offered the controls.
+  const othersOrchestrator = Boolean(
+    data && me.data && data.kind === "orchestrator" && data.created_by !== me.data.id,
+  );
+  const canRequestControl =
+    !othersOrchestrator && (roleKnown ? project.data.my_role !== "viewer" : true);
 
   // Names come from the shared actor directory (me, users, members) merged with
   // the hints this conversation row holds (creator, controller, the turn's
@@ -359,6 +367,7 @@ export function useConversationSession(
     isController,
     roleKnown,
     canRequestControl,
+    othersOrchestrator,
     nameOf,
     events,
     status,
