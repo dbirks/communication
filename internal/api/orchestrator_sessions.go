@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbirks/communication/internal/events"
 )
@@ -239,6 +240,12 @@ func (h *orchHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
 	state := strings.TrimSpace(r.URL.Query().Get("state"))
+	// The browser list's shape check (ADR-0067): junk (a NUL, a path) never
+	// reaches the lookup. Answered 404 like any name the project lacks.
+	if repo != "" && (repo == "." || repo == ".." || !prjRepoNamePattern.MatchString(repo)) {
+		WriteProblem(w, http.StatusNotFound, "Not Found", "No such repository in this project.")
+		return
+	}
 	rows, err := h.store.ListConversations(r.Context(), c, sc.ProjectID, "", "", repo)
 	if err != nil {
 		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.sessions.list"}, err)
@@ -295,6 +302,16 @@ func (h *orchHandlers) start(w http.ResponseWriter, r *http.Request) {
 	body.Prompt = strings.TrimSpace(body.Prompt)
 	if body.Prompt == "" {
 		cnvInvalid(w, "prompt is required.")
+		return
+	}
+	// The same caps as the browser routes: the store relies on the handler
+	// to refuse longer text (an over-long value would be a 500 there).
+	if utf8.RuneCountInString(body.Prompt) > cnvMaxPromptLen {
+		cnvInvalid(w, fmt.Sprintf("prompt must be at most %d characters.", cnvMaxPromptLen))
+		return
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(body.Title)) > cnvMaxTitleLen {
+		cnvInvalid(w, fmt.Sprintf("title must be at most %d characters.", cnvMaxTitleLen))
 		return
 	}
 	profileID, err := h.resolveAgent(r.Context(), c, body.Agent)
@@ -399,6 +416,10 @@ func (h *orchHandlers) send(w http.ResponseWriter, r *http.Request) {
 	var body orchSendBody
 	if err := DecodeJSON(r, &body); err != nil || strings.TrimSpace(body.Text) == "" {
 		cnvInvalid(w, "text is required.")
+		return
+	}
+	if utf8.RuneCountInString(body.Text) > cnvMaxPromptLen {
+		cnvInvalid(w, fmt.Sprintf("text must be at most %d characters.", cnvMaxPromptLen))
 		return
 	}
 	turn, err := h.orch.PostMessageAsOrchestrator(r.Context(), c, sc, view.ID, body.Text)
@@ -521,20 +542,40 @@ func (h *orchHandlers) transcript(w http.ResponseWriter, r *http.Request) {
 		}
 		after = n
 	}
+	out, err := orchReadTranscript(r.Context(), c, h.journal, view.ID, after)
+	if err != nil {
+		h.cnv.fail(w, r, c, cnvAtConversation("orchestrator.sessions.transcript", view.ID), err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, out)
+}
+
+// orchReadTranscript assembles up to orchMaxTranscriptLen bytes of transcript
+// lines from `after` onward. When the FIRST line of a fresh read alone exceeds
+// the budget, that line is cut to the budget and the cursor advances past it:
+// a single oversized line must not stall every later read forever. Otherwise
+// the read stops before the offending line and `After` stays at the previous
+// event, so the next read resumes there.
+func orchReadTranscript(ctx context.Context, c Caller, j OrchestratorJournal, conversationID string, after int64) (orchTranscript, error) {
 	out := orchTranscript{Lines: []string{}, After: after}
 	size := 0
 	for page := 0; page < 20; page++ {
-		envs, err := h.journal.ConversationEventsAfter(r.Context(), c, view.ID, out.After, orchTranscriptPage)
+		envs, err := j.ConversationEventsAfter(ctx, c, conversationID, out.After, orchTranscriptPage)
 		if err != nil {
-			h.cnv.fail(w, r, c, cnvAtConversation("orchestrator.sessions.transcript", view.ID), err)
-			return
+			return out, err
 		}
 		for _, e := range envs {
 			if line := orchLine(e); line != "" {
 				if size+len(line) > orchMaxTranscriptLen {
+					if size == 0 {
+						// The line alone exceeds the budget: cut it and move past it.
+						out.Lines = append(out.Lines, orchCutLine(line))
+						out.After = e.GlobalSeq
+						out.Truncated = true
+						return out, nil
+					}
 					out.Truncated = true
-					WriteJSON(w, http.StatusOK, out)
-					return
+					return out, nil
 				}
 				size += len(line)
 				out.Lines = append(out.Lines, line)
@@ -545,7 +586,32 @@ func (h *orchHandlers) transcript(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	WriteJSON(w, http.StatusOK, out)
+	return out, nil
+}
+
+// orchCutLine cuts `line` to orchMaxTranscriptLen bytes on a rune boundary and
+// appends the truncation marker.
+func orchCutLine(line string) string {
+	const suffix = "… (line truncated)"
+	if len(line) <= orchMaxTranscriptLen {
+		return line
+	}
+	keep := orchMaxTranscriptLen - len(suffix)
+	for keep > 0 && !utf8.ValidString(line[:keep]) {
+		keep--
+	}
+	return line[:keep] + suffix
+}
+
+// orchUserLabel names who sent a conversation.message.user. The payload's
+// submitted_via is "orchestrator" for an orchestrator's message and empty
+// otherwise (ADR-0062 § 4); "[you]" would be wrong for messages other
+// people typed.
+func orchUserLabel(submittedVia string) string {
+	if submittedVia == "orchestrator" {
+		return "[orchestrator]"
+	}
+	return "[person]"
 }
 
 // orchLine renders one journal event as one plain-text transcript line, or ""
@@ -573,7 +639,7 @@ func orchLine(e events.Envelope) string {
 	}
 	switch e.Type {
 	case events.TypeConversationMessageUser:
-		return "[you] " + str("text")
+		return orchUserLabel(str("submitted_via")) + " " + str("text")
 	case events.TypeConversationMessageAgent:
 		if final, _ := p["final"].(bool); !final && str("text") == "" {
 			return ""
@@ -606,6 +672,12 @@ func orchLine(e events.Envelope) string {
 		return fmt.Sprintf("[prompt %s] %s by %s: %s", str("permission_request_id"), str("status"), who, str("decision_option_id"))
 	case events.TypeConversationTurnCompleted:
 		return "[turn ended] " + str("stop_reason")
+	case events.TypeConversationTurnCancelled:
+		return "[turn cancelled]"
+	case events.TypeConversationTurnInterrupted:
+		return "[turn interrupted] " + str("reason")
+	case events.TypeConversationEnvironmentFailed:
+		return strings.TrimSpace(fmt.Sprintf("[environment failed] %s from %s: %s", str("kind"), str("file"), str("error")))
 	case events.TypeConversationTurnFailed:
 		return "[turn failed] " + strings.TrimSpace(str("stop_reason")+" "+str("message"))
 	case "conversation.environment.prepared":

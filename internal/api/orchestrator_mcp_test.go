@@ -30,6 +30,11 @@ func newMCPTestServer(t *testing.T) *Server {
 			t.Errorf("list_sessions query = %v, want state=idle repo=comm", q)
 		}
 	}))
+	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		WriteJSON(w, http.StatusCreated, map[string]any{"id": "s-new", "repository": body["repository"]})
+	}))
 	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions/{id}/messages", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("id") != "s-1" {
 			t.Errorf("message target = %q, want s-1", r.PathValue("id"))
@@ -193,6 +198,13 @@ func TestOrchestratorMCPToolsCall(t *testing.T) {
 	item, _ = content[0].(map[string]any)
 	if text, _ = item["text"].(string); !strings.Contains(text, "repository answers are off") {
 		t.Errorf("answer_prompt 403 text = %q, want the problem detail", text)
+	}
+
+	// start_session with an empty repository starts an unbound session.
+	rec = mcpDo(t, s, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"start_session","arguments":{"repository":"","agent":"Claude Code","prompt":"hi"}}}`)
+	res = mcpResult(t, rec)
+	if res["isError"] != false {
+		t.Errorf("start_session without a repository: isError = %v, want false (%v)", res["isError"], res["content"])
 	}
 
 	// Unknown tool name is a protocol error, not a tool result.

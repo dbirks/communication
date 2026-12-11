@@ -214,6 +214,14 @@ tags:
       plain text handed to an agent conversation, never a gate. Nothing here
       writes a tour or a recap: that is the server's own generator, behind the
       same egress the assistant speaks through.
+  - name: orchestrator
+    description: >
+      ADR-0095: the project orchestrator's own surface. Every route under
+      `/api/v1/orchestrator/` authenticates with an orchestrator bearer token
+      bound to one project, acts as the token's owner inside that project,
+      through the same store calls the browser routes use, and never accepts a
+      browser session. `POST /api/v1/orchestrator/mcp` serves the same tools
+      as an MCP server (JSON-RPC 2.0, JSON-response mode).
 paths:
   /api/v1/system/health:
     get:
@@ -3118,6 +3126,454 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  # ------------------------------------- ADR-0095: orchestrator bearer -----
+  #
+  # Every route below authenticates with the orchestratorBearer token only, is
+  # bound to one project, and acts as the token's owner through the same store
+  # calls the browser routes use. A session outside the token's project, the
+  # orchestrator's own conversation, and ids that do not exist all answer 404.
+  /api/v1/orchestrator/project:
+    get:
+      operationId: getOrchestratorProject
+      tags: [orchestrator]
+      summary: The orchestrator's project — repositories, answer levels, agents
+      description: >
+        ADR-0095: what this token may act on — its one project, the project's
+        repositories with the answer level the orchestrator has for their
+        permission prompts (`orchestrator_answers`: `"off"` never answers, `routine`
+        only routine prompts, `all` any), and the agent profiles usable to
+        start sessions. The orchestrator's own conversation never appears. A
+        `404` also covers the token's owner no longer being a member of the
+        project, or the project being gone — this surface does not disclose
+        that a project once existed.
+      security:
+        - orchestratorBearer: []
+      responses:
+        "200":
+          description: The token's project scope.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorProject"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions:
+    get:
+      operationId: listOrchestratorSessions
+      tags: [orchestrator]
+      summary: List the project's sessions
+      description: >
+        The project's chats with their one-word state (`idle`, `running`,
+        `waiting`, `archived`), filterable by `repo` (repository name) and
+        `state`. The orchestrator's own conversation is never listed. `state`
+        that matches nothing returns an empty list, not an error. A `repo` the
+        project does not have — or one that is not a repository name at all —
+        is `404` (the browser list route answers a malformed `repo` `400`
+        instead). The read takes the newest 100 chats and filters `state`
+        after that cap: a project with more than 100 chats can answer an empty
+        `?state=` list while sessions in that state exist. A `404` also covers
+        the token's owner no longer being a member of the project, or the
+        project being gone.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - name: repo
+          in: query
+          required: false
+          description: Only sessions whose repository matches this name.
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          description: Only sessions in this state.
+          schema:
+            type: string
+            enum: [idle, running, waiting, archived]
+      responses:
+        "200":
+          description: The project's sessions.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorSessionList"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+    post:
+      operationId: startOrchestratorSession
+      tags: [orchestrator]
+      summary: Start a new session in a repository with an agent profile
+      description: >
+        Creates a chat in the token's project: `repository` names one of the
+        project's repositories (empty string for none), `agent` is an agent
+        profile's name (case-insensitive) or id, `prompt` is the first message
+        (required; the title is derived from its first line when `title` is
+        omitted). A profile the project does not have is `422` naming the
+        available ones; a repository the project does not have is `422` too.
+        A `prompt` over 65536 characters or a `title` over 200 is `422` too.
+        A token whose owner is a read-only role in the project is `403`; body
+        errors (malformed JSON, an unknown field, a body over the size limit)
+        are `422` — this route never answers `400` or `413`.
+      security:
+        - orchestratorBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrchestratorSessionStart"
+      responses:
+        "201":
+          description: The session was created and its first turn queued.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorSessionStarted"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "403":
+          $ref: "#/components/responses/OrchestratorWriteForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions/{id}:
+    get:
+      operationId: getOrchestratorSession
+      tags: [orchestrator]
+      summary: Read one session, with its pending prompts
+      description: >
+        The session's id, title, repository, agent, one-word state and its
+        `pending_prompts` — each a full `PermissionRequest` with the options
+        that can answer it, which is what the answer route's `option_id` must
+        come from. The session's own transcript is the `.../transcript` route.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - $ref: "#/components/parameters/OrchestratorSessionId"
+      responses:
+        "200":
+          description: The session.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorSession"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions/{id}/transcript:
+    get:
+      operationId: getOrchestratorSessionTranscript
+      tags: [orchestrator]
+      summary: Read a session's transcript as plain-text lines
+      description: >
+        The journal rendered as plain-text lines. User turns are labelled by
+        who sent them: `[orchestrator]` for a message sent by an orchestrator
+        (`submitted_via: orchestrator`), `[person]` for anyone else — the line
+        never claims the reader sent it. Then `[agent]`, `[tool completed]`/`[tool failed]` (carrying
+        the journal's output preview, followed by `(output truncated)` when
+        that preview was cut), `[prompt …]`, `[environment] <kind> from
+        <file>[, cached]` when a prepared environment is applied, `[environment
+        failed] <kind> from <file>: <error>` when one fails (the turn continues
+        on the base image), `[turn ended]`, `[turn cancelled]`, `[turn
+        interrupted] <reason>`, … — deltas are folded into the agent's final
+        message and other bookkeeping is skipped. When the FIRST line of a
+        read alone exceeds the page budget, that line is cut and ends with
+        `… (line truncated)` and the returned cursor moves past it; a later
+        oversized line ends the page with `truncated: true` and the cursor
+        stopped before it, so the next read resumes at it. Pass the response's
+        `after` back as `?after=` to get only what happened since. A read is
+        capped (64 KiB of lines, 20 journal pages); `truncated: true` says the
+        cap cut it, and `after` still resumes from the last line delivered.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - $ref: "#/components/parameters/OrchestratorSessionId"
+        - name: after
+          in: query
+          required: false
+          description: >
+            The cursor a previous read returned (`after`); omit to read from
+            the start. Anything else is `422`.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      responses:
+        "200":
+          description: The transcript lines and the resume cursor.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorTranscript"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions/{id}/messages:
+    post:
+      operationId: sendOrchestratorSessionMessage
+      tags: [orchestrator]
+      summary: Queue a text message to a session
+      description: >
+        Records `text` as a turn sent by the orchestrator
+        (`submitted_via: orchestrator`) and queues it. `202` with the turn's
+        id: queued, not yet run. A session with a turn already in flight is
+        `409` (`turn_in_progress`) — wait for it with `.../wait` first; an
+        archived session is `409` too (`conversation_archived`), and a caller
+        who is not the controller is `409` too (`not-controller`). A `text`
+        over 65536 characters is `422`. A token whose owner is a read-only
+        role in the project is `403`; body errors (malformed JSON, an unknown
+        field, a body over the size limit) are `422` — this route never
+        answers `400` or `413`.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - $ref: "#/components/parameters/OrchestratorSessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrchestratorMessageBody"
+      responses:
+        "202":
+          description: The message is queued as a turn.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorMessageAccepted"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "403":
+          $ref: "#/components/responses/OrchestratorWriteForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ConversationConflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions/{id}/wait:
+    get:
+      operationId: waitOrchestratorSession
+      tags: [orchestrator]
+      summary: Wait until the session's turn ends or a prompt needs answering
+      description: >
+        Long-polls the session until `reason` is `turn_ended` (the current
+        turn finished or the session is archived/idle) or `prompt_pending` (a
+        permission prompt needs answering — read it with `GET .../sessions/{id}`
+        and answer it), or the `timeout` elapsed (`timeout`). Always `200`:
+        the wait ending is an answer, not a failure. `timeout` is a whole
+        number of seconds, default 300, capped at 600.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - $ref: "#/components/parameters/OrchestratorSessionId"
+        - name: timeout
+          in: query
+          required: false
+          description: Maximum seconds to wait (default 300, at most 600).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 600
+            default: 300
+      responses:
+        "200":
+          description: Why the wait ended, with the session as it stands.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorWaitResult"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/sessions/{id}/prompts/{requestId}:
+    post:
+      operationId: answerOrchestratorSessionPrompt
+      tags: [orchestrator]
+      summary: Answer one of a session's pending prompts
+      description: >
+        Answers the prompt whose id is `requestId` (a `PermissionRequest` id
+        from `GET .../sessions/{id}`'s `pending_prompts`) with one of its
+        offered `option_id`s — a client may echo an option, never invent one
+        (`422` otherwise). Body errors (malformed JSON, an unknown field, a
+        body over the size limit) are `422` too — this route never answers
+        `400` or `413`. The answer is refused `403` unless the prompt's
+        repository's `orchestrator_answers` level allows it (`"off"` refuses
+        everything); a token whose owner is a read-only role in the project is
+        `403` too. A prompt already decided or expired — or a caller who is
+        not the controller (`not-controller`) — is `409`.
+      security:
+        - orchestratorBearer: []
+      parameters:
+        - $ref: "#/components/parameters/OrchestratorSessionId"
+        - $ref: "#/components/parameters/PermissionRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrchestratorPermissionAnswer"
+      responses:
+        "200":
+          description: Decision recorded, as the decided `PermissionRequest`.
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionRequest"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "403":
+          description: >
+            Either the answer is beyond the target repository's
+            `orchestrator_answers` level (title `Not Allowed` — see
+            OrchestratorAnswerRefused); or the token's owner holds a read-only
+            role in the project and cannot write (title `Forbidden` — the same
+            body as OrchestratorWriteForbidden).
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ConversationConflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+  /api/v1/orchestrator/mcp:
+    post:
+      operationId: orchestratorMcpPost
+      tags: [orchestrator]
+      summary: MCP endpoint — the session tools as JSON-RPC 2.0
+      description: >
+        ADR-0095 § 5: the same tools as the routes above, served as an MCP
+        server over the Streamable HTTP transport in JSON-response mode —
+        every request answers `application/json` and no SSE stream is ever
+        opened. Methods: `initialize`, `ping`, `tools/list`, `tools/call`;
+        notifications (no `id`) answer `202` with no body; JSON-RPC protocol
+        errors (parse, invalid request, method not found, invalid params)
+        answer `200` with an `error` member. Batch requests are rejected (the
+        transport removed batching in 2025-06-18). Each `tools/call`
+        dispatches through this same server, so authorization is exactly the
+        routes' own and the bearer token is forwarded verbatim.
+      security:
+        - orchestratorBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OrchestratorMcpRequest"
+      responses:
+        "200":
+          description: The JSON-RPC response (a `result` or a protocol `error`).
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrchestratorMcpResponse"
+        "202":
+          description: A notification or client response — accepted, no body.
+        "400":
+          description: The request body could not be read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "413":
+          description: The request body is too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
+    get:
+      operationId: orchestratorMcpGet
+      tags: [orchestrator]
+      summary: Not supported — the MCP endpoint accepts POST only
+      description: >
+        The endpoint never opens an SSE stream (JSON-response mode), so a GET
+        answers `405` with `Allow: POST`.
+      security:
+        - orchestratorBearer: []
+      responses:
+        "405":
+          description: "Method not allowed; `Allow: POST`."
+          headers:
+            X-Communication-Replica:
+              $ref: "#/components/headers/XCommunicationReplica"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: https://communication.dev/errors/method-not-allowed
+                title: Method Not Allowed
+                status: 405
+                detail: The MCP endpoint accepts POST only (JSON-response mode; no SSE stream).
+        "401":
+          $ref: "#/components/responses/OrchestratorUnauthorized"
+        "503":
+          $ref: "#/components/responses/OrchestratorAuthUnavailable"
   /api/v1/conversations:
     get:
       operationId: listConversationsCrossProject
@@ -7600,6 +8056,18 @@ components:
         for all mutations; a missing or mismatched token is `403`. If the request
         carries an `Origin` header it must match `COMMUNICATION_PUBLIC_URL`'s origin
         or the request's own scheme+host.
+    orchestratorBearer:
+      type: http
+      scheme: bearer
+      description: |
+        ADR-0095 § 4: an orchestrator token in `Authorization: Bearer <token>`,
+        bound to exactly one project and to the project's orchestrator
+        conversation (which is never a valid target of its own routes). The
+        token carries narrowed authority: never organization-wide, and no CSRF
+        (a bearer header is not ambient authority the way a cookie is). A
+        missing or invalid token is `401`; a resolver that cannot decide is
+        `503`. Used only under `/api/v1/orchestrator/`: a session cookie on
+        those routes is refused, and the token authenticates nothing else.
   headers:
     XCommunicationReplica:
       description: |
@@ -7738,6 +8206,19 @@ components:
         Permission prompt id (`uuid`) — the `permission_request_id` from
         `conversation.permission.requested`, i.e. the `permission_requests` row
         id. Not the ACP JSON-RPC request id, which never leaves the worker.
+      schema:
+        type: string
+        format: uuid
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    OrchestratorSessionId:
+      name: id
+      in: path
+      required: true
+      description: |
+        Session id (`uuid`): one of the project's chats, as listed by
+        `GET /api/v1/orchestrator/sessions`. The orchestrator's own
+        conversation, anything outside its project, and any id that does not
+        exist all answer `404` — the surface never hints that an id exists.
       schema:
         type: string
         format: uuid
@@ -8258,6 +8739,86 @@ components:
             title: Not ready
             status: 503
             detail: "schema version 0 is older than expected 1."
+    OrchestratorUnauthorized:
+      description: >
+        `401` on an `/api/v1/orchestrator/` route: no `Authorization: Bearer`
+        header (or an empty token), an invalid, expired or revoked orchestrator
+        token, or a token whose scope names no project or conversation. A
+        request carrying only a session cookie is refused the same way — the
+        orchestrator surface never runs on a browser session.
+      headers:
+        X-Communication-Replica:
+          $ref: "#/components/headers/XCommunicationReplica"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://communication.dev/errors/unauthenticated
+            title: Unauthenticated
+            status: 401
+            detail: "An orchestrator token is required (Authorization: Bearer)."
+    OrchestratorAuthUnavailable:
+      description: >
+        `503` on an `/api/v1/orchestrator/` route: the token resolver could not
+        decide (the store backing it is unreachable). Retrying later may
+        succeed; the request is not retried automatically.
+      headers:
+        X-Communication-Replica:
+          $ref: "#/components/headers/XCommunicationReplica"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://communication.dev/errors/authentication-unavailable
+            title: Authentication Unavailable
+            status: 503
+            detail: The server could not verify the orchestrator token. Try again shortly.
+    OrchestratorWriteForbidden:
+      description: >
+        `403` on the orchestrator write routes (`POST .../sessions`,
+        `POST .../sessions/{id}/messages` and
+        `POST .../sessions/{id}/prompts/{requestId}`): the token's owner holds
+        a read-only role in the project — a contributor is required to change
+        a conversation. No CSRF is involved: the bearer surface has no CSRF
+        token.
+      headers:
+        X-Communication-Replica:
+          $ref: "#/components/headers/XCommunicationReplica"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: about:blank
+            title: Forbidden
+            status: 403
+            detail: Your project role is read-only; a contributor is required to change a conversation.
+    OrchestratorAnswerRefused:
+      description: >
+        `403` on `POST .../sessions/{id}/prompts/{requestId}`: the answer is
+        within the token's authority but beyond the target repository's
+        `orchestrator_answers` level — `off` refuses every answer, `routine`
+        refuses anything the server does not classify as routine. The `detail`
+        is the server's own sentence — `off`: "this repository does not let
+        the orchestrator answer prompts (answer level off)"; `routine`:
+        "this repository lets the orchestrator answer routine prompts only:
+        <reason>". The prompt stays pending for a person.
+        A token whose owner is a read-only role in the project is refused with
+        the write-forbidden `403` (OrchestratorWriteForbidden) instead.
+      headers:
+        X-Communication-Replica:
+          $ref: "#/components/headers/XCommunicationReplica"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://communication.dev/errors/not-allowed
+            title: Not Allowed
+            status: 403
+            detail: this repository does not let the orchestrator answer prompts (answer level off)
     DraftConflict:
       description: >
         `409` for a draft route, and the body says what the draft is now so
@@ -10877,6 +11438,321 @@ components:
               description: The non-terminal turn that blocked this request, when that is the conflict.
               allOf:
                 - $ref: "#/components/schemas/ConversationTurn"
+    # ------------------------------------- ADR-0095: orchestrator ---------
+    OrchestratorProject:
+      title: OrchestratorProject
+      description: >
+        What an orchestrator token may act on: its one project, the project's
+        repositories with the answer level the orchestrator has for their
+        permission prompts, and the agent profiles usable to start sessions.
+      type: object
+      required: [project_id, repositories, agents]
+      properties:
+        project_id:
+          type: string
+          format: uuid
+          description: The one project the token is bound to.
+        repositories:
+          type: array
+          description: The project's repositories, in list order.
+          items:
+            $ref: "#/components/schemas/OrchestratorRepository"
+        agents:
+          type: array
+          description: The agent profiles `start_session` may name.
+          items:
+            $ref: "#/components/schemas/OrchestratorAgent"
+    OrchestratorRepository:
+      title: OrchestratorRepository
+      description: One project repository as the orchestrator sees it.
+      type: object
+      required: [name, orchestrator_answers]
+      properties:
+        name:
+          type: string
+          description: >
+            The repository name `POST /api/v1/orchestrator/sessions` takes;
+            the empty string means a session bound to no repository.
+        orchestrator_answers:
+          type: string
+          enum: ["off", routine, all]
+          description: >
+            How far the orchestrator may answer this repository's permission
+            prompts: `"off"` (the default) never, `routine` only the prompts
+            the server classifies as routine, `all` any. An answer beyond the
+            level is `403` and the prompt stays pending for a person.
+    OrchestratorAgent:
+      title: OrchestratorAgent
+      description: An agent profile the orchestrator may start sessions with.
+      type: object
+      required: [id, name, launcher]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Start a session with this name (case-insensitive) or the id.
+        launcher:
+          type: string
+          description: The profile's launcher id — a launch descriptor, never a compatibility claim.
+    OrchestratorSessionList:
+      title: OrchestratorSessionList
+      description: The list answer of `GET /api/v1/orchestrator/sessions`.
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          description: >
+            The newest 100 chats of the project; the `state` filter is applied
+            after that cap, so a project with more than 100 chats can return an
+            empty list while sessions in that state exist.
+          items:
+            $ref: "#/components/schemas/OrchestratorSessionRow"
+    OrchestratorSessionRow:
+      title: OrchestratorSessionRow
+      description: One session as the list answers it.
+      type: object
+      required: [id, title, agent_profile_id, state, pending_prompt, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The session id the other session routes take as `{id}`.
+        title:
+          type: string
+        repository:
+          type: string
+          description: The bound repository's name; absent when unbound.
+        agent_profile_id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [idle, running, waiting, archived]
+          description: >
+            The one-word state the orchestrator reasons about: `waiting` when a
+            prompt is pending, `running` while a turn is active, `archived`
+            for an archived conversation, `idle` otherwise.
+        pending_prompt:
+          type: boolean
+          description: True iff a permission prompt is pending (state `waiting`).
+        started_by:
+          type: string
+          description: Display name of who started the session; absent when unknown.
+        updated_at:
+          type: string
+          format: date-time
+    OrchestratorSessionStart:
+      title: OrchestratorSessionStart
+      description: Request body for `POST /api/v1/orchestrator/sessions`.
+      type: object
+      required: [repository, agent, prompt]
+      properties:
+        repository:
+          type: string
+          description: Repository name as the project tool lists it; empty string for none.
+        agent:
+          type: string
+          description: Agent profile name (case-insensitive) or id.
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 65536
+          description: >
+            The first prompt for the session (required); over 65536
+            characters is `422`.
+        title:
+          type: string
+          maxLength: 200
+          description: >
+            Optional title, at most 200 characters (longer is `422`); derived
+            from the prompt's first line when omitted.
+    OrchestratorSessionStarted:
+      title: OrchestratorSessionStarted
+      description: The acceptance answer of `POST /api/v1/orchestrator/sessions`.
+      type: object
+      required: [id, title, agent]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        agent:
+          type: string
+          description: The resolved agent profile's display name.
+    OrchestratorSession:
+      title: OrchestratorSession
+      description: One session in full, as `GET /api/v1/orchestrator/sessions/{id}` answers it.
+      type: object
+      required: [id, title, agent, state, pending_prompts]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        repository:
+          type: string
+          description: The bound repository's name; absent when unbound.
+        agent:
+          type: string
+          description: The agent profile's display name.
+        state:
+          type: string
+          enum: [idle, running, waiting, archived]
+        pending_prompts:
+          type: array
+          description: >
+            The session's pending prompts, each with the options that can
+            answer it — the answer route's `option_id` comes from here, never
+            invented.
+          items:
+            $ref: "#/components/schemas/PermissionRequest"
+    OrchestratorMessageBody:
+      title: OrchestratorMessageBody
+      description: Request body for `POST .../sessions/{id}/messages`.
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 65536
+          description: The message text; empty or blank, or over 65536 characters, is `422`.
+    OrchestratorMessageAccepted:
+      title: OrchestratorMessageAccepted
+      description: >
+        The `202` acceptance of a queued message: the turn's id and status,
+        not its run. `status` is the `ConversationTurn` status (queued on
+        acceptance).
+      type: object
+      required: [turn_id, status]
+      properties:
+        turn_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, leased, running, completed, cancelled, failed, interrupted]
+    OrchestratorWaitResult:
+      title: OrchestratorWaitResult
+      description: The answer of `GET .../sessions/{id}/wait` — always `200`.
+      type: object
+      required: [reason, session]
+      properties:
+        reason:
+          type: string
+          enum: [prompt_pending, turn_ended, timeout]
+          description: >
+            `prompt_pending` — a permission prompt needs answering; `turn_ended`
+            — the current turn finished or the session is idle/archived;
+            `timeout` — the wait window elapsed with a turn still running.
+        session:
+          $ref: "#/components/schemas/OrchestratorSession"
+    OrchestratorTranscript:
+      title: OrchestratorTranscript
+      description: The plain-text transcript page of `GET .../sessions/{id}/transcript`.
+      type: object
+      required: [lines, after]
+      properties:
+        lines:
+          type: array
+          description: >
+            Journal events as plain-text lines: user turns are labelled
+            `[orchestrator]` (sent by an orchestrator) or `[person]` (anyone
+            else); then `[agent]`, `[tool completed]`/`[tool failed]` with the
+            journal's output preview (and `(output truncated)` when the preview
+            was cut), `[prompt …]`, `[environment] <kind> from <file>[, cached]`,
+            `[environment failed] <kind> from <file>: <error>`, `[turn ended]`,
+            `[turn cancelled]`, `[turn interrupted] <reason>`, …; events that
+            carry nothing an orchestrator reads are skipped. Only the FIRST
+            line of a read, when it alone exceeds the page budget, is cut with
+            `… (line truncated)` and skipped past; a later oversized line ends
+            the page with `truncated: true` and the cursor stopped before it.
+          items:
+            type: string
+        after:
+          type: integer
+          format: int64
+          description: >
+            The cursor for the next read: pass it back as `?after=` to get
+            only what happened since.
+        truncated:
+          type: boolean
+          description: >
+            True when the read's size cap (64 KiB of lines) cut the page short;
+            `after` still resumes from the last line delivered.
+    OrchestratorPermissionAnswer:
+      title: OrchestratorPermissionAnswer
+      description: Request body for `POST .../sessions/{id}/prompts/{requestId}`.
+      type: object
+      required: [option_id]
+      properties:
+        option_id:
+          type: string
+          description: >
+            One of the prompt's offered `options[].option_id`; a client may
+            echo an option, never invent one (`422` otherwise).
+    OrchestratorMcpRequest:
+      title: OrchestratorMcpRequest
+      description: >
+        One MCP JSON-RPC 2.0 message posted to `/api/v1/orchestrator/mcp`
+        (Streamable HTTP transport, JSON-response mode — no SSE). Methods:
+        `initialize`, `ping`, `tools/list`, `tools/call`; a message without an
+        `id` is a notification or client response and answers `202`. Batches
+        (a JSON array) are rejected: one message per POST.
+      type: object
+      required: [jsonrpc]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          description: >
+            Request id (string or integer); absent on a notification, which
+            is accepted with `202` and no body.
+          oneOf:
+            - type: string
+            - type: integer
+        method:
+          type: string
+          enum: [initialize, ping, tools/list, tools/call]
+        params:
+          description: Method params (e.g. `tools/call`'s `name` and `arguments`).
+    OrchestratorMcpResponse:
+      title: OrchestratorMcpResponse
+      description: >
+        The JSON-RPC response to `POST /api/v1/orchestrator/mcp`: either a
+        `result` or a protocol-level `error` (JSON-RPC codes -32700 parse,
+        -32600 invalid request, -32601 method not found, -32602 invalid
+        params). A tool call that fails (e.g. a busy session) is a `result`
+        with `isError: true` in its content, not a protocol error.
+      type: object
+      required: [jsonrpc, id]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          description: The request's id (`null` when the response answers a broken request).
+          oneOf:
+            - type: string
+            - type: integer
+            - type: "null"
+        result:
+          description: The method's result (`initialize`, `ping`, `tools/list` or a `tools/call` envelope).
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+              description: JSON-RPC error code (-32700, -32600, -32601, -32602).
+            message:
+              type: string
     # ------------------------------------------------- M3: secrets ------
     Secret:
       title: Secret

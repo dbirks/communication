@@ -44,7 +44,7 @@ func (f *fakeOrchestrator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && r.URL.Path == "/api/v1/orchestrator/sessions":
 		j(201, `{"id":"s2","title":"run go test","agent":"Claude Code"}`)
 	case r.URL.Path == "/api/v1/orchestrator/sessions/s1/transcript":
-		j(200, `{"lines":["[you] run go test ./...","[tool completed] go test ./..."],"after":42}`)
+		j(200, `{"lines":["[orchestrator] run go test ./...","[tool completed] go test ./..."],"after":42}`)
 	case r.URL.Path == "/api/v1/orchestrator/sessions/busy/messages":
 		j(409, `{"title":"Turn In Progress","detail":"A turn is already queued or running for this conversation."}`)
 	case r.URL.Path == "/api/v1/orchestrator/sessions/s1/messages":

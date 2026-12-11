@@ -107,6 +107,24 @@ func TestOrchestratorSessionRoutes(t *testing.T) {
 		map[string]string{"repository": "orch-routes", "agent": "no-such-agent", "prompt": "x"}); code != 422 {
 		t.Errorf("start with an unknown agent = %d, want 422", code)
 	}
+	if code, _ := call("POST", "/api/v1/orchestrator/sessions",
+		map[string]string{"repository": "no-such-repo", "agent": "claude code", "prompt": "x"}); code != 422 {
+		t.Errorf("start in an unknown repository = %d, want 422", code)
+	}
+	for _, repo := range []string{"no-such-repo", "bad%00name", ".."} {
+		if code, _ := call("GET", "/api/v1/orchestrator/sessions?repo="+repo, nil); code != 404 {
+			t.Errorf("list ?repo=%s = %d, want 404", repo, code)
+		}
+	}
+	long := strings.Repeat("x", 65537)
+	if code, _ := call("POST", "/api/v1/orchestrator/sessions",
+		map[string]string{"repository": "orch-routes", "agent": "claude code", "prompt": long}); code != 422 {
+		t.Errorf("start with an over-long prompt = %d, want 422", code)
+	}
+	if code, _ := call("POST", "/api/v1/orchestrator/sessions/"+worker+"/messages",
+		map[string]string{"text": long}); code != 422 {
+		t.Errorf("send with an over-long text = %d, want 422", code)
+	}
 
 	// transcript with a cursor: the prompt is there; reading again from the
 	// cursor returns nothing new.

@@ -379,10 +379,9 @@ func (s *Server) runOrchestratorMCPTool(r *http.Request, name string, args map[s
 		body, _ = json.Marshal(map[string]string{"text": text})
 		method, path = http.MethodPost, orchBase+"/sessions/"+url.PathEscape(id)+"/messages"
 	case "start_session":
-		repo, err := argString(args, "repository")
-		if err != nil {
-			return "", false, &mcpError{Code: mcpErrInvalidParams, Message: err.Error()}
-		}
+		// The repository may be empty (a session bound to none), so it is not
+		// read with argString, which refuses "".
+		repo := optString(args, "repository")
 		agent, err := argString(args, "agent")
 		if err != nil {
 			return "", false, &mcpError{Code: mcpErrInvalidParams, Message: err.Error()}
