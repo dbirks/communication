@@ -1684,6 +1684,9 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	api.RegisterOrchestratorSessions(handler, apiConversations, apiConversations,
 		postgres.APIConversationStream{S: conversationStore, Journal: projectStore, Wakes: wakes},
 		postgres.APIOrchestratorSessionStore{S: conversationStore})
+	// The same tools over MCP (Streamable HTTP, JSON responses) for launchers
+	// that advertise mcpCapabilities.http.
+	api.RegisterOrchestratorMCP(handler)
 	api.RegisterWorkers(handler, postgres.APIWorkerStore{
 		R:                 &postgres.WorkerRegistry{Pool: d.Pool},
 		HeartbeatInterval: d.WorkerHeartbeat,
