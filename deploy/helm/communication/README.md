@@ -31,7 +31,7 @@ makes Kubernetes privileges appear is `worker.launcher: kubernetes`.
 `mode`, `image`/`serveImage` `{repository,tag,pullPolicy}`, `serve.replicas`,
 `database.urlSecret.{name,key}`, `oidc.{issuer,clientId,clientSecret.{name,key}}`,
 `devLogin`, `publicUrl`, `keyringSecret`,
-`worker.{enforcement,launcher,agentNamespace,capacity}`,
+`worker.{enforcement,launcher,agentNamespace,capacity,orchestratorURL}`,
 `persistence.{size,storageClass}`, `ingress.{enabled,host,className}`,
 `networkPolicy.egressCIDRs`, `podSecurityContext`, `securityContext`,
 `resources`, `extraEnv`, `nodeSelector`/`tolerations`/`affinity`.

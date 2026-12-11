@@ -240,6 +240,13 @@ docs/research/2026-11-k8s-run-modes.md § 1, cmd/communication/worker.go:1185-11
 # (GIT_CONFIG_NOSYSTEM), so an unset identity fails the agent's own `git commit`.
 - name: COMMUNICATION_AGENT_GIT_NAME
   value: "Communication Worker"
+{{- if ne (.Values.worker.orchestratorURL | default "") "off" }}
+# ADR-0095 §5: serve's address as agent sandboxes reach it; the worker refuses
+# orchestrator turns it is not configured for. Only containers that run a
+# worker include envWorker, so this renders exactly where a worker exists.
+- name: COMMUNICATION_ORCHESTRATOR_URL
+  value: {{ include "communication.orchestratorURL" . | quote }}
+{{- end }}
 - name: COMMUNICATION_AGENT_GIT_EMAIL
   value: "worker@communication.invalid"
 {{- if .Values.worker.toolchains.enabled }}
@@ -514,6 +521,21 @@ later, far from the sentence that explains it.
 {{ include "communication.pvcName" . }}
 {{- else -}}
 {{ fail (printf "worker.workspacePVC is required when worker.agentNamespace (%s) is not the release namespace (%s): a claim cannot be mounted across namespaces, so name one that exists in the agent namespace (ADR-0082 Decision 4)" .Values.worker.agentNamespace .Release.Namespace) }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+ADR-0095: serve's URL as agent sandboxes reach it. Empty means the release's own
+Service — the one Service in front of whatever answers HTTP (service.yaml),
+port 80 forwarding to the container's http port (named here, never defaulted
+away, so the URL names the exact Service and port). "off" is handled by the
+env block, which leaves COMMUNICATION_ORCHESTRATOR_URL unset.
+*/}}
+{{- define "communication.orchestratorURL" -}}
+{{- if .Values.worker.orchestratorURL -}}
+{{ .Values.worker.orchestratorURL }}
+{{- else -}}
+{{ printf "http://%s.%s.svc.cluster.local:80" (include "communication.fullname" .) .Release.Namespace }}
 {{- end -}}
 {{- end -}}
 

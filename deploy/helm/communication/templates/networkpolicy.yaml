@@ -42,4 +42,18 @@ spec:
             cidr: {{ . | quote }}
         {{- end }}
     {{- end }}
+    {{- if ne (.Values.worker.orchestratorURL | default "") "off" }}
+    # ADR-0095 §5: an orchestrator session's sandbox reaches serve's in-cluster
+    # API. Allow exactly serve's pods in the release namespace, on serve's
+    # container port (http, 8080 — deployment.yaml), nothing wider.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "communication.componentSelectorLabels" (dict "root" . "component" "serve") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8080}
+    {{- end }}
 {{- end }}

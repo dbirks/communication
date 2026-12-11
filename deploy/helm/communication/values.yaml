@@ -73,6 +73,10 @@ worker:
   # COMMUNICATION_PI_API_KEY_FILE; the value never enters the environment of
   # the worker (the launcher reads the file at each launch).
   piKeySecret: ""
+  # ADR-0095: serve's URL as agent sandboxes reach it, for project orchestrator sessions.
+  # Empty = the release's own serve Service (http://<serve service>.<namespace>.svc.cluster.local:<port>);
+  # "off" leaves COMMUNICATION_ORCHESTRATOR_URL unset (orchestrator turns are refused).
+  orchestratorURL: ""
   agentNamespace: ""
   # The claim an attempt pod mounts its workspace roots from, when the launcher is
   # `kubernetes`. Empty means "this release's own claim", which is only correct

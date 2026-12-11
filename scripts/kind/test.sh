@@ -743,6 +743,13 @@ print(eval(sys.argv[2], {"d": d}))' "$1" "$2" 2>/dev/null || true
 
 # The API helpers below read the session state chat_turn_phase sets.
 chat_api_get() { curl -s -b "$CHAT_JAR" "${CHAT_API}$1"; }
+chat_api_patch() {
+    curl -s -b "$CHAT_JAR" -X PATCH "${CHAT_API}$1" \
+        -H 'Content-Type: application/json' \
+        -H "Origin: ${CHAT_API}" \
+        -H "X-CSRF-Token: ${CHAT_CSRF}" \
+        --data "$2"
+}
 chat_api_post() {
     curl -s -b "$CHAT_JAR" -X POST "${CHAT_API}$1" \
         -H 'Content-Type: application/json' \
@@ -813,8 +820,13 @@ chat_turn_phase() {
     local stub_svc_ip stub_pod_ip
     stub_svc_ip="$($KUBECTL -n "$NS" get svc llm-stub -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
     stub_pod_ip="$($KUBECTL -n "$NS" get pods -l app.kubernetes.io/name=llm-stub -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
+    # ADR-0095: the orchestrator phase's sandbox reaches serve by its Service
+    # (the chart's podSelector rule covers the pods; the ClusterIP is listed
+    # for CNIs that match policy before service translation).
+    local serve_svc_ip
+    serve_svc_ip="$($KUBECTL -n "$NS" get svc "$RELEASE" -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
     check "chat: helm upgrade (pi provider config + OIDC mock)" install_chart "$CHART/ci/split-kubernetes.yaml" \
-        --set "networkPolicy.egressCIDRs={${stub_svc_ip}/32,${stub_pod_ip}/32}" \
+        --set "networkPolicy.egressCIDRs={${stub_svc_ip}/32,${stub_pod_ip}/32${serve_svc_ip:+,${serve_svc_ip}/32}}" \
         --set devLogin=true \
         --set "worker.piKeySecret=${PI_KEY_SECRET}" \
         --set "oidc.browserIssuer=http://127.0.0.1:${CHAT_OIDC_PORT}/default" \
@@ -850,6 +862,7 @@ chat_turn_phase() {
         return 1
     fi
     record "chat: project create" PASS "$project_id"
+    CHAT_PROJECT_ID="$project_id"
 
     resp="$(chat_api_post /api/v1/agent-profiles '{"name":"kind-chat-pi","launcher_id":"pi","model":"stub"}')"
     profile_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
@@ -858,11 +871,14 @@ chat_turn_phase() {
         return 1
     fi
     record "chat: agent profile create" PASS "launcher pi, model stub"
+    CHAT_PROFILE_ID="$profile_id"
+    CHAT_CNV_FIRST=""
 
     # A chat with no repository has no workspace and no sandbox, so it never
     # takes the pod path: bind it to a small public repository.
     resp="$(chat_api_post "/api/v1/projects/${project_id}/repos" '{"name":"hello","git_url":"https://github.com/octocat/Hello-World.git","default_branch":"master"}')"
-    if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
+    CHAT_REPO_ID="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
+    if [ -z "$CHAT_REPO_ID" ]; then
         record "chat: repository add" FAIL "$(printf '%s' "$resp" | head -c 160)"
         return 1
     fi
@@ -874,6 +890,7 @@ chat_turn_phase() {
         return 1
     fi
     expected_pod="chat-$(printf '%s' "$cnv_id" | tr -d '-')"
+    CHAT_CNV_FIRST="$cnv_id"
     record "chat: conversation create" PASS "$cnv_id (prompt: say hi)"
 
     # Capture the chat pod's spec while it runs: a harness that exits after
@@ -1003,5 +1020,118 @@ chat_turn_phase() {
 }
 
 chat_turn_phase || record "chat turn proof (ADR-0092)" FAIL "the phase stopped early; the row above names the reason"
+
+# ADR-0095: the project orchestrator. The same project gets the pi profile as
+# its orchestrator and the repository `routine` answers; the orchestrator's
+# first prompt carries the stub's KIND-ORCH marker, so the stub makes pi run
+# `communication sessions list --json` through its bash tool and then echoes
+# the output as `kind-orch-ok <output>`. Passing proves, end to end: the
+# session-lived token file, the CLI on the agent's PATH, the
+# COMMUNICATION_ORCHESTRATOR_URL env, the sandbox egress to serve, the
+# NetworkPolicy rule, and the bearer routes listing the project's chat.
+orchestrator_phase() {
+    [ -n "${CHAT_PROJECT_ID:-}" ] && [ -n "${CHAT_PROFILE_ID:-}" ] && [ -n "${CHAT_CNV_FIRST:-}" ] || {
+        record "orchestrator: prerequisites" FAIL "the chat phase did not leave a project, profile and chat"
+        return 1
+    }
+    local resp version orch_id
+    resp="$(chat_api_get "/api/v1/projects/${CHAT_PROJECT_ID}")"
+    version="$(chat_json "$resp" 'd.get("version", "")' 2>/dev/null || true)"
+    if [ -z "$version" ]; then
+        record "orchestrator: project profile set" FAIL "could not read the project's version: $(printf '%s' "$resp" | head -c 120)"
+        return 1
+    fi
+    resp="$(chat_api_patch "/api/v1/projects/${CHAT_PROJECT_ID}" "{\"orchestrator_profile_id\":\"${CHAT_PROFILE_ID}\",\"version\":${version}}")"
+    if [ "$(chat_json "$resp" 'd.get("orchestrator_profile_id") or ""' 2>/dev/null || true)" = "$CHAT_PROFILE_ID" ]; then
+        record "orchestrator: project profile set" PASS "kind-chat-pi"
+    else
+        record "orchestrator: project profile set" FAIL "$(printf '%s' "$resp" | head -c 160)"
+        return 1
+    fi
+    resp="$(chat_api_patch "/api/v1/projects/${CHAT_PROJECT_ID}/repos/${CHAT_REPO_ID}" '{"orchestrator_answers":"routine"}')"
+    if [ "$(chat_json "$resp" 'd.get("orchestrator_answers") or ""' 2>/dev/null || true)" = "routine" ]; then
+        record "orchestrator: repository answers routine" PASS "hello"
+    else
+        record "orchestrator: repository answers routine" FAIL "$(printf '%s' "$resp" | head -c 160)"
+        return 1
+    fi
+    resp="$(chat_api_post "/api/v1/projects/${CHAT_PROJECT_ID}/orchestrator" '{}')"
+    orch_id="$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)"
+    if [ -n "$orch_id" ] && [ "$(chat_json "$resp" 'd.get("kind", "")' 2>/dev/null || true)" = "orchestrator" ]; then
+        record "orchestrator: opened" PASS "$orch_id"
+    else
+        record "orchestrator: opened" FAIL "$(printf '%s' "$resp" | head -c 160)"
+        return 1
+    fi
+    resp="$(chat_api_post "/api/v1/conversations/${orch_id}/messages" '{"prompt":"KIND-ORCH: list this project'"'"'s sessions and report them."}')"
+    if [ -z "$(chat_json "$resp" 'd.get("id", "")' 2>/dev/null || true)" ]; then
+        record "orchestrator: prompt accepted" FAIL "$(printf '%s' "$resp" | head -c 160)"
+        return 1
+    fi
+    # A queued turn is already the active turn, so a turn nobody claims times
+    # out here and one that never completes fails the next check.
+    if ! chat_poll_turn "$orch_id" 300; then
+        record "orchestrator: turn reached a terminal state" FAIL "still active after 300s"
+        return 1
+    fi
+    chat_capture_events "$orch_id" "$STATE/orch-events.txt"
+    if grep -q 'conversation\.turn\.completed' "$STATE/orch-events.txt"; then
+        record "orchestrator: turn completed" PASS "the worker claimed and finished the orchestrator turn"
+    else
+        record "orchestrator: turn completed" FAIL "no completed turn event in the orchestrator journal"
+        grep -oE '"(message|reason|detail|text|stderr_tail)":"[^"]{0,300}' "$STATE/orch-events.txt" | head -12 | sed 's/^/    said: /' >&2 || true
+        $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=60 2>&1 | grep -i orchestr | sed 's/^/    worker: /' >&2 || true
+        return 1
+    fi
+    # The agent's answer, reassembled: every conversation.message.agent chunk's
+    # decoded text in journal order (chunks split the text, and the SSE data
+    # is JSON, so a grep over the raw file would see escaped fragments).
+    local said
+    said="$(python3 -c 'import json, sys
+ev, out = None, []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    line = line.rstrip("\n")
+    if line.startswith("event: "):
+        ev = line[7:].strip()
+    elif line.startswith("data: ") and ev == "conversation.message.agent":
+        try:
+            d = json.loads(line[6:])
+        except ValueError:
+            continue
+        p = d.get("payload", d)
+        out.append(p.get("text", "") if isinstance(p, dict) else "")
+print("".join(out))' "$STATE/orch-events.txt" 2>/dev/null || true)"
+    case "$said" in
+    *kind-orch-ok*) record "orchestrator: pi ran the sessions CLI" PASS "stub saw a tool result and echoed it" ;;
+    *)
+        record "orchestrator: pi ran the sessions CLI" FAIL "agent said: $(printf '%s' "$said" | head -c 160)"
+        return 1
+        ;;
+    esac
+    case "$said" in
+    *exit=0*) record "orchestrator: the CLI exited 0" PASS "token file, URL and egress all worked" ;;
+    *) record "orchestrator: the CLI exited 0" FAIL "$(printf '%s' "$said" | head -c 200)" ;;
+    esac
+    case "$said" in
+    *"$CHAT_CNV_FIRST"*) record "orchestrator: the CLI listed the project's chat" PASS "$CHAT_CNV_FIRST in sessions list" ;;
+    *) record "orchestrator: the CLI listed the project's chat" FAIL "$(printf '%s' "$said" | head -c 200)" ;;
+    esac
+    case "$said" in
+    *"$CHAT_CNV_FIRST"*"$orch_id"* | *"$orch_id"*"$CHAT_CNV_FIRST"*) record "orchestrator: never lists itself" FAIL "the orchestrator's own id is in sessions list" ;;
+    *"$CHAT_CNV_FIRST"*) record "orchestrator: never lists itself" PASS "own conversation absent from a list that holds the chat" ;;
+    *) record "orchestrator: never lists itself" FAIL "the list was not read, so absence proves nothing" ;;
+    esac
+    if $KUBECTL -n "$NS" logs deploy/"$RELEASE"-worker --tail=2000 2>/dev/null | grep -q 'cot_'; then
+        record "orchestrator: token never in worker logs" FAIL "a cot_ token prefix appears in the worker log"
+    else
+        record "orchestrator: token never in worker logs" PASS "no cot_ in 2000 worker log lines"
+    fi
+    log "orchestrator evidence: kubectl -n $AGENT_NS get pods -o wide"
+    $KUBECTL -n "$AGENT_NS" get pods -o wide 2>&1 | sed 's/^/    /' >&2
+}
+
+if [ "${SKIP_ORCHESTRATOR:-0}" != "1" ]; then
+    orchestrator_phase || record "orchestrator proof (ADR-0095)" FAIL "the phase stopped early; the row above names the reason"
+fi
 
 print_table
