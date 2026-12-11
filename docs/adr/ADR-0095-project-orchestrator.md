@@ -175,6 +175,10 @@ plan. This section replaces anything it contradicts above.
       words empty after unquoting, unquoted globs, braces, tilde expansion and `#`, any other redirection, and
       a trailing operator. A test compares its argv with real bash's. rawInput argv is taken as a command only
       for `bash`/`sh` at their system paths with `-c`/`-lc`; other argv is shell-quoted element by element.
+    - Seventh fresh review: a value read from the next word never starts with `-` (make's `-j` takes its value
+      only when one follows, so `make -j -E '…'` ran inline code); options whose tool treats the value as
+      optional are attached-only (`make -j4`, `git log --pretty=…`); `git checkout -b`/`switch -c` take no
+      start point; `CLAUDE.local.md`, `AGENTS.override.md` and `.agents/` are sensitive.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -61,6 +62,12 @@ type cmdSpec struct {
 	// require lists options one of which must be present (cargo stays off
 	// the network only with --offline or --frozen).
 	require string
+	// attached lists options whose value must be attached (--pretty=x, -j4):
+	// the tool treats a value in the next word as optional, so the next word
+	// would be read as the next option by the tool but as a value here.
+	attached string
+	// maxOperands caps the operands (0: no cap).
+	maxOperands int
 }
 
 // routineCommands are builds, tests, linters, formatters, read-only
@@ -88,18 +95,18 @@ var routineCommands = []cmdSpec{
 	{head: "cargo check", flags: "qv", valFlags: "p", long: "--all --workspace --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
 	{head: "cargo clippy", flags: "qv", valFlags: "p", long: "--all --workspace --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
 	{head: "cargo fmt", long: "--all --check"},
-	{head: "make", flags: "kns", valFlags: "j", operands: true},
+	{head: "make", flags: "kns", valFlags: "j", attached: "j", operands: true},
 	{head: "pytest", flags: "qvxs", valFlags: "k", long: "--lf --ff", longVal: "--tb --maxfail", operands: true},
 	{head: "python -m pytest", flags: "qvxs", valFlags: "k", long: "--lf --ff", longVal: "--tb --maxfail", operands: true},
 	{head: "mise ls"},
 	{head: "git status", flags: "sb", long: "--short --porcelain --branch", operands: true},
 	{head: "git diff", long: "--stat --cached --staged --name-only --name-status --shortstat --check", operands: true},
-	{head: "git log", flags: "p", valFlags: "n", numeric: true, long: "--oneline --stat --graph --name-only --decorate --reverse", longVal: "--format --pretty --since --until --author", operands: true},
-	{head: "git show", long: "--stat --name-only --oneline", longVal: "--format --pretty", operands: true},
+	{head: "git log", flags: "p", valFlags: "n", numeric: true, long: "--oneline --stat --graph --name-only --decorate --reverse", longVal: "--format --pretty --since --until --author", attached: "--format --pretty", operands: true},
+	{head: "git show", long: "--stat --name-only --oneline", longVal: "--format --pretty", attached: "--format --pretty", operands: true},
 	{head: "git add", flags: "Au", long: "--all", operands: true},
 	{head: "git commit", flags: "a", valFlags: "m", long: "--no-edit", operands: true},
-	{head: "git checkout -b", operands: true},
-	{head: "git switch -c", operands: true},
+	{head: "git checkout -b", operands: true, maxOperands: 1},
+	{head: "git switch -c", operands: true, maxOperands: 1},
 	{head: "git branch", flags: "av", long: "--show-current --list", operands: true},
 	{head: "git rev-parse", long: "--abbrev-ref --short --show-toplevel", operands: true},
 	{head: "git restore", long: "--staged --worktree", operands: true},
@@ -135,8 +142,8 @@ var neverRoutine = regexp.MustCompile(
 // blanket permission), git internals and hooks, credentials, the home
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
-	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)\.md\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -453,11 +460,14 @@ func checkCommand(words []string) string {
 		return ""
 	}
 	bad := func(w string) string { return "the option " + w + " of " + spec.head + " is not routine" }
+	operands := 0
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		// The value-taking option at the end of the line has no value.
+		// A value in the next word never starts with "-": a tool whose value
+		// is optional would read that word as its next option (make -j -E).
 		next := func() (string, bool) {
-			if i+1 >= len(args) {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return "", false
 			}
 			i++
@@ -471,6 +481,9 @@ func checkCommand(words []string) string {
 			switch {
 			case has(spec.flags, name) && !hasVal:
 			case has(spec.valFlags, name):
+				if !hasVal && has(spec.attached, name) {
+					return bad(w)
+				}
 				if !hasVal {
 					var ok bool
 					if v, ok = next(); !ok {
@@ -488,6 +501,9 @@ func checkCommand(words []string) string {
 			switch {
 			case has(spec.long, name) && !hasVal:
 			case has(spec.longVal, name):
+				if !hasVal && has(spec.attached, name) {
+					return bad(w)
+				}
 				if !hasVal {
 					var ok bool
 					if v, ok = next(); !ok {
@@ -520,6 +536,8 @@ func checkCommand(words []string) string {
 					if strings.Trim(rest, "0123456789") != "" {
 						return bad(w)
 					}
+				} else if has(spec.attached, string(c)) {
+					return bad(w)
 				} else if v, ok := next(); !ok {
 					return bad(w)
 				} else if r := value(v); r != "" {
@@ -530,6 +548,10 @@ func checkCommand(words []string) string {
 		default:
 			if !spec.operands {
 				return "the command " + spec.head + " takes no argument " + w + " when routine"
+			}
+			operands++
+			if spec.maxOperands > 0 && operands > spec.maxOperands {
+				return "the command " + spec.head + " takes at most " + strconv.Itoa(spec.maxOperands) + " argument when routine"
 			}
 			if spec.head == "make" && strings.Contains(w, "=") {
 				return "the make variable " + w + " is not routine"
