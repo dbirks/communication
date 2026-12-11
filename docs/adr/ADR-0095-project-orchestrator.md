@@ -193,6 +193,10 @@ plan. This section replaces anything it contradicts above.
       (`find -- . -exec`, `make -- GO=…` had skipped them); permission-prompt titles are masked for secrets and
       `cot_` tokens before they are stored; moving the orchestrator to another profile revokes its tokens like
       turning it off; a long `wait` re-checks its token on every poll.
+    - Eleventh fresh review: `pnpm --dir`/`-C` followed by an option is refused (pnpm reads it as an option,
+      so any pnpm setting could be set). Residual, accepted with `go test`'s: `pnpm test`/`run` install what
+      `package.json` names before running (pnpm's default), through the egress allowlist; dependency install
+      scripts stay blocked by pnpm's build allowlist.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -239,6 +239,9 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "sort -- -o x", false},
 		{"execute", "grep -rn foo -- internal", true},
 		{"execute", "cat -- ../x", false},
+		// Eleventh fresh review (2026-12-11): an option where pnpm's dir goes.
+		{"execute", "pnpm --dir --config.dangerously-allow-all-builds=true test", false},
+		{"execute", "pnpm -C --verify-deps-before-run=install test", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

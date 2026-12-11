@@ -185,8 +185,6 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		if m := sensitivePath.FindString(title); m != "" {
 			return PromptClass{Reason: "the " + kind + " touches " + strings.TrimSpace(m) + ", which is never routine"}
 		}
-		// A file prompt must name its file: the verb alone ("Edit", when the
-		// adapter had no path) hides what it touches.
 		// A file prompt must name a file: at least one path-like word ("Edit
 		// files" or a bare verb hides what it touches).
 		named := kind == "search"
@@ -265,6 +263,11 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		// `pnpm --dir <dir> …` is the same command run in a subdirectory:
 		// check the directory, then classify `pnpm …` itself.
 		if head == "pnpm" && len(words) >= 3 && (words[1] == "--dir" || words[1] == "-C") {
+			// pnpm reads an option there as an option, not the directory
+			// (pnpm --dir --config.x=… test set any pnpm setting).
+			if words[2] == "" || strings.HasPrefix(words[2], "-") {
+				return PromptClass{Reason: "the command gives pnpm an option instead of a directory, which is not routine"}
+			}
 			if outsideTree(words[2]) {
 				return PromptClass{Reason: "the command names " + words[2] + ", outside the working tree"}
 			}
