@@ -907,7 +907,14 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 	if p.Kind != "execute" && len(params.ToolCall.Locations) > 0 {
 		var paths []string
 		for _, l := range params.ToolCall.Locations {
-			if lp := rel(l.Path); lp != "" && !strings.Contains(p.Title, lp) {
+			lp := rel(l.Path)
+			// A path that resolves outside the session's directory through a
+			// symlink (a link: dependency in node_modules) is named by where
+			// it lands, so the classifier sees it is elsewhere.
+			if real := resolveOutside(l.Path, workDir); real != "" {
+				lp = real
+			}
+			if lp != "" && !strings.Contains(p.Title, lp) {
 				paths = append(paths, lp)
 			}
 		}
@@ -1026,4 +1033,34 @@ func (h *handle) ReleaseTerminal(_ context.Context, _ acp.ReleaseTerminalRequest
 
 func (h *handle) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
 	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound("terminal/wait_for_exit")
+}
+
+// resolveOutside returns where path really lands when following symlinks
+// takes it out of workDir, or "" (inside, or not resolvable here — the
+// classifier's own path rules still apply). A path that does not exist yet
+// (a new file) is resolved through its nearest existing parent.
+func resolveOutside(path, workDir string) string {
+	if workDir == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	root, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return ""
+	}
+	p, rest := filepath.Clean(path), ""
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			full := filepath.Join(real, rest)
+			if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+				return full
+			}
+			return ""
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return ""
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
 }

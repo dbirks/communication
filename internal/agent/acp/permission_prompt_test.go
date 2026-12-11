@@ -1,6 +1,8 @@
 package acp
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -82,5 +84,30 @@ func TestPermissionPromptRelativePaths(t *testing.T) {
 	}}, "/w/repo")
 	if p.Title != "Edit internal/x.go /usr/local/bin/pnpm" {
 		t.Errorf("title = %q", p.Title)
+	}
+}
+
+// TestPermissionPromptSymlinkOutside: a location under the session's directory
+// that a symlink carries elsewhere is named by where it lands.
+func TestPermissionPromptSymlinkOutside(t *testing.T) {
+	base := t.TempDir()
+	work, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside")
+	for _, d := range []string{filepath.Join(work, "node_modules"), outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(work, "node_modules", "h")); err != nil {
+		t.Fatal(err)
+	}
+	kind := acp.ToolKind("edit")
+	title := "Write"
+	p := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{
+		Title: &title, Kind: &kind,
+		Locations: []acp.ToolCallLocation{{Path: filepath.Join(work, "node_modules", "h", "new.txt")}, {Path: filepath.Join(work, "main.go")}},
+	}}, work)
+	realOutside, _ := filepath.EvalSymlinks(outside)
+	if want := "Write " + filepath.Join(realOutside, "new.txt") + " main.go"; p.Title != want {
+		t.Errorf("title = %q, want %q", p.Title, want)
 	}
 }

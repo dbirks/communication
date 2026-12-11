@@ -258,6 +258,18 @@ func TestClassifyPrompt(t *testing.T) {
 		{"edit", "Edit .tool-versions", false},
 		{"execute", "cp -r payload/. .", false},
 		{"execute", "cp -r payload out", true},
+		// Thirteenth fresh review (2026-12-11): any . element in cp/mv paths;
+		// node_modules (link: deps leave the tree); mise directories.
+		{"execute", "cp -r a node_modules/pkg/. .", false},
+		{"execute", "cp -r fixture/./ .", false},
+		{"execute", "cp -r a fixture/. d1", false},
+		{"execute", "mv fixture/.// .", false},
+		{"execute", "cp ./a.go b.go", true},
+		{"execute", "cat node_modules/h/data.txt", false},
+		{"edit", "Write node_modules/h/.bash_aliases", false},
+		{"execute", "echo '[env]' | tee .mise/config.toml", false},
+		{"edit", "Edit mise/config.toml", false},
+		{"edit", "Edit rust-toolchain.toml", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

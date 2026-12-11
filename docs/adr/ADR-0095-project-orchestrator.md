@@ -212,6 +212,13 @@ plan. This section replaces anything it contradicts above.
       creator the controls of an orchestrator. Kept on purpose: `start` may use any profile the owner could
       pick (the answer level governs answering, not starting); one orchestrator turn loop per worker (other
       workers claim the rest); settings gating follows every other project panel (`my_role`).
+    - Thirteenth fresh review: `cp`/`mv` refuse any operand with a `.` element anywhere (`a pkg/. .`,
+      `pkg/./`); `node_modules/` paths are sensitive (a `link:` dependency is a symlink out of the tree), and
+      the worker names a file prompt's location by where its symlinks really land when that is outside the
+      session's directory (when the worker cannot see the path, the classifier's own rules still apply);
+      mise's `.mise/` and `mise/` directories and `rust-toolchain(.toml)` are sensitive. Residuals: symlinks
+      committed in the repository are repository-owned content; pnpm's build allowlist can also be set in
+      `package.json`'s `pnpm` field, so the egress allowlist, not pnpm, bounds what dependencies fetch.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -147,7 +147,7 @@ var neverRoutine = regexp.MustCompile(
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions)\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules)/|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -509,7 +509,7 @@ func checkCommand(words []string) string {
 		}
 		// cp/mv of a directory's contents (src/.) move dotfiles whose names
 		// never appear on the line.
-		if (spec.head == "cp" || spec.head == "mv") && (w == "." || strings.HasSuffix(w, "/.")) && operands == 1 {
+		if (spec.head == "cp" || spec.head == "mv") && hasDotPart(w) {
 			return "copying a directory's contents with " + w + " is not routine"
 		}
 		if spec.head == "make" && strings.Contains(w, "=") {
@@ -648,4 +648,16 @@ func MayOrchestratorAnswer(level OrchestratorAnswers, kind, title string) (bool,
 	default:
 		return false, "this repository does not let the orchestrator answer prompts (answer level off)"
 	}
+}
+
+// hasDotPart reports whether a path has a "." element (".", "dir/.",
+// "dir/./", "./x" aside): cp/mv of such a source copies a directory's
+// contents, dotfiles included, without naming them.
+func hasDotPart(w string) bool {
+	for _, part := range strings.Split(strings.TrimRight(w, "/"), "/")[1:] {
+		if part == "." {
+			return true
+		}
+	}
+	return strings.TrimRight(w, "/") == "."
 }
