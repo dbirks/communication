@@ -134,7 +134,7 @@ var neverRoutine = regexp.MustCompile(
 // blanket permission), git internals and hooks, credentials, the home
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
-	`(?i)(^|[\s/'"=:(` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
+	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
 		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)\.md\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
@@ -227,6 +227,15 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	// Quoting and escapes can hide a word (`g''it push`, `gi\t push`): the
 	// shell joins the pieces, so every check also runs on the command with
 	// quotes and backslashes removed, and segments are read from that form.
+	// A backslash escapes a quote or a separator the quote scan below cannot
+	// see (\' makes a glob look quoted), and an unquoted # starts a comment
+	// that hides the rest of the line: neither is routine.
+	if strings.Contains(cmd, `\`) {
+		return PromptClass{Reason: "the command uses a backslash escape, which cannot be checked"}
+	}
+	if strings.Contains(quotedSpan.ReplaceAllString(cmd, "''"), "#") {
+		return PromptClass{Reason: "the command has an unquoted #, which cannot be checked"}
+	}
 	// An empty quoted word ('' or "") is a real argument to the shell but
 	// vanishes once quotes are removed, so a value-taking option before it
 	// would swallow the next word unchecked (go test -run '' -toolexec=x).

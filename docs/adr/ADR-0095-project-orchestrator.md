@@ -164,6 +164,10 @@ plan. This section replaces anything it contradicts above.
       `.pnpmfile.cjs`, `lefthook*`, `.pre-commit-config*` and shell rc files joined the sensitive paths.
       Residual, accepted: a recursive read (`grep -r`) may print in-tree dotfile contents into the transcript;
       it reads only what the sandboxed workspace holds, and materialized secrets are redacted.
+    - Fifth fresh review: any backslash and any unquoted `#` make an execute title not routine (`\'` made a
+      glob look quoted; `#` hides the rest of the line). An execute prompt whose adapter title differs from the
+      command in the tool call's `rawInput` is titled with that command (string, or the last element of a
+      `sh -c` argv), so the classifier and a person judge what will run, not the adapter's description.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

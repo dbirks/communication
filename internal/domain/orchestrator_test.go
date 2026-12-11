@@ -172,6 +172,12 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "tee lefthook.yml", false},
 		{"execute", "tee .pre-commit-config.yaml", false},
 		{"execute", "go test -run 'TestA' ./...", true},
+		// Fifth fresh review (2026-12-11): escaped quotes and comments.
+		{"execute", "echo \\' && cp settings.local.json .cl?ude && echo \\'", false},
+		{"execute", "echo \\' && cp evil.json {.claude/settings.json,} && echo \\'", false},
+		{"execute", "cat \\' .e?? \\'", false},
+		{"execute", "go test ./... # && rm -rf x", false},
+		{"execute", "git commit -m 'fix #12'", true},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
 		{"execute", "gh pr create --draft --title x", false},

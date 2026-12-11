@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -855,6 +856,15 @@ func permissionPrompt(params acp.RequestPermissionRequest) domain.PermissionProm
 	if params.ToolCall.Kind != nil {
 		p.Kind = string(*params.ToolCall.Kind)
 	}
+	// ADR-0095: an execute prompt's title is the adapter's own text, while the
+	// command that runs is in rawInput. When they differ, the prompt names the
+	// command itself, so a person and the orchestrator classifier both judge
+	// what will run rather than a description of it.
+	if p.Kind == "execute" {
+		if cmd := rawInputCommand(params.ToolCall.RawInput); cmd != "" && cmd != strings.TrimSpace(strings.Trim(strings.TrimSpace(title), "`")) {
+			p.Title = cmd
+		}
+	}
 	for _, o := range params.Options {
 		p.Options = append(p.Options, domain.PermissionOption{
 			OptionID: string(o.OptionId),
@@ -863,6 +873,37 @@ func permissionPrompt(params acp.RequestPermissionRequest) domain.PermissionProm
 		})
 	}
 	return p
+}
+
+// rawInputCommand is the shell command in an execute tool call's rawInput
+// ({"command": "..."}, the shape claude-agent-acp and codex-acp send), or "".
+func rawInputCommand(raw any) string {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	switch v := m["command"].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		// codex-acp sends argv; ["bash","-lc","cmd"] carries the command last.
+		if len(v) == 0 {
+			return ""
+		}
+		parts := make([]string, 0, len(v))
+		for _, x := range v {
+			sx, ok := x.(string)
+			if !ok {
+				return ""
+			}
+			parts = append(parts, sx)
+		}
+		if len(parts) == 3 && (parts[0] == "bash" || parts[0] == "sh" || strings.HasSuffix(parts[0], "/bash") || strings.HasSuffix(parts[0], "/sh")) && strings.HasPrefix(parts[1], "-") && strings.Contains(parts[1], "c") {
+			return strings.TrimSpace(parts[2])
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
 }
 
 func findOptionID(options []acp.PermissionOption, id acp.PermissionOptionId) (acp.PermissionOptionId, bool) {
