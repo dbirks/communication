@@ -48,3 +48,15 @@ func TestStopOrchestratorSessionRevokesOnlyItsToken(t *testing.T) {
 		t.Errorf("revoked = %v, want only %q", tokens.revoked, first.TokenID)
 	}
 }
+
+func TestRedactOrchestratorTokens(t *testing.T) {
+	tok := "cot_" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	out, n := redactOrchestratorTokens("token: " + tok + "\n")
+	if n != 1 || out != "token: cot_[REDACTED]\n" {
+		t.Errorf("redact = %q, %d", out, n)
+	}
+	l := &TurnLoop{}
+	if got, _ := l.unitRedact("none")("x " + tok); got != "x cot_[REDACTED]" {
+		t.Errorf("unitRedact without a unit = %q", got)
+	}
+}

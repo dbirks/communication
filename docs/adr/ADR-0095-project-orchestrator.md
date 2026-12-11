@@ -136,6 +136,22 @@ plan. This section replaces anything it contradicts above.
       (`cat .*`), no `-exec`-style option (`go test -exec`, `-toolexec`), and per-tool option bans
       (`make -f/-C/--eval`, `rg --pre`, `git --output/--ext-diff/--no-index`, `pytest -p`, `sort -o`);
       `pnpm --dir <dir> …` is checked as `pnpm …` with `pnpm exec` limited to tsc/oxlint/oxfmt/vitest/eslint.
+    - A second fresh review still found option values that run code (`npm test --node-options=…`, `cargo
+      --config`, `make VAR=…`, `pytest -pX`), `$VAR` expansion and attached option paths (`cp -t..`). The
+      classifier is now an allowlist of argument shapes (`cmdSpec`): each routine command lists the options it
+      accepts (value-less or value-taking) and whether it takes operands; any other option, any `$`, any
+      `make` variable, or any operand or option value outside the working tree is not routine.
+    - Journalled text is masked for orchestrator tokens (`cot_` + 43 characters) whatever the unit's secrets,
+      and the session's token is revoked on the error paths after minting (binding failure, lost race).
+    - Audit: moving a project's orchestrator profile appends `project.orchestrator.changed` (previous and new
+      profile id, actor), and moving a repository's answer level appends `repository.orchestrator_answers.changed`
+      (repository id and name, previous and new level, actor), each in the write's transaction and only when the
+      value changes — the same shape as ADR-0086's `project.default_agent.changed`.
+    - Installing dependencies is never routine (`pnpm install`, `npm ci`, `go mod download`/`tidy`: they fetch
+      new code and run its install scripts); cargo is routine only with `--offline` or `--frozen`; an empty,
+      separator-only or `...`-truncated title is not routine. Residual, accepted: `go test` fetches modules a
+      `go.mod` already names, through the sandbox's egress allowlist — the allowlist, not the classifier, bounds
+      what the network can reach.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

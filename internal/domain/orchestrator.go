@@ -41,23 +41,85 @@ var routinePromptKinds = map[string]bool{
 	"read": true, "search": true, "edit": true, "move": true,
 }
 
-// Commands whose every segment starts with one of these words is routine:
-// builds, tests, linters, formatters, read-only inspection and local git.
-// Nothing here may run an arbitrary second command of the agent's choosing
-// (no `go run`, `sed`, `pnpm exec`, `uv run`, `mise exec`: those wrap or
-// execute code named on the command line rather than the repository's own
-// builds and tests).
-var routineCommandHeads = []string{
-	"go test", "go build", "go vet", "go mod download", "go mod tidy", "go version", "gofmt",
-	"pnpm test", "pnpm build", "pnpm lint", "pnpm install", "pnpm run", "pnpm --version",
-	"pnpm exec tsc", "pnpm exec oxlint", "pnpm exec oxfmt", "pnpm exec vitest", "pnpm exec eslint",
-	"npm test", "npm run", "npm ci", "node --version", "yarn test",
-	"cargo test", "cargo build", "cargo check", "cargo fmt", "cargo clippy",
-	"make", "pytest", "python -m pytest", "mise ls",
-	"git status", "git diff", "git log", "git show", "git add", "git commit", "git checkout -b",
-	"git switch -c", "git branch", "git rev-parse", "git restore", "git stash list",
-	"ls", "cat", "head", "tail", "grep", "rg", "find", "wc", "echo", "pwd", "which",
-	"mkdir", "touch", "tee", "cp", "mv", "sort", "uniq", "diff", "true", "test", "[",
+// cmdSpec is the exact argument shape a routine command may take. Anything
+// outside it — an option it does not list, an operand where it takes none —
+// is not routine: options are allowlisted, never blocklisted, because every
+// build tool has some option that runs arbitrary code (npm --node-options,
+// cargo --config, go -toolexec, make VAR=…).
+type cmdSpec struct {
+	head string // the command words, e.g. "go test"
+	// goStyle commands spell every option with one dash and full names
+	// (-count=1, -run X); posix commands cluster single letters (-rn).
+	goStyle  bool
+	flags    string // posix: value-less letters; goStyle: space-separated names
+	valFlags string // options that take a value (attached or the next word)
+	long     string // posix: value-less --names, space-separated
+	longVal  string // posix: --names taking a value
+	numeric  bool   // accepts -5 style counts (head, tail, git log)
+	operands bool   // takes operands (paths, targets, test filters)
+	// require lists options one of which must be present (cargo stays off
+	// the network only with --offline or --frozen).
+	require string
+}
+
+// routineCommands are builds, tests, linters, formatters, read-only
+// inspection and local git. Nothing here may run a second command of the
+// agent's choosing (no go run, sed, pnpm exec <any>, uv run, mise exec), and
+// nothing that installs dependencies (pnpm install, npm ci, go mod download or
+// tidy): those fetch new code and run its install scripts.
+var routineCommands = []cmdSpec{
+	{head: "go test", goStyle: true, flags: "v race short cover json failfast benchmem", valFlags: "count run skip timeout p parallel tags bench cpu shuffle", operands: true},
+	{head: "go build", goStyle: true, flags: "v race trimpath", valFlags: "o tags", operands: true},
+	{head: "go vet", goStyle: true, flags: "v", operands: true},
+	{head: "go version"},
+	{head: "gofmt", goStyle: true, flags: "l d s w", operands: true},
+	{head: "pnpm test"}, {head: "pnpm build"}, {head: "pnpm lint"}, {head: "pnpm --version"},
+	{head: "pnpm run", operands: true},
+	{head: "pnpm exec tsc", flags: "b", valFlags: "p", long: "--noEmit --build", longVal: "--project"},
+	{head: "pnpm exec oxlint", long: "--fix", operands: true},
+	{head: "pnpm exec oxfmt", long: "--check", operands: true},
+	{head: "pnpm exec vitest", long: "--run", operands: true},
+	{head: "pnpm exec eslint", long: "--fix", operands: true},
+	{head: "npm test"}, {head: "npm run", operands: true},
+	{head: "node --version"}, {head: "yarn test"},
+	{head: "cargo test", flags: "qv", valFlags: "p", long: "--all --workspace --release --all-targets --all-features --lib --tests --quiet --offline --frozen --locked", longVal: "--package --features --test", operands: true, require: "--offline --frozen"},
+	{head: "cargo build", flags: "qv", valFlags: "p", long: "--all --workspace --release --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
+	{head: "cargo check", flags: "qv", valFlags: "p", long: "--all --workspace --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
+	{head: "cargo clippy", flags: "qv", valFlags: "p", long: "--all --workspace --all-targets --all-features --quiet --offline --frozen --locked", longVal: "--package --features", require: "--offline --frozen"},
+	{head: "cargo fmt", long: "--all --check"},
+	{head: "make", flags: "kns", valFlags: "j", operands: true},
+	{head: "pytest", flags: "qvxs", valFlags: "k", long: "--lf --ff", longVal: "--tb --maxfail", operands: true},
+	{head: "python -m pytest", flags: "qvxs", valFlags: "k", long: "--lf --ff", longVal: "--tb --maxfail", operands: true},
+	{head: "mise ls"},
+	{head: "git status", flags: "sb", long: "--short --porcelain --branch", operands: true},
+	{head: "git diff", long: "--stat --cached --staged --name-only --name-status --shortstat --check", operands: true},
+	{head: "git log", flags: "p", valFlags: "n", numeric: true, long: "--oneline --stat --graph --name-only --decorate --reverse", longVal: "--format --pretty --since --until --author", operands: true},
+	{head: "git show", long: "--stat --name-only --oneline", longVal: "--format --pretty", operands: true},
+	{head: "git add", flags: "Au", long: "--all", operands: true},
+	{head: "git commit", flags: "a", valFlags: "m", long: "--no-edit", operands: true},
+	{head: "git checkout -b", operands: true},
+	{head: "git switch -c", operands: true},
+	{head: "git branch", flags: "av", long: "--show-current --list", operands: true},
+	{head: "git rev-parse", long: "--abbrev-ref --short --show-toplevel", operands: true},
+	{head: "git restore", long: "--staged --worktree", operands: true},
+	{head: "git stash list"},
+	{head: "ls", flags: "laRh1tSdFArs", operands: true},
+	{head: "cat", flags: "n", operands: true},
+	{head: "head", valFlags: "nc", numeric: true, operands: true},
+	{head: "tail", valFlags: "nc", numeric: true, operands: true},
+	{head: "grep", flags: "rnilcvEFwohHqsRxz", valFlags: "eABCm", long: "--color", longVal: "--include --exclude --exclude-dir", operands: true},
+	{head: "rg", flags: "nilcwFSHN", valFlags: "tgeABCm", long: "--files --hidden --no-heading --count", longVal: "--type --glob --max-count --type-not", operands: true},
+	{head: "find", goStyle: true, flags: "print empty not o a", valFlags: "name iname path ipath type maxdepth mindepth newer size", operands: true},
+	{head: "wc", flags: "lwcm", operands: true},
+	{head: "echo", flags: "ne", operands: true},
+	{head: "pwd"}, {head: "which", operands: true},
+	{head: "mkdir", flags: "p", operands: true}, {head: "touch", operands: true},
+	{head: "tee", flags: "a", operands: true},
+	{head: "cp", flags: "rRp", operands: true}, {head: "mv", flags: "n", operands: true},
+	{head: "sort", flags: "unr", operands: true}, {head: "uniq", flags: "c", operands: true},
+	{head: "diff", flags: "urq", operands: true}, {head: "true"},
+	{head: "test", goStyle: true, flags: "f d e z n s x r w eq ne lt gt le ge", operands: true},
+	{head: "[", goStyle: true, flags: "f d e z n s x r w eq ne lt gt le ge", operands: true},
 }
 
 // Anything matching these is never routine, wherever it appears in the
@@ -85,21 +147,6 @@ var benignRedirect = regexp.MustCompile(`\s*(?:[12]?>&[12]|&>\s*/dev/null|[12]?>
 // single `&` (background) separates too.
 var segmentSplit = regexp.MustCompile(`\s*(?:&&|\|\||;|\||&|\n|\r)\s*`)
 
-// toolFlags are per-command options that run a command, read a file of
-// commands, or write outside the working tree: make's -f/-C/--eval, ripgrep's
-// --pre preprocessor, git's --output/--ext-diff/--no-index, pytest's -p
-// plugin import, and any -exec/-toolexec style flag (go test -exec).
-var toolFlags = map[string]*regexp.Regexp{
-	"make":   regexp.MustCompile(`^(-[a-zA-Z]*[fCIE]|--(file|makefile|directory|include-dir|eval)\b)`),
-	"rg":     regexp.MustCompile(`^--pre(=|$)`),
-	"git":    regexp.MustCompile(`^(--output\b|--ext-diff\b|--no-index\b|-c$|--exec-path\b|--git-dir\b|--work-tree\b)`),
-	"pytest": regexp.MustCompile(`^(-p\b|--pyargs\b)`),
-	"python": regexp.MustCompile(`^(-p\b)`),
-	"sort":   regexp.MustCompile(`^(-o\b|--output\b)`),
-}
-
-var execFlag = regexp.MustCompile(`^--?[a-z]*exec`)
-
 // quotedSpan matches one single- or double-quoted span; the shell never
 // expands a glob inside one.
 var quotedSpan = regexp.MustCompile(`'[^']*'|"[^"]*"`)
@@ -123,9 +170,6 @@ func outsideTree(word string) bool {
 	}
 	return false
 }
-
-// findActions are `find` primaries that run commands or write files.
-var findActions = regexp.MustCompile(`(^|\s)-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)\b`)
 
 // ClassifyPrompt decides whether a permission prompt is routine for the
 // `routine` answer level (ADR-0095 § 6). It fails closed: a kind it does not
@@ -158,7 +202,8 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		return PromptClass{Reason: "an execute prompt without a command is not routine"}
 	}
 	// A title cut short ("…") hides the rest of the command: unclassifiable.
-	if strings.HasSuffix(cmd, "…") {
+	// ASCII dots too, except Go's package pattern (./..., ./internal/...).
+	if strings.HasSuffix(cmd, "…") || (strings.HasSuffix(cmd, "...") && !strings.HasSuffix(cmd, "/...")) {
 		return PromptClass{Reason: "the command is truncated, so it cannot be checked"}
 	}
 	// Command and process substitution run a second command the head check
@@ -167,6 +212,11 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		if strings.Contains(cmd, sub) {
 			return PromptClass{Reason: "the command uses " + sub + " substitution, which cannot be checked"}
 		}
+	}
+	// A $ expands a variable the classifier cannot see ($GITHUB_TOKEN,
+	// $TMPDIR outside the tree): never routine.
+	if strings.Contains(cmd, "$") {
+		return PromptClass{Reason: "the command expands a variable ($), which cannot be checked"}
 	}
 	// Quoting and escapes can hide a word (`g''it push`, `gi\t push`): the
 	// shell joins the pieces, so every check also runs on the command with
@@ -200,6 +250,7 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	if strings.ContainsAny(rest, "<>") {
 		return PromptClass{Reason: "the command redirects to or from a file, which is not routine"}
 	}
+	checked := 0
 	for _, seg := range segmentSplit.Split(rest, -1) {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -211,9 +262,6 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		if strings.Contains(head, "=") {
 			return PromptClass{Reason: "the command sets " + head + ", which is not routine"}
 		}
-		if head == "find" && findActions.MatchString(seg) {
-			return PromptClass{Reason: "find with an action that runs or writes is not routine"}
-		}
 		words := strings.Fields(seg)
 		// `pnpm --dir <dir> …` is the same command run in a subdirectory:
 		// check the directory, then classify `pnpm …` itself.
@@ -222,33 +270,147 @@ func ClassifyPrompt(kind, title string) PromptClass {
 				return PromptClass{Reason: "the command names " + words[2] + ", outside the working tree"}
 			}
 			words = append([]string{"pnpm"}, words[3:]...)
-			seg = strings.Join(words, " ")
 		}
-		for _, w := range words[1:] {
-			if outsideTree(w) {
-				return PromptClass{Reason: "the command names " + w + ", outside the working tree"}
-			}
-			if execFlag.MatchString(w) {
-				return PromptClass{Reason: "the option " + w + " runs another command, which is not routine"}
-			}
-			if re := toolFlags[head]; re != nil && re.MatchString(w) {
-				return PromptClass{Reason: "the option " + w + " of " + head + " is not routine"}
-			}
+		if reason := checkCommand(words); reason != "" {
+			return PromptClass{Reason: reason}
 		}
-		if !hasRoutineHead(seg) {
-			return PromptClass{Reason: "the command runs " + head + ", which is not on the routine list"}
-		}
+		checked++
+	}
+	if checked == 0 || strings.HasSuffix(strings.TrimSpace(rest), "|") {
+		return PromptClass{Reason: "the command has no complete segment to check"}
 	}
 	return PromptClass{Routine: true}
 }
 
-func hasRoutineHead(seg string) bool {
-	for _, h := range routineCommandHeads {
-		if seg == h || strings.HasPrefix(seg, h+" ") || strings.HasPrefix(seg, h+"\t") {
-			return true
+// checkCommand matches one segment against routineCommands and checks every
+// argument against the spec's shape. It returns "" when routine, else why not.
+func checkCommand(words []string) string {
+	var spec *cmdSpec
+	for i := range routineCommands {
+		hw := strings.Fields(routineCommands[i].head)
+		if len(words) < len(hw) || strings.Join(words[:len(hw)], " ") != routineCommands[i].head {
+			continue
+		}
+		if spec == nil || len(hw) > len(strings.Fields(spec.head)) {
+			spec = &routineCommands[i]
 		}
 	}
-	return false
+	if spec == nil {
+		return "the command runs " + strings.Join(words[:min(2, len(words))], " ") + ", which is not on the routine list"
+	}
+	args := words[len(strings.Fields(spec.head)):]
+	has := func(list, name string) bool {
+		for _, f := range strings.Fields(list) {
+			if f == name {
+				return true
+			}
+		}
+		return false
+	}
+	value := func(v string) string {
+		if outsideTree(v) {
+			return "the command names " + v + ", outside the working tree"
+		}
+		return ""
+	}
+	bad := func(w string) string { return "the option " + w + " of " + spec.head + " is not routine" }
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		// The value-taking option at the end of the line has no value.
+		next := func() (string, bool) {
+			if i+1 >= len(args) {
+				return "", false
+			}
+			i++
+			return args[i], true
+		}
+		switch {
+		case w == "--" || w == "-":
+			return bad(w)
+		case spec.goStyle && strings.HasPrefix(w, "-") && len(w) > 1:
+			name, v, hasVal := strings.Cut(strings.TrimLeft(w, "-"), "=")
+			switch {
+			case has(spec.flags, name) && !hasVal:
+			case has(spec.valFlags, name):
+				if !hasVal {
+					var ok bool
+					if v, ok = next(); !ok {
+						return bad(w)
+					}
+				}
+				if r := value(v); r != "" {
+					return r
+				}
+			default:
+				return bad(w)
+			}
+		case strings.HasPrefix(w, "--"):
+			name, v, hasVal := strings.Cut(w, "=")
+			switch {
+			case has(spec.long, name) && !hasVal:
+			case has(spec.longVal, name):
+				if !hasVal {
+					var ok bool
+					if v, ok = next(); !ok {
+						return bad(w)
+					}
+				}
+				if r := value(v); r != "" {
+					return r
+				}
+			default:
+				return bad(w)
+			}
+		case strings.HasPrefix(w, "-") && len(w) > 1:
+			letters := w[1:]
+			if spec.numeric && strings.Trim(letters, "0123456789") == "" {
+				continue
+			}
+			for j := 0; j < len(letters); j++ {
+				c := letters[j]
+				if strings.IndexByte(spec.flags, c) >= 0 {
+					continue
+				}
+				if strings.IndexByte(spec.valFlags, c) < 0 {
+					return bad(w)
+				}
+				// A value letter ends the cluster: the rest is its value
+				// (only digits may be attached), else the next word is.
+				rest := letters[j+1:]
+				if rest != "" {
+					if strings.Trim(rest, "0123456789") != "" {
+						return bad(w)
+					}
+				} else if v, ok := next(); !ok {
+					return bad(w)
+				} else if r := value(v); r != "" {
+					return r
+				}
+				break
+			}
+		default:
+			if !spec.operands {
+				return "the command " + spec.head + " takes no argument " + w + " when routine"
+			}
+			if spec.head == "make" && strings.Contains(w, "=") {
+				return "the make variable " + w + " is not routine"
+			}
+			if r := value(w); r != "" {
+				return r
+			}
+		}
+	}
+	if spec.require != "" {
+		for _, need := range strings.Fields(spec.require) {
+			for _, w := range args {
+				if w == need {
+					return ""
+				}
+			}
+		}
+		return spec.head + " is routine only with one of " + spec.require
+	}
+	return ""
 }
 
 func quoteOrNone(s string) string {

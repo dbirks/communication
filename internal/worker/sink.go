@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -93,12 +94,29 @@ func (l *TurnLoop) newSink(c Claim, ctx context.Context, onLost func()) *turnSin
 // lazy (turnSink.redact documents why the hook is a black box).
 func (l *TurnLoop) unitRedact(conversationID string) func(string) (string, int) {
 	return func(text string) (string, int) {
+		text, n := redactOrchestratorTokens(text)
 		u := l.unitFor(conversationID)
 		if u == nil || u.Materialized == nil || u.Materialized.Redact == nil {
-			return text, 0
+			return text, n
 		}
-		return u.Materialized.Redact(text)
+		out, m := u.Materialized.Redact(text)
+		return out, n + m
 	}
+}
+
+// orchestratorTokenPattern is an ADR-0095 orchestrator token: cot_ and 43
+// base64url characters. Every journalled text is masked for it, so an agent
+// that prints its token file (an injected instruction, a careless cat) never
+// hands the owner's authority to other readers of the chat.
+var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
+
+func redactOrchestratorTokens(text string) (string, int) {
+	n := 0
+	out := orchestratorTokenPattern.ReplaceAllStringFunc(text, func(string) string {
+		n++
+		return "cot_[REDACTED]"
+	})
+	return out, n
 }
 
 // emit accepts one normalized event from the session dispatcher. It never

@@ -545,6 +545,10 @@ type liveSession struct {
 	// orchFiles is the ADR-0095 token file this orchestrator session's agent
 	// reads (zero for every other session); closeSession revokes and removes it.
 	orchFiles OrchestratorTurnFiles
+	// orchToken is this session's token, kept in memory only so a losing
+	// racer that overwrote the shared token file can put it back. Never
+	// logged.
+	orchToken string
 
 	// lastUsed is the unix-nano stamp (TurnLoop.nowFn) of the session's
 	// creation or last finished turn; reapIdle closes sessions that sat
@@ -860,6 +864,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	}
 
 	var orchFiles OrchestratorTurnFiles
+	var orchToken string
 	if c.isOrchestrator() {
 		if unit == nil {
 			return nil, errors.New("worker: a project orchestrator needs a sandboxed workspace (the project has no repository, or this worker runs without execution units)")
@@ -868,7 +873,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		if err != nil {
 			return nil, err
 		}
-		orchFiles = files
+		orchFiles, orchToken = files, token
 		if l.orch.MCP {
 			if u, err := orchestratorURLParts(l.orch.URL); err == nil {
 				req.MCPServers = []domain.MCPServer{{
@@ -902,6 +907,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	bindingID, closedPrior, err := l.store.RecordBinding(ctx, c, info)
 	if err != nil {
 		_ = sess.Close()
+		if orchFiles.TokenPath != "" {
+			l.stopOrchestratorSession(ctx, c.ConversationID, orchFiles)
+		}
 		return nil, err
 	}
 	for _, id := range closedPrior {
@@ -921,6 +929,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		bindingID:      bindingID,
 		unit:           unit,
 		orchFiles:      orchFiles,
+		orchToken:      orchToken,
 		done:           make(chan struct{}),
 	}
 	// The idle clock starts at birth (ADR-0092): a session that is launched
@@ -930,6 +939,17 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	if existing := l.live[c.ConversationID]; existing != nil && !existing.dead.Load() {
 		l.mu.Unlock()
 		_ = sess.Close()
+		// The losing session's token is revoked (the live one keeps its own),
+		// and the shared token file, which the loser overwrote, is written
+		// back with the live session's token.
+		if orchFiles.TokenPath != "" {
+			l.stopOrchestratorSession(ctx, c.ConversationID, orchFiles)
+			if existing.orchToken != "" && unit != nil {
+				if _, err := WriteOrchestratorTurnFiles(unit.Layout.Home, l.orch.URL, existing.orchToken); err != nil {
+					l.log.Warn("orchestrator token file restore failed", slog.String("conversation_id", c.ConversationID), slog.String("error", err.Error()))
+				}
+			}
+		}
 		rt.session(existing)
 		rt.turnOrigin = events.SessionOriginReused
 		return existing, nil
