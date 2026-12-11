@@ -365,6 +365,7 @@ describe("PermissionCard expired copy (ask-mode fix 3)", () => {
       status: "expired",
       decisionOptionId: null,
       decidedBy: null,
+      decidedByKind: null,
       deadlineAt: null,
     };
     expect(
@@ -511,6 +512,7 @@ describe("Transcript redesign layout (rx-gaps-b)", () => {
       status: "pending",
       decisionOptionId: null,
       decidedBy: null,
+      decidedByKind: null,
       requestedAt: "2026-10-14T18:00:00Z",
       deadlineAt: null,
     };
@@ -547,5 +549,64 @@ describe("Transcript redesign layout (rx-gaps-b)", () => {
     const cardExpired = screen.getByTestId("permission-card");
     expect(cardExpired.className).toContain("bg-st-failed-pale-body");
     expect(cardExpired.className).toContain("border-st-failed-pale-edge");
+  });
+});
+
+/**
+ * ADR-0095: when the project orchestrator answers a permission prompt for a
+ * person, the decided line must say the orchestrator acted, on its own testid.
+ */
+describe("PermissionCard orchestrator-decided copy (ADR-0095)", () => {
+  const requestId = "01987a72-3333-7000-8000-abcdef000001";
+  const nameFor = (userId: string) => (userId === "u-ada" ? "Ada" : userId);
+
+  function decidedItem(decidedByKind: "orchestrator" | null) {
+    return {
+      kind: "permission",
+      id: "e1",
+      turnId,
+      requestId,
+      title: "git ls-files",
+      toolKind: "execute",
+      options: [{ option_id: "allow_once", label: "Allow once", kind: "allow_once" }],
+      status: "decided" as const,
+      decisionOptionId: "allow_once",
+      decidedBy: "u-ada",
+      decidedByKind,
+      deadlineAt: null,
+    } satisfies Extract<TranscriptItem, { kind: "permission" }>;
+  }
+
+  function renderWith(item: Extract<TranscriptItem, { kind: "permission" }>) {
+    return render(
+      <Transcript
+        items={[item]}
+        canDecide={false}
+        controllerName={null}
+        nameOf={nameFor}
+        onDecide={() => {}}
+        decidingRequestId={null}
+        decisionError={null}
+        decisionErrorRequestId={null}
+      />,
+    );
+  }
+
+  it("says the orchestrator answered for the person when the kind says so", () => {
+    const { container } = renderWith(decidedItem("orchestrator"));
+    const line = screen.getByTestId("permission-decided-orchestrator");
+    expect(line.textContent).toContain("by the orchestrator for Ada");
+    // The option label and status stay written out, as the plain line has them.
+    expect(line.textContent).toContain('answered "Allow once"');
+    expect(line.textContent).toContain("status: decided");
+    expect(container.textContent).not.toMatch(/u-ada/);
+  });
+
+  it("keeps the plain decided line when a person answered", () => {
+    renderWith(decidedItem(null));
+    expect(screen.queryByTestId("permission-decided-orchestrator")).toBeNull();
+    const card = screen.getByTestId("permission-card").textContent ?? "";
+    expect(card).toContain("by Ada");
+    expect(card).not.toContain("orchestrator");
   });
 });

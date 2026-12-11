@@ -586,6 +586,74 @@ describe("projectTranscript", () => {
     expect(line?.kind === "system" && line.text).not.toMatch(/u-ada|[0-9a-f]{8}-/);
   });
 
+  it("marks the fold when the project orchestrator answered for a person (ADR-0095)", () => {
+    const transcript = projectTranscript(
+      frames(
+        [
+          "conversation.permission.requested",
+          {
+            permission_request_id: "req-1",
+            title: "write file",
+            kind: "edit",
+            options: [{ option_id: "allow_once", label: "Allow once", kind: "allow_once" }],
+          },
+        ],
+        [
+          "conversation.permission.decided",
+          {
+            permission_request_id: "req-1",
+            status: "decided",
+            decision_option_id: "allow_once",
+            decided_by: "u-ada",
+            decided_by_kind: "orchestrator",
+            decided_by_conversation_id: "conv-orch",
+          },
+        ],
+      ),
+    );
+    const card = transcript.items.find((item) => item.kind === "permission");
+    expect(card?.kind === "permission" && card.decidedBy).toBe("u-ada");
+    expect(card?.kind === "permission" && card.decidedByKind).toBe("orchestrator");
+
+    // Only the literal "orchestrator" maps; any other kind stays null.
+    const other = projectTranscript(
+      frames(
+        [
+          "conversation.permission.requested",
+          { permission_request_id: "req-2", title: "t", kind: "edit", options: [] },
+        ],
+        [
+          "conversation.permission.decided",
+          {
+            permission_request_id: "req-2",
+            status: "decided",
+            decided_by: "u-ada",
+            decided_by_kind: "worker",
+          },
+        ],
+      ),
+    );
+    const otherCard = other.items.find((item) => item.kind === "permission");
+    expect(otherCard?.kind === "permission" && otherCard.decidedByKind).toBeNull();
+
+    // A decision whose request scrolled out of the window is still attributed
+    // to the orchestrator, because that system line is the only trace.
+    const orphan = projectTranscript(
+      frames([
+        "conversation.permission.decided",
+        {
+          permission_request_id: "gone",
+          status: "decided",
+          decided_by: "u-ada",
+          decided_by_kind: "orchestrator",
+        },
+      ]),
+      (userId) => (userId === "u-ada" ? "Ada" : userId),
+    );
+    const line = orphan.items.find((item) => item.kind === "system");
+    expect(line?.kind === "system" && line.text).toContain("decided by the orchestrator for Ada");
+  });
+
   it("names the policy when a policy, not a person, decided (ADR-0039)", () => {
     const orphan = projectTranscript(
       frames([

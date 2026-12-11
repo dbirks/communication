@@ -117,6 +117,10 @@ export type TranscriptItem =
       status: PermissionRequestStatus;
       decisionOptionId: string | null;
       decidedBy: string | null;
+      /** ADR-0095: "orchestrator" when the project orchestrator answered for
+       * `decidedBy`; null for a person's own answer (or a non-orchestrator
+       * kind). The id is kept either way; this only says who acted. */
+      decidedByKind: "orchestrator" | null;
       deadlineAt: string | null;
       /** `occurred_at` of the `conversation.permission.requested` frame. The
        * worker set `deadline_at = requested + its PermissionTTL`, so
@@ -850,6 +854,7 @@ export function projectTranscript(
           status: "pending",
           decisionOptionId: null,
           decidedBy: null,
+          decidedByKind: null,
           deadlineAt: str(payload, "deadline_at") || null,
           requestedAt: at,
         };
@@ -862,11 +867,16 @@ export function projectTranscript(
         const status = str(payload, "status") as PermissionRequestStatus;
         const decision = str(payload, "decision_option_id") || null;
         const decider = str(payload, "decided_by") || null;
+        // Only the literal "orchestrator" kind maps (ADR-0095 § 3); anything
+        // else — absent, "person", a future kind — stays null.
+        const deciderKind =
+          str(payload, "decided_by_kind") === "orchestrator" ? "orchestrator" : null;
         const target = requestId ? permissions.get(requestId) : undefined;
         if (target) {
           target.status = status;
           target.decisionOptionId = decision;
           target.decidedBy = decider;
+          target.decidedByKind = deciderKind;
           break;
         }
         // The request itself scrolled out of the retained window (or was
@@ -877,7 +887,11 @@ export function projectTranscript(
           text:
             `Permission ${status}` +
             (decision ? ` (${decision})` : "") +
-            (decider ? ` — decided by ${deciderLabel(decider, nameOf)}` : ""),
+            (decider
+              ? deciderKind === "orchestrator"
+                ? ` — decided by the orchestrator for ${deciderLabel(decider, nameOf)}`
+                : ` — decided by ${deciderLabel(decider, nameOf)}`
+              : ""),
           at,
         });
         break;

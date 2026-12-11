@@ -399,12 +399,24 @@ function PermissionCard({
               <span className="font-mono text-[10.5px] text-muted">kind: {item.toolKind}</span>
             ) : null}
           </div>
-          {/* Status is written out, never implied by the border colour. */}
-          <p className="mt-1 text-[12.5px] text-ink" role="status">
+          {/* Status is written out, never implied by the border colour. When
+              the project orchestrator answered for a person (ADR-0095), the
+              decided line says so and carries its own testid. */}
+          <p
+            className="mt-1 text-[12.5px] text-ink"
+            role="status"
+            {...(item.status === "decided" && item.decidedByKind === "orchestrator"
+              ? { "data-testid": "permission-decided-orchestrator" }
+              : {})}
+          >
             status: {item.status === "pending" ? "awaiting a decision" : item.status}
             {item.status === "decided" && item.decisionOptionId
               ? ` — answered "${chosen?.label || item.decisionOptionId}"${
-                  item.decidedBy ? ` by ${deciderLabel(item.decidedBy, nameOf)}` : ""
+                  item.decidedBy
+                    ? item.decidedByKind === "orchestrator"
+                      ? ` by the orchestrator for ${deciderLabel(item.decidedBy, nameOf)}`
+                      : ` by ${deciderLabel(item.decidedBy, nameOf)}`
+                    : ""
                 }`
               : ""}
           </p>
@@ -604,7 +616,10 @@ export default function Transcript({
                     title={formatTime(item.at)}
                   >
                     <span data-testid="turn-on-behalf-of">
-                      on behalf of {nameOf(item.authorUserId)} · {automation}
+                      {item.submittedVia === "orchestrator"
+                        ? // ADR-0095: the same words as the turn marker above it.
+                          `sent by the orchestrator for ${nameOf(item.authorUserId) || "a project member"}`
+                        : `on behalf of ${nameOf(item.authorUserId)} · ${automation}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <time dateTime={item.at}>{formatLocalHHMM(item.at)}</time>
