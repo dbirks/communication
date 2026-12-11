@@ -219,6 +219,10 @@ plan. This section replaces anything it contradicts above.
       mise's `.mise/` and `mise/` directories and `rust-toolchain(.toml)` are sensitive. Residuals: symlinks
       committed in the repository are repository-owned content; pnpm's build allowlist can also be set in
       `package.json`'s `pnpm` field, so the egress allowlist, not pnpm, bounds what dependencies fetch.
+    - Thirteenth review, second half: the sink holds back a possible token tail only on flushes made while
+      text still streams (the idle timer, the size cap); a tool call, notice, stream switch or finish takes
+      the whole buffer, so no text moves past a tool call. Minting checks the orchestrator is on and inserts
+      in one statement under a share lock on the project row, so an off/on cannot leave an unrevoked token.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

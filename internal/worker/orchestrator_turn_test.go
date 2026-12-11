@@ -110,3 +110,19 @@ func TestTokenTailStart(t *testing.T) {
 		}
 	}
 }
+
+// TestTakeLockedHoldsOnlyWhileStreaming: a flush that ends the text segment
+// (tool call, notice, finish) takes every byte; only a streaming flush keeps a
+// possible token start back.
+func TestTakeLockedHoldsOnlyWhileStreaming(t *testing.T) {
+	s := &turnSink{}
+	s.msg.WriteString("Checking go vet, etc")
+	if got := s.takeLocked(&s.msg); got != "Checking go vet, etc" || s.msg.Len() != 0 {
+		t.Errorf("segment-ending flush = %q (kept %q)", got, s.msg.String())
+	}
+	s.msg.WriteString("token cot_AbC")
+	s.holding = true
+	if got := s.takeLocked(&s.msg); got != "token " || s.msg.String() != "cot_AbC" {
+		t.Errorf("streaming flush = %q (kept %q)", got, s.msg.String())
+	}
+}

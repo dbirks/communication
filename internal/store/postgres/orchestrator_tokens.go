@@ -66,20 +66,6 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 	if ttl <= 0 {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: orchestrator token ttl %v must be positive", ttl)
 	}
-	var ok bool
-	if err := s.Pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM conversations c
-			JOIN projects p ON p.id = c.project_id
-			WHERE c.id = $1 AND c.project_id = $2 AND c.created_by = $3
-			  AND p.orchestrator_profile_id IS NOT NULL
-			  AND c.kind = 'orchestrator' AND c.status <> 'archived')`,
-		conversationID, projectID, userID).Scan(&ok); err != nil {
-		return "", OrchestratorScope{}, fmt.Errorf("postgres: check orchestrator conversation: %w", err)
-	}
-	if !ok {
-		return "", OrchestratorScope{}, fmt.Errorf("postgres: conversation %s is not an open orchestrator of project %s owned by %s", conversationID, projectID, userID)
-	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: token randomness: %w", err)
@@ -90,11 +76,26 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 		ProjectID: projectID, ConversationID: conversationID, UserID: userID,
 		ExpiresAt: now.Add(ttl),
 	}
-	if err := s.Pool.QueryRow(ctx, `
+	// One statement checks and inserts: the project row is locked FOR SHARE,
+	// so turning the orchestrator off (which revokes the project's tokens in
+	// its own transaction) cannot slip between the check and the insert and
+	// leave a token it never saw.
+	err := s.Pool.QueryRow(ctx, `
+		WITH ok AS (
+			SELECT 1 FROM conversations c
+			JOIN projects p ON p.id = c.project_id
+			WHERE c.id = $2 AND c.project_id = $3 AND c.created_by = $4
+			  AND p.orchestrator_profile_id IS NOT NULL
+			  AND c.kind = 'orchestrator' AND c.status <> 'archived'
+			FOR SHARE OF p)
 		INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
-		VALUES (uuidv7(), $1, $2, $3, $4, $5, $6) RETURNING id`,
-		hashOrchestratorToken(token), projectID, conversationID, userID, now, scope.ExpiresAt).
-		Scan(&scope.TokenID); err != nil {
+		SELECT uuidv7(), $1, $3, $2, $4, $5, $6 FROM ok RETURNING id`,
+		hashOrchestratorToken(token), conversationID, projectID, userID, now, scope.ExpiresAt).
+		Scan(&scope.TokenID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", OrchestratorScope{}, fmt.Errorf("postgres: conversation %s is not an open orchestrator of project %s owned by %s", conversationID, projectID, userID)
+	}
+	if err != nil {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: insert orchestrator token: %w", err)
 	}
 	return token, scope, nil

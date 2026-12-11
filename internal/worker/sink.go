@@ -42,9 +42,11 @@ type turnSink struct {
 	mu      sync.Mutex
 	msg     strings.Builder
 	thought strings.Builder
-	// finishing is set by finish: its flushes take every byte, including a
-	// held-back tail that might begin an orchestrator token.
-	finishing bool
+	// holding is set only around a flush made while text is still streaming
+	// (the idle timer, the size cap): such a flush keeps back a tail that
+	// might begin an orchestrator token. Every other flush (a tool call,
+	// notice, stream switch, finish) ends the text segment and takes it all.
+	holding bool
 	// full keeps the whole agent message text (bounded by MailScanCap) for
 	// the end-of-turn agent-mail command scan (ADR-0072): the coalesced
 	// journal chunks are what a human reads, but a mail command can straddle
@@ -113,14 +115,14 @@ func (l *TurnLoop) unitRedact(conversationID string) func(string) (string, int) 
 // hands the owner's authority to other readers of the chat.
 var orchestratorTokenPattern = regexp.MustCompile(`cot_[A-Za-z0-9_-]{43}`)
 
-// takeLocked empties buf for a flush. Before finish it keeps back a tail
+// takeLocked empties buf for a flush. While holding it keeps back a tail
 // that could be the start of an orchestrator token ("…cot_AbC" with the rest
 // still streaming): redacting each flush alone would miss a token split by an
 // idle flush, and the reader joins the chunks back together.
 func (s *turnSink) takeLocked(buf *strings.Builder) string {
 	text := buf.String()
 	buf.Reset()
-	if s.finishing {
+	if !s.holding {
 		return text
 	}
 	if i := tokenTailStart(text); i < len(text) {
@@ -191,7 +193,9 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 			s.full.WriteString(ev.Text)
 		}
 		if s.msg.Len() >= s.w.cfg.MaxChunkBytes {
+			s.holding = true
 			s.flushMsgLocked(false)
+			s.holding = false
 			s.armIdleLocked()
 			return
 		}
@@ -202,7 +206,9 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		s.flushMsgLocked(false)
 		s.thought.WriteString(ev.Text)
 		if s.thought.Len() >= s.w.cfg.MaxChunkBytes {
+			s.holding = true
 			s.flushThoughtLocked()
+			s.holding = false
 			s.armIdleLocked()
 			return
 		}
@@ -350,7 +356,6 @@ func (s *turnSink) finish(ctx context.Context, completed bool) {
 	if ctx != nil {
 		s.ctx = ctx
 	}
-	s.finishing = true
 	s.flushThoughtLocked()
 	s.flushMsgLocked(completed)
 	if completed && s.full.Len() == 0 {
@@ -389,7 +394,9 @@ func (s *turnSink) armIdleLocked() {
 		if s.closed || s.lost || s.flushGen != gen {
 			return
 		}
+		s.holding = true
 		s.flushAllLocked()
+		s.holding = false
 	}()
 }
 
