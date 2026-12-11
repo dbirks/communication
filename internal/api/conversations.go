@@ -231,13 +231,15 @@ type ConversationTurnView struct {
 	// human who authorised the automation, NOT a person who typed this
 	// prompt — a transcript renders the author only alongside this kind, or
 	// it pretends a human submitted an unattended run's prompt.
-	SubmittedVia      string     `json:"submitted_via"`
-	WorkerID          *string    `json:"worker_id"`
-	CancelRequestedAt *time.Time `json:"cancel_requested_at"`
-	StopReason        *string    `json:"stop_reason"`
-	CreatedAt         time.Time  `json:"created_at"`
-	StartedAt         *time.Time `json:"started_at"`
-	FinishedAt        *time.Time `json:"finished_at"`
+	SubmittedVia string `json:"submitted_via"`
+	// SubmittedByConversationID is the ADR-0095 orchestrator that sent it.
+	SubmittedByConversationID *string    `json:"submitted_by_conversation_id"`
+	WorkerID                  *string    `json:"worker_id"`
+	CancelRequestedAt         *time.Time `json:"cancel_requested_at"`
+	StopReason                *string    `json:"stop_reason"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	StartedAt                 *time.Time `json:"started_at"`
+	FinishedAt                *time.Time `json:"finished_at"`
 	// AgentProfileID is the profile this turn ran on, stamped at enqueue
 	// (ADR-0068). Rows written before the per-turn profile existed resolve to
 	// the conversation's profile — for them that WAS the turn's profile,
@@ -271,12 +273,14 @@ type PermissionRequestView struct {
 	DecidedBy      *string                `json:"decided_by"`
 	// DecidedByKind is user | policy (ADR-0039 Option A): the policy's
 	// permission mode names itself on `decided` rows the controller never saw.
-	DecidedByKind    *string    `json:"decided_by_kind"`
-	DecidedByPolicy  *string    `json:"decided_by_policy"`
-	DecisionOptionID *string    `json:"decision_option_id"`
-	RequestedAt      time.Time  `json:"requested_at"`
-	DeadlineAt       *time.Time `json:"deadline_at"`
-	DecidedAt        *time.Time `json:"decided_at"`
+	DecidedByKind *string `json:"decided_by_kind"`
+	// DecidedByConversationID is the ADR-0095 orchestrator that answered.
+	DecidedByConversationID *string    `json:"decided_by_conversation_id"`
+	DecidedByPolicy         *string    `json:"decided_by_policy"`
+	DecisionOptionID        *string    `json:"decision_option_id"`
+	RequestedAt             time.Time  `json:"requested_at"`
+	DeadlineAt              *time.Time `json:"deadline_at"`
+	DecidedAt               *time.Time `json:"decided_at"`
 }
 
 // ConversationRunLinkView is the ConversationRunLink schema: the run node a
@@ -318,6 +322,8 @@ type ConversationChatAgentView struct {
 
 // ConversationView is the Conversation schema.
 type ConversationView struct {
+	// Kind is ADR-0095's conversation kind: chat | orchestrator.
+	Kind               string                   `json:"kind"`
 	ID                 string                   `json:"id"`
 	ProjectID          string                   `json:"project_id"`
 	AgentProfileID     string                   `json:"agent_profile_id"`
@@ -407,6 +413,8 @@ type ConversationLinkOtherView struct {
 // timeline row. It carries the controller and three booleans and none of the
 // joins the detail route pays for.
 type ConversationSummaryView struct {
+	// Kind is ADR-0095's conversation kind: chat | orchestrator.
+	Kind             string                  `json:"kind"`
 	ID               string                  `json:"id"`
 	ProjectID        string                  `json:"project_id"`
 	AgentProfileID   string                  `json:"agent_profile_id"`

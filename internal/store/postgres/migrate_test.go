@@ -358,7 +358,7 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // and nothing about an untouched repository changes. The worker reads it on
 // its turn repository read and hands it to the environment preparation,
 // where 'none' refuses the declaration files outright.).
-const migHeadVersion = 38
+const migHeadVersion = 39
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.
@@ -3202,5 +3202,44 @@ func TestMigration00038ProjectOrchestrator(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, tok, hash, projectID, second, userID); err == nil {
 		t.Error("a duplicate token hash was accepted")
+	}
+}
+
+func TestMigration00039OrchestratorTurns(t *testing.T) {
+	ctx := testCtx(t)
+	pool, err := Open(ctx, mustMigrate(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	projectID, userID, profileID := migM2Fixture(t, ctx, pool)
+	chat := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "a chat")
+	orch := migM2Conversation(t, ctx, pool, projectID, userID, profileID, "the orchestrator")
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM conversation_turns WHERE conversation_id = $1`, chat)
+	})
+
+	insert := func(via string, conv *string) error {
+		_, err := pool.Exec(ctx, `
+			INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, agent_profile_id, submitted_via, submitted_by_conversation_id, status, finished_at)
+			VALUES ($1::uuid, 'p', $2::uuid, $3::uuid, $4, $5::uuid, 'completed', now())`,
+			chat, userID, profileID, via, conv)
+		return err
+	}
+	if err := insert("orchestrator", &orch); err != nil {
+		t.Fatalf("orchestrator turn naming its conversation: %v", err)
+	}
+	if err := insert("orchestrator", nil); err == nil {
+		t.Errorf("orchestrator turn without a conversation was accepted")
+	}
+	if err := insert("human", &orch); err == nil {
+		t.Errorf("human turn naming an orchestrator conversation was accepted")
+	}
+	if err := insert("human", nil); err != nil {
+		t.Errorf("plain human turn: %v", err)
+	}
+	if err := insert("robot", nil); err == nil {
+		t.Errorf("unknown submitted_via accepted")
 	}
 }

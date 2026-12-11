@@ -1300,6 +1300,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/projects/{projectId}/orchestrator": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open (or create) the caller's project orchestrator
+     * @description ADR-0095: returns the caller's orchestrator conversation in this project — `kind: orchestrator`, no repository, running on the project's `orchestrator_profile_id` — creating it on first use (one per project and person). `201` when it was created, `200` when it already existed. A project without an orchestrator profile is `409` with `code: orchestrator_off`. `contributor` or `maintainer` required; a `viewer` gets `403`. The orchestrator drives the project's other chats through the `/api/v1/orchestrator/` session tools; it never appears as a target of those tools.
+     */
+    post: operations["openProjectOrchestrator"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/conversations": {
     parameters: {
       query?: never;
@@ -1427,7 +1447,7 @@ export interface paths {
      * @description `text/event-stream` of this conversation's rows from the `domain_events` journal — the transcript *is* the journal, scoped by `conversation_id`, so an API replica restarting (or the browser disconnecting) loses nothing that was committed. Framing, resume, gap-safety and the 15 s heartbeat are identical to `GET /api/v1/projects/{projectId}/events` (ADR-0014 §5, §9): `id: <global_seq>`, `event: <type>`, `data: <envelope JSON>`, replayed from `Last-Event-ID` or `?after=`.
      *     Rows are selected by `conversation_id`, and the resume cursor is resolved *through* that scope, so a cursor copied from another conversation replays nothing it should not. Every event also carries `project_id`, so the project stream remains a superset of this one. Authorization is the owning project's membership, checked at connect time and again before each delivery and heartbeat: a removed member stops receiving events (`06` edge case) and a non-member gets `404`.
      *     M2 event types on this stream, and the `payload` members of each (the envelope itself is `EventEnvelope`; payloads never carry secrets, and tool input/output are bounded previews the worker truncated, flagged by `truncated`):
-     *     | `type` | `payload` members | |---|---| | `conversation.created` | `conversation_id`, `project_id`, `title`, `agent_profile_id`, `agent_profile_name`, `launcher_id`, `controller_user_id`, `control_version` | | `conversation.message.user` | `conversation_id`, `turn_id`, `submitted_by`, `text` | | `conversation.message.agent` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated`, `final` | | `conversation.notice` | `conversation_id`, `turn_id`, `kind`, `text`, `truncated` (the transcript's system line: a worker-authored note about the turn that is NOT agent output — kind is workspace (a repository that failed to prepare), mail_readonly (ADR-0072 § 12: this turn answers another chat's mail, its repository is mounted read-only, and on a never-asks launcher the stamped mode is not what ran), agent_retry (one of the launcher's own transport retry-status lines — e.g. pi's "Retrying (attempt n/m, waiting xs)…" — that the harness streamed as agent message chunks; the worker routes each such line here so it never reaches the answer, the thread-list preview or the mail answer) or no_reply (a completed turn whose whole answer was empty: the transcript says so instead of leaving a blank turn). Render as a plain system line; never fold it into what the agent said — the mail answer is built from conversation.message.agent rows only) | | `conversation.thought` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated` | | `conversation.tool.call` | `conversation_id`, `turn_id`, `tool_call_id`, `title`, `kind`, `status`, `input_preview`, `truncated` | | `conversation.tool.update` | `conversation_id`, `turn_id`, `tool_call_id`, `status`, `title`, `output_preview`, `truncated`, `update_seq` | | `conversation.permission.requested` | `conversation_id`, `turn_id`, `permission_request_id`, `tool_call_id`, `title`, `kind`, `options`, `deadline_at` | | `conversation.permission.decided` | `conversation_id`, `turn_id`, `permission_request_id`, `status`, `decision_option_id`, `decided_by`, `decided_by_kind` (set only for an ADR-0095 orchestrator answer), `decided_by_conversation_id` | | `conversation.turn.started` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `binding_id`, `acp_session_id`, `session_origin` | | `conversation.turn.completed` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason` | | `conversation.turn.cancelled` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason`, `requested_by` | | `conversation.turn.failed` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason`, `message` | | `conversation.turn.interrupted` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `reason` | | `conversation.mail.asked` | `conversation_id`, `turn_id`, `link_id`, `to_conversation_id`, `repo`, `question`, `state`, `reason` (ADR-0072: an ask of the agent of another repo in the project — dispatched by the asking chat's agent (§ 3) or by its controller from the composer (§ 9); `state` is asked — link_id names the conversation_links row — or rejected with `link_id` absent and `reason` naming why (agent asks only: a refused § 9 ask is an HTTP refusal and writes nothing). Journaled on the asking conversation only. `turn_id` is empty for § 9 — a person asked, no turn did — and the actor is the human) | | `conversation.mail.answered` | `conversation_id`, `link_id`, `from_conversation_id`, `to_conversation_id`, `repo`, `state`, `answer`, `reason`, `launcher_id` (ADR-0072: journaled on BOTH conversations with identical members besides `conversation_id`; `state` is answered (`answer` set), failed (the target turn ended non-completed, OR it ended completed but the agent produced no answer text — e.g. its only stream was the launcher's retry status, which rides conversation.notice — so there is nothing to answer with; `reason` names the plain word, "the agent didn't reply") or expired (the answer deadline passed first; `reason`). `launcher_id` is the target profile's launcher — the card's "← api · Codex" half; no journal row names a model, so none is claimed) | | `conversation.environment.preparing` | `conversation_id`, `turn_id`, `kind`, `file`, `log_tail` (ADR-0093: a cold preparation of the repository's declared environment started for this turn — no cached result answered it. The UI shows its "Preparing environment" card until conversation.environment.prepared or .failed lands for the same turn. The first row has no `log_tail`; while the preparation runs the worker repeats the row every few seconds, only when its log moved, with `log_tail` set to the bounded (last 8 lines), redacted progress, and the UI updates the same card in place) | | `conversation.environment.prepared` | `conversation_id`, `turn_id`, `kind`, `file`, `versions`, `cached`, `duration_ms`, `log_tail` (ADR-0093: the repository's declared toolchain environment was prepared before the agent started — `kind` is mise, tool-versions, devbox, devenv or flake, `file` is the winning declaration file repository-relative, `versions` maps each tool to the version that resolved, `cached` says whether a warm cache answered it, and `log_tail` is the bounded, redacted tail of the preparation's log. Journaled for every turn whose repository declares an environment; a cached hit carries cached true and no log tail, and has no preceding preparing row) | | `conversation.environment.failed` | `conversation_id`, `turn_id`, `kind`, `file`, `error`, `log_tail` (ADR-0093: preparation failed and the turn continues on the base image — `error` names what failed, redacted and bounded like every other journal text, and `log_tail` is its redacted tail. The agent still launches; this row is the reason the UI's "continue without" line names) | | `conversation.control.transferred` | `conversation_id`, `turn_id`, `from_kind`, `from_user_id`, `to_kind`, `to_user_id`, `reason`, `control_version` | | `conversation.agent.switched` | `conversation_id`, `actor_user_id`, `from_agent_profile_id`, `from_profile_name`, `to_agent_profile_id`, `to_profile_name`, `to_launcher_id`, `model`, `transcript_carried_over` (ADR-0068: the divider row — the controller moved the next-turn agent profile between turns; the transcript renders "<person> switched to <agent> · <model> · transcript and branch carried over" from this row alone) | | `conversation.scope_changed` | `conversation_id`, `actor_user_id`, `from_repository_id`, `from_repository_name`, `to_repository_id`, `to_repository_name` (ADR-0067 amendment: the controller moved the thread's repository scope through the update route; the from/to ids and names carry null for the whole project, and the transcript renders "<person> moved this chat to <repo>" from this row alone) | | `agent.session.connected` | `conversation_id`, `binding_id`, `worker_id`, `acp_session_id`, `protocol_version`, `launcher_id`, `launcher_version`, `session_origin`, `agent_capabilities` | | `agent.session.disconnected` | `conversation_id`, `binding_id`, `worker_id`, `acp_session_id`, `reason`, `detail`, `stderr_tail` |
+     *     | `type` | `payload` members | |---|---| | `conversation.created` | `conversation_id`, `project_id`, `title`, `agent_profile_id`, `agent_profile_name`, `launcher_id`, `controller_user_id`, `control_version` | | `conversation.message.user` | `conversation_id`, `turn_id`, `submitted_by`, `text`, `submitted_via`, `submitted_by_conversation_id` (the last two only when an ADR-0095 orchestrator sent it) | | `conversation.message.agent` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated`, `final` | | `conversation.notice` | `conversation_id`, `turn_id`, `kind`, `text`, `truncated` (the transcript's system line: a worker-authored note about the turn that is NOT agent output — kind is workspace (a repository that failed to prepare), mail_readonly (ADR-0072 § 12: this turn answers another chat's mail, its repository is mounted read-only, and on a never-asks launcher the stamped mode is not what ran), agent_retry (one of the launcher's own transport retry-status lines — e.g. pi's "Retrying (attempt n/m, waiting xs)…" — that the harness streamed as agent message chunks; the worker routes each such line here so it never reaches the answer, the thread-list preview or the mail answer) or no_reply (a completed turn whose whole answer was empty: the transcript says so instead of leaving a blank turn). Render as a plain system line; never fold it into what the agent said — the mail answer is built from conversation.message.agent rows only) | | `conversation.thought` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated` | | `conversation.tool.call` | `conversation_id`, `turn_id`, `tool_call_id`, `title`, `kind`, `status`, `input_preview`, `truncated` | | `conversation.tool.update` | `conversation_id`, `turn_id`, `tool_call_id`, `status`, `title`, `output_preview`, `truncated`, `update_seq` | | `conversation.permission.requested` | `conversation_id`, `turn_id`, `permission_request_id`, `tool_call_id`, `title`, `kind`, `options`, `deadline_at` | | `conversation.permission.decided` | `conversation_id`, `turn_id`, `permission_request_id`, `status`, `decision_option_id`, `decided_by`, `decided_by_kind` (set only for an ADR-0095 orchestrator answer), `decided_by_conversation_id` | | `conversation.turn.started` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `binding_id`, `acp_session_id`, `session_origin` | | `conversation.turn.completed` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason` | | `conversation.turn.cancelled` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason`, `requested_by` | | `conversation.turn.failed` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `stop_reason`, `message` | | `conversation.turn.interrupted` | `conversation_id`, `turn_id`, `worker_id`, `fencing_token`, `reason` | | `conversation.mail.asked` | `conversation_id`, `turn_id`, `link_id`, `to_conversation_id`, `repo`, `question`, `state`, `reason` (ADR-0072: an ask of the agent of another repo in the project — dispatched by the asking chat's agent (§ 3) or by its controller from the composer (§ 9); `state` is asked — link_id names the conversation_links row — or rejected with `link_id` absent and `reason` naming why (agent asks only: a refused § 9 ask is an HTTP refusal and writes nothing). Journaled on the asking conversation only. `turn_id` is empty for § 9 — a person asked, no turn did — and the actor is the human) | | `conversation.mail.answered` | `conversation_id`, `link_id`, `from_conversation_id`, `to_conversation_id`, `repo`, `state`, `answer`, `reason`, `launcher_id` (ADR-0072: journaled on BOTH conversations with identical members besides `conversation_id`; `state` is answered (`answer` set), failed (the target turn ended non-completed, OR it ended completed but the agent produced no answer text — e.g. its only stream was the launcher's retry status, which rides conversation.notice — so there is nothing to answer with; `reason` names the plain word, "the agent didn't reply") or expired (the answer deadline passed first; `reason`). `launcher_id` is the target profile's launcher — the card's "← api · Codex" half; no journal row names a model, so none is claimed) | | `conversation.environment.preparing` | `conversation_id`, `turn_id`, `kind`, `file`, `log_tail` (ADR-0093: a cold preparation of the repository's declared environment started for this turn — no cached result answered it. The UI shows its "Preparing environment" card until conversation.environment.prepared or .failed lands for the same turn. The first row has no `log_tail`; while the preparation runs the worker repeats the row every few seconds, only when its log moved, with `log_tail` set to the bounded (last 8 lines), redacted progress, and the UI updates the same card in place) | | `conversation.environment.prepared` | `conversation_id`, `turn_id`, `kind`, `file`, `versions`, `cached`, `duration_ms`, `log_tail` (ADR-0093: the repository's declared toolchain environment was prepared before the agent started — `kind` is mise, tool-versions, devbox, devenv or flake, `file` is the winning declaration file repository-relative, `versions` maps each tool to the version that resolved, `cached` says whether a warm cache answered it, and `log_tail` is the bounded, redacted tail of the preparation's log. Journaled for every turn whose repository declares an environment; a cached hit carries cached true and no log tail, and has no preceding preparing row) | | `conversation.environment.failed` | `conversation_id`, `turn_id`, `kind`, `file`, `error`, `log_tail` (ADR-0093: preparation failed and the turn continues on the base image — `error` names what failed, redacted and bounded like every other journal text, and `log_tail` is its redacted tail. The agent still launches; this row is the reason the UI's "continue without" line names) | | `conversation.control.transferred` | `conversation_id`, `turn_id`, `from_kind`, `from_user_id`, `to_kind`, `to_user_id`, `reason`, `control_version` | | `conversation.agent.switched` | `conversation_id`, `actor_user_id`, `from_agent_profile_id`, `from_profile_name`, `to_agent_profile_id`, `to_profile_name`, `to_launcher_id`, `model`, `transcript_carried_over` (ADR-0068: the divider row — the controller moved the next-turn agent profile between turns; the transcript renders "<person> switched to <agent> · <model> · transcript and branch carried over" from this row alone) | | `conversation.scope_changed` | `conversation_id`, `actor_user_id`, `from_repository_id`, `from_repository_name`, `to_repository_id`, `to_repository_name` (ADR-0067 amendment: the controller moved the thread's repository scope through the update route; the from/to ids and names carry null for the whole project, and the transcript renders "<person> moved this chat to <repo>" from this row alone) | | `agent.session.connected` | `conversation_id`, `binding_id`, `worker_id`, `acp_session_id`, `protocol_version`, `launcher_id`, `launcher_version`, `session_origin`, `agent_capabilities` | | `agent.session.disconnected` | `conversation_id`, `binding_id`, `worker_id`, `acp_session_id`, `reason`, `detail`, `stderr_tail` |
      *     Enumerated values, spelled exactly: `permission.decided`'s `status` is `decided`, `expired` or `cancelled`; `turn.interrupted`'s `reason` is `lease_expired`, `worker_gone` or `shutdown` (it always has a reason and never a `stop_reason` — nothing reported one); `control.transferred`'s `reason` is `taken`, `returned` or `lost_lease`; `session_origin` on `agent.session.connected` (and on session bindings) is `new` or `resumed`; on `conversation.turn.started` it is `new`, `resumed` or `reused`, describing how *this turn* met its session — `new`/`resumed` when the session was created/restored for this turn (matching that binding's `agent.session.connected`), `reused` when the worker kept the previous turn's live process; controller `kind` is `human`, `run_attempt` or `none`.
      *     `options` is an array of `{option_id, label, kind}` objects as the agent offered them (`kind` = the observed ACP option kind, e.g. `allow_once`); `agent.session.connected`'s `agent_capabilities` is the agent's own capability object, verbatim.
      *     `agent.session.disconnected`'s `reason` is a short machine-readable cause (`shutdown`, `replaced`, `process_exited`, `agent_switched` — ADR-0068: the live session was closed because the controller switched the conversation's agent profile and the next turn launches a new session — or the observed mid-turn death names `agent_process_exited` / `acp_connection_closed`); `detail` and `stderr_tail` ride it only when the emitter observed the evidence — the adapter's exit/transport verdict and the last bytes the harness wrote to stderr, both redacted and bounded by the emitter.
@@ -4138,10 +4158,15 @@ export interface components {
       submitted_by: string;
       submitted_by_display_name?: string | null;
       /**
-       * @description What actually submitted the turn (ADR-0062). Control planes always send it (the column is NOT NULL); it is optional on the wire only so the addition stays non-breaking for pre-ADR-0062 producers. `human` — typed or run-started through the API; `schedule` / `issue_trigger` — the automation fired and `submitted_by` is that trigger's author; `child_run` — a `pipeline.invoke` child inherited the submitter from an ancestor run's triggering user. A transcript renders the submitter as the author only for `human`; for the others it says who authorised it, not who typed it.
+       * @description What actually submitted the turn (ADR-0062). `orchestrator` (ADR-0095): the project orchestrator sent it on behalf of `submitted_by`; `submitted_by_conversation_id` names the orchestrator conversation. Control planes always send it (the column is NOT NULL); it is optional on the wire only so the addition stays non-breaking for pre-ADR-0062 producers. `human` — typed or run-started through the API; `schedule` / `issue_trigger` — the automation fired and `submitted_by` is that trigger's author; `child_run` — a `pipeline.invoke` child inherited the submitter from an ancestor run's triggering user. A transcript renders the submitter as the author only for `human`; for the others it says who authorised it, not who typed it.
        * @enum {string}
        */
-      submitted_via?: "human" | "schedule" | "issue_trigger" | "child_run";
+      submitted_via?: "human" | "schedule" | "issue_trigger" | "child_run" | "orchestrator";
+      /**
+       * Format: uuid
+       * @description ADR-0095: the orchestrator conversation that sent this turn; null unless `submitted_via` is `orchestrator`.
+       */
+      submitted_by_conversation_id?: string | null;
       /**
        * Format: uuid
        * @description Worker that claimed the turn; null while `queued`.
@@ -4271,6 +4296,11 @@ export interface components {
       launcher_id?: string;
       title: string;
       /**
+       * @description ADR-0095: `orchestrator` for a project orchestrator session (one per project and person, pinned above the project's chats); `chat` for every other conversation. A missing member reads `chat`.
+       * @enum {string}
+       */
+      kind?: "chat" | "orchestrator";
+      /**
        * @description `active` = an agent session is attached; `idle` = history, nothing attached; `disconnected` = the session went away with a turn still open (recovery is honest — the next prompt starts or resumes a session and records which); `archived` = read-only.
        * @enum {string}
        */
@@ -4331,6 +4361,11 @@ export interface components {
       /** Format: uuid */
       agent_profile_id: string;
       title: string;
+      /**
+       * @description ADR-0095: `orchestrator` for a project orchestrator session (one per project and person, pinned above the project's chats); `chat` for every other conversation. A missing member reads `chat`.
+       * @enum {string}
+       */
+      kind?: "chat" | "orchestrator";
       /** @enum {string} */
       status: "active" | "idle" | "disconnected" | "archived";
       /** Format: uuid */
@@ -4497,10 +4532,15 @@ export interface components {
        */
       decided_by?: string | null;
       /**
-       * @description Who (or what) owns the answer (ADR-0039): `user` for a controller's decision, `policy` when the profile's permission mode answered without a human.
+       * @description Who (or what) owns the answer (ADR-0039): `user` for a controller's decision, `policy` when the profile's permission mode answered without a human, `orchestrator` (ADR-0095) when the project orchestrator answered on behalf of `decided_by` within the repository's `orchestrator_answers` level.
        * @enum {string|null}
        */
-      decided_by_kind?: "user" | "policy" | null;
+      decided_by_kind?: "user" | "policy" | "orchestrator" | null;
+      /**
+       * Format: uuid
+       * @description ADR-0095: the orchestrator conversation that answered; null unless `decided_by_kind` is `orchestrator`.
+       */
+      decided_by_conversation_id?: string | null;
       /** @description The deciding permission mode (`deny`, `preapproved_within_sandbox`, or — defensively, ADR-0069 — `autonomous_within_sandbox`, whose launcher is expected to send no prompt at all); null unless `decided_by_kind` is `policy`. */
       decided_by_policy?: string | null;
       /** @description The `option_id` chosen; null unless `status` is `decided`. */
@@ -10055,6 +10095,42 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       422: components["responses"]["UnprocessableEntity"];
+    };
+  };
+  openProjectOrchestrator: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project id (`uuid`). Project-scoped access is checked server-side on every request; a non-member who is not an organization admin receives `404`. */
+        projectId: components["parameters"]["ProjectId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The caller's existing orchestrator. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Conversation"];
+        };
+      };
+      /** @description The orchestrator was created. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Conversation"];
+        };
+      };
+      401: components["responses"]["Unauthorized"];
+      403: components["responses"]["Forbidden"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
     };
   };
   listConversationsCrossProject: {

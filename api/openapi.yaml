@@ -3077,6 +3077,47 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
+  /api/v1/projects/{projectId}/orchestrator:
+    post:
+      operationId: openProjectOrchestrator
+      tags: [conversations]
+      summary: Open (or create) the caller's project orchestrator
+      description: >
+        ADR-0095: returns the caller's orchestrator conversation in this
+        project — `kind: orchestrator`, no repository, running on the
+        project's `orchestrator_profile_id` — creating it on first use (one
+        per project and person). `201` when it was created, `200` when it
+        already existed. A project without an orchestrator profile is `409`
+        with `code: orchestrator_off`. `contributor` or `maintainer`
+        required; a `viewer` gets `403`. The orchestrator drives the
+        project's other chats through the `/api/v1/orchestrator/` session
+        tools; it never appears as a target of those tools.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+      responses:
+        "200":
+          description: The caller's existing orchestrator.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+        "201":
+          description: The orchestrator was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conversation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/conversations:
     get:
       operationId: listConversationsCrossProject
@@ -3460,7 +3501,7 @@ paths:
         | `type` | `payload` members |
         |---|---|
         | `conversation.created` | `conversation_id`, `project_id`, `title`, `agent_profile_id`, `agent_profile_name`, `launcher_id`, `controller_user_id`, `control_version` |
-        | `conversation.message.user` | `conversation_id`, `turn_id`, `submitted_by`, `text` |
+        | `conversation.message.user` | `conversation_id`, `turn_id`, `submitted_by`, `text`, `submitted_via`, `submitted_by_conversation_id` (the last two only when an ADR-0095 orchestrator sent it) |
         | `conversation.message.agent` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated`, `final` |
         | `conversation.notice` | `conversation_id`, `turn_id`, `kind`, `text`, `truncated` (the transcript's system line: a worker-authored note about the turn that is NOT agent output — kind is workspace (a repository that failed to prepare), mail_readonly (ADR-0072 § 12: this turn answers another chat's mail, its repository is mounted read-only, and on a never-asks launcher the stamped mode is not what ran), agent_retry (one of the launcher's own transport retry-status lines — e.g. pi's "Retrying (attempt n/m, waiting xs)…" — that the harness streamed as agent message chunks; the worker routes each such line here so it never reaches the answer, the thread-list preview or the mail answer) or no_reply (a completed turn whose whole answer was empty: the transcript says so instead of leaving a blank turn). Render as a plain system line; never fold it into what the agent said — the mail answer is built from conversation.message.agent rows only) |
         | `conversation.thought` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated` |
@@ -10070,9 +10111,12 @@ components:
           type: ["string", "null"]
         submitted_via:
           type: string
-          enum: [human, schedule, issue_trigger, child_run]
+          enum: [human, schedule, issue_trigger, child_run, orchestrator]
           description: >
-            What actually submitted the turn (ADR-0062). Control planes always
+            What actually submitted the turn (ADR-0062). `orchestrator`
+            (ADR-0095): the project orchestrator sent it on behalf of
+            `submitted_by`; `submitted_by_conversation_id` names the
+            orchestrator conversation. Control planes always
             send it (the column is NOT NULL); it is optional on the wire only
             so the addition stays non-breaking for pre-ADR-0062 producers.
             `human` — typed or run-started through the API; `schedule` /
@@ -10082,6 +10126,12 @@ components:
             from an ancestor run's triggering user. A transcript renders the
             submitter as the author only for `human`; for the others it says
             who authorised it, not who typed it.
+        submitted_by_conversation_id:
+          type: ["string", "null"]
+          format: uuid
+          description: >
+            ADR-0095: the orchestrator conversation that sent this turn; null
+            unless `submitted_via` is `orchestrator`.
         worker_id:
           type: ["string", "null"]
           format: uuid
@@ -10305,6 +10355,13 @@ components:
         title:
           type: string
           maxLength: 200
+        kind:
+          type: string
+          enum: [chat, orchestrator]
+          description: >
+            ADR-0095: `orchestrator` for a project orchestrator session (one per
+            project and person, pinned above the project's chats); `chat` for
+            every other conversation. A missing member reads `chat`.
         status:
           type: string
           enum: [active, idle, disconnected, archived]
@@ -10433,6 +10490,13 @@ components:
         title:
           type: string
           maxLength: 200
+        kind:
+          type: string
+          enum: [chat, orchestrator]
+          description: >
+            ADR-0095: `orchestrator` for a project orchestrator session (one per
+            project and person, pinned above the project's chats); `chat` for
+            every other conversation. A missing member reads `chat`.
         status:
           type: string
           enum: [active, idle, disconnected, archived]
@@ -10729,11 +10793,19 @@ components:
           description: Controller who answered; null while `pending` and on policy-answered rows.
         decided_by_kind:
           type: ["string", "null"]
-          enum: [user, policy, null]
+          enum: [user, policy, orchestrator, null]
           description: >
             Who (or what) owns the answer (ADR-0039): `user` for a controller's
             decision, `policy` when the profile's permission mode answered
-            without a human.
+            without a human, `orchestrator` (ADR-0095) when the project
+            orchestrator answered on behalf of `decided_by` within the
+            repository's `orchestrator_answers` level.
+        decided_by_conversation_id:
+          type: ["string", "null"]
+          format: uuid
+          description: >
+            ADR-0095: the orchestrator conversation that answered; null unless
+            `decided_by_kind` is `orchestrator`.
         decided_by_policy:
           type: ["string", "null"]
           description: >

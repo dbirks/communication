@@ -17,6 +17,9 @@ import (
 // (answer level, or an orchestrator target). The wrapped text is the reason.
 var ErrOrchestratorAnswerRefused = errors.New("api: orchestrator may not answer this prompt")
 
+// ErrOrchestratorOff: the project names no orchestrator profile.
+var ErrOrchestratorOff = errors.New("api: this project has no orchestrator")
+
 // OrchestratorRepositoryView is one project repository as the orchestrator
 // sees it: its name (what `start` takes) and how far it may answer prompts.
 type OrchestratorRepositoryView struct {
@@ -36,6 +39,13 @@ type OrchestratorSessionStore interface {
 	// DecidePermissionAsOrchestrator answers a prompt for c, refused with
 	// ErrOrchestratorAnswerRefused unless the target's repository allows it.
 	DecidePermissionAsOrchestrator(ctx context.Context, c Caller, sc OrchestratorScope, conversationID, requestID, optionID string) (PermissionRequestView, error)
+	// PostMessageAsOrchestrator and CreateConversationAsOrchestrator are the
+	// browser routes' writes, recorded as sent by the orchestrator.
+	PostMessageAsOrchestrator(ctx context.Context, c Caller, sc OrchestratorScope, conversationID, text string) (ConversationTurnView, error)
+	CreateConversationAsOrchestrator(ctx context.Context, c Caller, sc OrchestratorScope, profileID, title, prompt, repository string) (ConversationView, error)
+	// OpenOrchestrator returns (creating on first use) c's orchestrator in
+	// the project; ErrOrchestratorOff when the project has none.
+	OpenOrchestrator(ctx context.Context, c Caller, projectID string) (ConversationView, bool, error)
 }
 
 // OrchestratorJournal is the caller-checked journal read (the SSE stream's).
@@ -79,6 +89,35 @@ func RegisterOrchestratorSessions(s *Server, store ConversationStore, profiles P
 	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions/{id}/messages", http.HandlerFunc(h.send))
 	s.HandleOrchestrator("GET /api/v1/orchestrator/sessions/{id}/wait", http.HandlerFunc(h.wait))
 	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions/{id}/prompts/{requestId}", http.HandlerFunc(h.answer))
+	// The browser's door to the orchestrator (session cookie + CSRF).
+	s.HandleAuthed("POST /api/v1/projects/{projectId}/orchestrator", http.HandlerFunc(h.open))
+}
+
+func (h *orchHandlers) open(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.cnv.caller(w, r)
+	if !ok {
+		return
+	}
+	projectID := r.PathValue("projectId")
+	if !validUUID(projectID) {
+		WriteProblem(w, http.StatusNotFound, "Not Found", "No such project.")
+		return
+	}
+	view, created, err := h.orch.OpenOrchestrator(r.Context(), c, projectID)
+	if errors.Is(err, ErrOrchestratorOff) {
+		ghiProblem(w, http.StatusConflict, "orchestrator_off", "Orchestrator Off",
+			"This project has no orchestrator. A maintainer can choose its agent in the project settings.")
+		return
+	}
+	if err != nil {
+		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.open"}, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	WriteJSON(w, status, view)
 }
 
 func (h *orchHandlers) scope(w http.ResponseWriter, r *http.Request) (Caller, OrchestratorScope, bool) {
@@ -267,7 +306,7 @@ func (h *orchHandlers) start(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = orchTitleFrom(body.Prompt)
 	}
-	view, err := h.store.CreateConversation(r.Context(), c, sc.ProjectID, profileID, title, body.Prompt, strings.TrimSpace(body.Repository))
+	view, err := h.orch.CreateConversationAsOrchestrator(r.Context(), c, sc, profileID, title, body.Prompt, strings.TrimSpace(body.Repository))
 	if err != nil {
 		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.sessions.start"}, err)
 		return
@@ -362,7 +401,7 @@ func (h *orchHandlers) send(w http.ResponseWriter, r *http.Request) {
 		cnvInvalid(w, "text is required.")
 		return
 	}
-	turn, err := h.store.PostMessage(r.Context(), c, view.ID, body.Text)
+	turn, err := h.orch.PostMessageAsOrchestrator(r.Context(), c, sc, view.ID, body.Text)
 	if err != nil {
 		h.cnv.fail(w, r, c, cnvAtConversation("orchestrator.sessions.send", view.ID), err)
 		return

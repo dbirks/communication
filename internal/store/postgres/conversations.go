@@ -162,13 +162,16 @@ type CnvTurn struct {
 	// SubmittedVia is the turn's origin (00017, ADR-0062): human | schedule |
 	// issue_trigger | child_run. submitted_by names the human it runs ON
 	// BEHALF OF; this says what actually submitted it.
-	SubmittedVia      string
-	WorkerID          string
-	CancelRequestedAt *time.Time
-	StopReason        *string
-	CreatedAt         time.Time
-	StartedAt         *time.Time
-	FinishedAt        *time.Time
+	SubmittedVia string
+	// SubmittedByConversationID is the ADR-0095 orchestrator conversation
+	// that sent the turn ("" unless SubmittedVia is orchestrator).
+	SubmittedByConversationID string
+	WorkerID                  string
+	CancelRequestedAt         *time.Time
+	StopReason                *string
+	CreatedAt                 time.Time
+	StartedAt                 *time.Time
+	FinishedAt                *time.Time
 	// AgentProfileID is the profile this turn ran on (ADR-0068), stamped when
 	// the turn was enqueued. Rows written before migration 00023 carry no stamp,
 	// and the reads COALESCE through the conversation's profile — which for
@@ -226,11 +229,13 @@ type CnvPermission struct {
 	DecidedByKind string
 	// DecidedByPolicy names the deciding permission mode (deny,
 	// preapproved_within_sandbox); "" unless DecidedByKind is policy.
-	DecidedByPolicy  string
-	DecisionOptionID string
-	RequestedAt      time.Time
-	DeadlineAt       *time.Time
-	DecidedAt        *time.Time
+	DecidedByPolicy string
+	// DecidedByConversationID is the ADR-0095 orchestrator that answered.
+	DecidedByConversationID string
+	DecisionOptionID        string
+	RequestedAt             time.Time
+	DeadlineAt              *time.Time
+	DecidedAt               *time.Time
 }
 
 // CnvRunLink is the run node a run-linked conversation was opened for: the
@@ -262,6 +267,8 @@ type CnvLinkedRun struct {
 // turn and pending prompts. MyRole is the *caller's* project role, kept so the
 // store can be the second authorization gate rather than the only one.
 type CnvConversation struct {
+	// Kind is ADR-0095's conversation kind: chat | orchestrator.
+	Kind               string
 	ID                 string
 	ProjectID          string
 	OrganizationID     string
@@ -336,6 +343,8 @@ type CnvChatAgent struct {
 // CnvSummary is a list row: enough for a project timeline (who is driving, is
 // anyone prompting) and nothing that needs a join the list cannot afford.
 type CnvSummary struct {
+	// Kind is ADR-0095's conversation kind: chat | orchestrator.
+	Kind             string
 	ID               string
 	ProjectID        string
 	AgentProfileID   string
@@ -1083,7 +1092,7 @@ const cnvConversationSelect = `
 	       c.created_at, c.updated_at,
 	       ctl.controller_kind, COALESCE(ctl.controller_user_id::text, ''),
 	       COALESCE(ctr.display_name, ''), COALESCE(ctl.previous_controller_user_id::text, ''),
-	       ctl.version
+	       ctl.version, c.kind
 	FROM conversations c
 	JOIN projects p ON p.id = c.project_id
 	JOIN agent_profiles ap ON ap.id = c.agent_profile_id
@@ -1104,7 +1113,7 @@ func cnvScanConversation(row interface{ Scan(dest ...any) error }) (CnvConversat
 		&cv.Title, &cv.Status, &cv.CreatedBy, &cv.CreatedByDisplay,
 		&cv.CreatedAt, &cv.UpdatedAt,
 		&cv.Control.Kind, &cv.Control.UserID, &cv.Control.DisplayName,
-		&cv.Control.PreviousUserID, &cv.Control.Version)
+		&cv.Control.PreviousUserID, &cv.Control.Version, &cv.Kind)
 	if err != nil {
 		return CnvConversation{}, err
 	}
@@ -1297,7 +1306,7 @@ const cnvActiveTurnSQL = `
 	SELECT t.id::text, t.conversation_id::text, t.status, t.prompt, t.submitted_by::text,
 	       COALESCE(u.display_name, ''), COALESCE(t.worker_id::text, ''),
 	       t.cancel_requested_at, t.stop_reason, t.created_at, t.started_at, t.finished_at,
-	       t.submitted_via,
+	       t.submitted_via, COALESCE(t.submitted_by_conversation_id::text, ''),
 	       COALESCE(t.agent_profile_id, c.agent_profile_id)::text, COALESCE(ap.name, ''), COALESCE(ap.model, '')
 	FROM conversation_turns t
 	LEFT JOIN users u ON u.id = t.submitted_by
@@ -1313,7 +1322,7 @@ func cnvScanTurn(row interface{ Scan(dest ...any) error }) (CnvTurn, error) {
 	err := row.Scan(&t.ID, &t.ConversationID, &t.Status, &t.Prompt, &t.SubmittedBy,
 		&t.SubmittedByDisplayName, &t.WorkerID,
 		&t.CancelRequestedAt, &t.StopReason, &t.CreatedAt, &t.StartedAt, &t.FinishedAt,
-		&t.SubmittedVia, &t.AgentProfileID, &t.AgentProfileName, &t.AgentProfileModel)
+		&t.SubmittedVia, &t.SubmittedByConversationID, &t.AgentProfileID, &t.AgentProfileName, &t.AgentProfileModel)
 	if err != nil {
 		return CnvTurn{}, err
 	}
@@ -1346,7 +1355,7 @@ func cnvActiveTurnForUpdate(ctx context.Context, tx pgx.Tx, conversationID strin
 		SELECT t.id::text, t.conversation_id::text, t.status, t.prompt, t.submitted_by::text,
 		       COALESCE(u.display_name, ''), COALESCE(t.worker_id::text, ''),
 		       t.cancel_requested_at, t.stop_reason, t.created_at, t.started_at, t.finished_at,
-		       t.submitted_via,
+		       t.submitted_via, COALESCE(t.submitted_by_conversation_id::text, ''),
 		       COALESCE(t.agent_profile_id, c.agent_profile_id)::text, COALESCE(ap.name, ''), COALESCE(ap.model, '')
 		FROM conversation_turns t
 		LEFT JOIN users u ON u.id = t.submitted_by
@@ -1577,7 +1586,8 @@ const cnvLastAgentSubquery = `
 const cnvListSummaryExtraColumns = `,
 		       COALESCE(c.repository_id::text, repo.repository_id, runrepo.repository_id, ''),
 		       COALESCE(cnvboundrepo.name, repo.repository_name, runrepo.repository_name, ''),
-		       COALESCE(lastmsg.text, '')`
+		       COALESCE(lastmsg.text, ''),
+		       c.kind`
 
 // cnvRepoBindingJoin is the declared-binding name seek (ADR-0067): one
 // repositories primary-key lookup per row whose c.repository_id is set, none
@@ -1714,7 +1724,7 @@ func (s *CnvStore) ListConversations(ctx context.Context, c Caller, projectID, o
 			&cv.Control.PreviousUserID, &cv.Control.Version,
 			&cv.HasActiveTurn, &cv.AgentConnected, &cv.PendingPermission,
 			&laRunID, &laNodeExec, &laNodeKey, &laNodeID, &laAttemptID, &laAttemptNumber,
-			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk); err != nil {
+			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk, &cv.Kind); err != nil {
 			return nil, fmt.Errorf("postgres: scan conversation: %w", err)
 		}
 		cv.LastAgentLine = cnvLastAgentLine(lastAgentChunk)
@@ -1782,6 +1792,25 @@ const cnvMaxPromptRunes = 65536
 // transaction, claimed by whichever worker picks the turn up — the binding
 // says which repository the thread was opened FOR, it does not launch it.
 func (s *CnvStore) CreateConversation(ctx context.Context, c Caller, projectID, profileID, title, prompt, repository string) (CnvConversation, error) {
+	return s.createConversation(ctx, c, projectID, profileID, title, prompt, repository, cnvCreateOpts{})
+}
+
+// cnvCreateOpts are the ADR-0095 variations of a create: an orchestrator
+// session (Kind "orchestrator", no repository) or a chat started BY an
+// orchestrator (Via set: its first turn is submitted_via 'orchestrator').
+type cnvCreateOpts struct {
+	Kind string
+	Via  *OrchestratorDecider
+}
+
+func (s *CnvStore) createConversation(ctx context.Context, c Caller, projectID, profileID, title, prompt, repository string, opts cnvCreateOpts) (CnvConversation, error) {
+	kind := opts.Kind
+	if kind == "" {
+		kind = "chat"
+	}
+	if opts.Via != nil && opts.Via.ProjectID != projectID {
+		return CnvConversation{}, ErrConversationNotFound
+	}
 	if err := prjRequireCaller(c); err != nil {
 		return CnvConversation{}, err
 	}
@@ -1840,10 +1869,10 @@ func (s *CnvStore) CreateConversation(ctx context.Context, c Caller, projectID, 
 	cv.Status = "idle"
 	cv.AgentProfileVersion = profile.Version
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO conversations (project_id, agent_profile_id, agent_profile_version, title, status, created_by, repository_id)
-		VALUES ($1::uuid, $2::uuid, $3::int, $4, 'idle', $5::uuid, $6::uuid)
+		INSERT INTO conversations (project_id, agent_profile_id, agent_profile_version, title, status, created_by, repository_id, kind)
+		VALUES ($1::uuid, $2::uuid, $3::int, $4, 'idle', $5::uuid, $6::uuid, $7)
 		RETURNING id::text, created_at, updated_at`,
-		projectID, profileID, profile.Version, title, c.UserID, cnvNullParam(repositoryID)).
+		projectID, profileID, profile.Version, title, c.UserID, cnvNullParam(repositoryID), kind).
 		Scan(&cv.ID, &cv.CreatedAt, &cv.UpdatedAt); err != nil {
 		return CnvConversation{}, fmt.Errorf("postgres: insert conversation: %w", err)
 	}
@@ -1861,11 +1890,12 @@ func (s *CnvStore) CreateConversation(ctx context.Context, c Caller, projectID, 
 	cv.UpdatedAt = cv.UpdatedAt.UTC()
 
 	var turnID string
+	via, viaConv := cnvSubmittedVia(opts.Via)
 	if strings.TrimSpace(prompt) != "" {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, agent_profile_id)
-			VALUES ($1::uuid, $2, $3::uuid, $4::uuid) RETURNING id::text`,
-			cv.ID, prompt, c.UserID, cv.AgentProfileID).Scan(&turnID); err != nil {
+			INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, agent_profile_id, submitted_via, submitted_by_conversation_id)
+			VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5, $6::uuid) RETURNING id::text`,
+			cv.ID, prompt, c.UserID, cv.AgentProfileID, via, viaConv).Scan(&turnID); err != nil {
 			return CnvConversation{}, fmt.Errorf("postgres: insert first turn: %w", err)
 		}
 	}
@@ -1898,10 +1928,12 @@ func (s *CnvStore) CreateConversation(ctx context.Context, c Caller, projectID, 
 			ConversationID: cv.ID,
 			Actor:          events.Human(c.UserID),
 			Payload: events.MessageUserPayload{
-				ConversationID: cv.ID,
-				TurnID:         turnID,
-				SubmittedBy:    c.UserID,
-				Text:           prompt,
+				ConversationID:            cv.ID,
+				TurnID:                    turnID,
+				SubmittedBy:               c.UserID,
+				Text:                      prompt,
+				SubmittedVia:              cnvViaOnly(via),
+				SubmittedByConversationID: cnvStrOrEmpty(viaConv),
 			},
 		}); err != nil {
 			return CnvConversation{}, err
@@ -1962,6 +1994,52 @@ func cnvMayWrite(isOrgAdmin bool, r authz.Role) bool {
 //   - a turn already active -> the partial unique index raises 23505, which
 //     becomes CnvConflict{TurnInProgress} with the turn that is in the way.
 func (s *CnvStore) PostMessage(ctx context.Context, c Caller, conversationID, prompt string) (CnvTurn, error) {
+	return s.postMessage(ctx, c, conversationID, prompt, nil)
+}
+
+// PostMessageAsOrchestrator is PostMessage sent by an ADR-0095 orchestrator
+// acting for c: the target must be a chat of the orchestrator's own project
+// (anything else is ErrConversationNotFound, never a hint), and the turn is
+// recorded submitted_via 'orchestrator' with the orchestrator conversation.
+// Control is unchanged: the person must be the chat's controller.
+func (s *CnvStore) PostMessageAsOrchestrator(ctx context.Context, c Caller, orch OrchestratorDecider, conversationID, prompt string) (CnvTurn, error) {
+	return s.postMessage(ctx, c, conversationID, prompt, &orch)
+}
+
+// CreateConversationAsOrchestrator starts a chat for c from an ADR-0095
+// orchestrator in the orchestrator's project; its first turn is recorded
+// submitted_via 'orchestrator'.
+func (s *CnvStore) CreateConversationAsOrchestrator(ctx context.Context, c Caller, orch OrchestratorDecider, profileID, title, prompt, repository string) (CnvConversation, error) {
+	return s.createConversation(ctx, c, orch.ProjectID, profileID, title, prompt, repository, cnvCreateOpts{Via: &orch})
+}
+
+// cnvSubmittedVia is the submitted_via word and orchestrator conversation
+// (nil unless an orchestrator sent it) for a turn insert.
+func cnvSubmittedVia(orch *OrchestratorDecider) (string, *string) {
+	if orch == nil {
+		return "human", nil
+	}
+	id := orch.ConversationID
+	return "orchestrator", &id
+}
+
+// cnvViaOnly keeps the event payload unchanged for ordinary turns: the field
+// is set only for an orchestrator's.
+func cnvViaOnly(via string) string {
+	if via == "orchestrator" {
+		return via
+	}
+	return ""
+}
+
+func cnvStrOrEmpty(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func (s *CnvStore) postMessage(ctx context.Context, c Caller, conversationID, prompt string, orch *OrchestratorDecider) (CnvTurn, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvTurn{}, err
 	}
@@ -1981,6 +2059,18 @@ func (s *CnvStore) PostMessage(ctx context.Context, c Caller, conversationID, pr
 		chat, project, org, err = cnvWritableConversation(ctx, tx, c, conversationID)
 		if err != nil {
 			return err
+		}
+		if orch != nil {
+			if project != orch.ProjectID || conversationID == orch.ConversationID {
+				return ErrConversationNotFound
+			}
+			var kind string
+			if err := tx.QueryRow(ctx, `SELECT kind FROM conversations WHERE id = $1::uuid`, conversationID).Scan(&kind); err != nil {
+				return fmt.Errorf("postgres: read conversation kind: %w", err)
+			}
+			if kind == "orchestrator" {
+				return ErrConversationNotFound
+			}
 		}
 		if conflict = cnvControllerConflict(&chat, c); conflict != nil {
 			return conflict
@@ -2014,11 +2104,12 @@ func (s *CnvStore) PostMessage(ctx context.Context, c Caller, conversationID, pr
 			return conflict
 		}
 
+		via, viaConv := cnvSubmittedVia(orch)
 		err = tx.QueryRow(ctx, `
-			INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, agent_profile_id)
-			VALUES ($1::uuid, $2, $3::uuid, $4::uuid)
+			INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, agent_profile_id, submitted_via, submitted_by_conversation_id)
+			VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5, $6::uuid)
 			RETURNING id::text`,
-			conversationID, prompt, c.UserID, chat.AgentProfileID).Scan(&turn.ID)
+			conversationID, prompt, c.UserID, chat.AgentProfileID, via, viaConv).Scan(&turn.ID)
 		if err != nil {
 			if prjIsConflict(err) {
 				// Lost the race for the partial unique index: re-read through a
@@ -2047,10 +2138,12 @@ func (s *CnvStore) PostMessage(ctx context.Context, c Caller, conversationID, pr
 			ConversationID: conversationID,
 			Actor:          events.Human(c.UserID),
 			Payload: events.MessageUserPayload{
-				ConversationID: conversationID,
-				TurnID:         turn.ID,
-				SubmittedBy:    c.UserID,
-				Text:           prompt,
+				ConversationID:            conversationID,
+				TurnID:                    turn.ID,
+				SubmittedBy:               c.UserID,
+				Text:                      prompt,
+				SubmittedVia:              cnvViaOnly(via),
+				SubmittedByConversationID: cnvStrOrEmpty(viaConv),
 			},
 		}); err != nil {
 			return err
@@ -2839,6 +2932,7 @@ func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationI
 		p.Status = events.PermissionStatusDecided
 		p.DecidedBy = c.UserID
 		p.DecidedByKind = decidedByKind
+		p.DecidedByConversationID = decidedByConv
 		p.DecisionOptionID = optionID
 		now := time.Now().UTC()
 		p.DecidedAt = &now
@@ -3172,7 +3266,7 @@ func cnvTurnByID(ctx context.Context, q prjQuerier, turnID string) (CnvTurn, err
 		SELECT t.id::text, t.conversation_id::text, t.status, t.prompt, t.submitted_by::text,
 		       COALESCE(u.display_name, ''), COALESCE(t.worker_id::text, ''),
 		       t.cancel_requested_at, t.stop_reason, t.created_at, t.started_at, t.finished_at,
-		       t.submitted_via,
+		       t.submitted_via, COALESCE(t.submitted_by_conversation_id::text, ''),
 		       COALESCE(t.agent_profile_id, c.agent_profile_id)::text, COALESCE(ap.name, ''), COALESCE(ap.model, '')
 		FROM conversation_turns t
 		LEFT JOIN users u ON u.id = t.submitted_by
@@ -3343,6 +3437,7 @@ func (a APIConversationStore) ListConversations(ctx context.Context, c api.Calle
 // members are null exactly when the row carries nothing.
 func cnvAPISummary(cv CnvSummary) api.ConversationSummaryView {
 	return api.ConversationSummaryView{
+		Kind:              cnvKindOrChat(cv.Kind),
 		ID:                cv.ID,
 		ProjectID:         cv.ProjectID,
 		AgentProfileID:    cv.AgentProfileID,
@@ -3613,21 +3708,22 @@ func cnvAPIControlPtr(c *CnvControl) *api.ConversationControlView {
 // accident (ADR-0016 §8).
 func cnvAPITurn(t CnvTurn, withPrompt bool) api.ConversationTurnView {
 	out := api.ConversationTurnView{
-		ID:                     t.ID,
-		ConversationID:         t.ConversationID,
-		Status:                 t.Status,
-		SubmittedBy:            t.SubmittedBy,
-		SubmittedByDisplayName: apiNullString(t.SubmittedByDisplayName),
-		SubmittedVia:           t.SubmittedVia,
-		WorkerID:               apiNullString(t.WorkerID),
-		CancelRequestedAt:      t.CancelRequestedAt,
-		StopReason:             t.StopReason,
-		CreatedAt:              t.CreatedAt,
-		StartedAt:              t.StartedAt,
-		FinishedAt:             t.FinishedAt,
-		AgentProfileID:         t.AgentProfileID,
-		AgentProfileName:       t.AgentProfileName,
-		Model:                  apiNullString(t.AgentProfileModel),
+		ID:                        t.ID,
+		ConversationID:            t.ConversationID,
+		Status:                    t.Status,
+		SubmittedBy:               t.SubmittedBy,
+		SubmittedByDisplayName:    apiNullString(t.SubmittedByDisplayName),
+		SubmittedVia:              t.SubmittedVia,
+		SubmittedByConversationID: apiNullString(t.SubmittedByConversationID),
+		WorkerID:                  apiNullString(t.WorkerID),
+		CancelRequestedAt:         t.CancelRequestedAt,
+		StopReason:                t.StopReason,
+		CreatedAt:                 t.CreatedAt,
+		StartedAt:                 t.StartedAt,
+		FinishedAt:                t.FinishedAt,
+		AgentProfileID:            t.AgentProfileID,
+		AgentProfileName:          t.AgentProfileName,
+		Model:                     apiNullString(t.AgentProfileModel),
 	}
 	if withPrompt {
 		out.Prompt = t.Prompt
@@ -3675,21 +3771,22 @@ func cnvAPIPermission(p CnvPermission) api.PermissionRequestView {
 		options = []api.PermissionOptionView{}
 	}
 	return api.PermissionRequestView{
-		ID:               p.ID,
-		ConversationID:   p.ConversationID,
-		TurnID:           p.TurnID,
-		Status:           p.Status,
-		ToolTitle:        p.ToolTitle,
-		ToolKind:         p.ToolKind,
-		ToolCallID:       apiNullString(p.ToolCallID),
-		Options:          options,
-		DecidedBy:        apiNullString(p.DecidedBy),
-		DecidedByKind:    apiNullString(p.DecidedByKind),
-		DecidedByPolicy:  apiNullString(p.DecidedByPolicy),
-		DecisionOptionID: apiNullString(p.DecisionOptionID),
-		RequestedAt:      p.RequestedAt,
-		DeadlineAt:       p.DeadlineAt,
-		DecidedAt:        p.DecidedAt,
+		ID:                      p.ID,
+		ConversationID:          p.ConversationID,
+		TurnID:                  p.TurnID,
+		Status:                  p.Status,
+		ToolTitle:               p.ToolTitle,
+		ToolKind:                p.ToolKind,
+		ToolCallID:              apiNullString(p.ToolCallID),
+		Options:                 options,
+		DecidedBy:               apiNullString(p.DecidedBy),
+		DecidedByKind:           apiNullString(p.DecidedByKind),
+		DecidedByPolicy:         apiNullString(p.DecidedByPolicy),
+		DecisionOptionID:        apiNullString(p.DecisionOptionID),
+		DecidedByConversationID: apiNullString(p.DecidedByConversationID),
+		RequestedAt:             p.RequestedAt,
+		DeadlineAt:              p.DeadlineAt,
+		DecidedAt:               p.DecidedAt,
 	}
 }
 
@@ -3737,6 +3834,7 @@ func cnvAPIConversation(cv CnvConversation) api.ConversationView {
 		})
 	}
 	return api.ConversationView{
+		Kind:             cnvKindOrChat(cv.Kind),
 		ID:               cv.ID,
 		ProjectID:        cv.ProjectID,
 		AgentProfileID:   cv.AgentProfileID,
@@ -4001,4 +4099,12 @@ func (a APIConversationStore) RestoreAgentProfileVersion(ctx context.Context, c 
 		return api.AgentProfileView{}, 0, cnvProfileAPIErr(err)
 	}
 	return cnvProfileView(profile), newVersion, nil
+}
+
+// cnvKindOrChat serves ADR-0095's kind, defaulting to chat.
+func cnvKindOrChat(k string) string {
+	if k == "" {
+		return "chat"
+	}
+	return k
 }

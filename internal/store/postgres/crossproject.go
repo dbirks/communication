@@ -487,7 +487,7 @@ func (a APICrossProjectStore) ListVisibleConversations(ctx context.Context, c ap
 			&cv.Control.PreviousUserID, &cv.Control.Version,
 			&cv.HasActiveTurn, &cv.AgentConnected, &cv.PendingPermission,
 			&laRunID, &laNodeExec, &laNodeKey, &laNodeID, &laAttemptID, &laAttemptNumber,
-			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk); err != nil {
+			&cv.RepositoryID, &cv.RepositoryName, &lastAgentChunk, &cv.Kind); err != nil {
 			return nil, "", fmt.Errorf("postgres: scan visible conversation: %w", err)
 		}
 		cv.LastAgentLine = cnvLastAgentLine(lastAgentChunk)

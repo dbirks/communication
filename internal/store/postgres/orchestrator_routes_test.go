@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -166,3 +167,65 @@ func mustJSON(v any) string {
 }
 
 var _ = http.MethodGet
+
+// TestOpenOrchestratorAndAttribution: the browser route opens (creates once,
+// then returns) the caller's orchestrator, 409 orchestrator_off without a
+// profile; a chat the orchestrator starts or messages records the turn as
+// submitted_via 'orchestrator' naming the orchestrator conversation, and the
+// message.user event says so too.
+func TestOpenOrchestratorAndAttribution(t *testing.T) {
+	f := cnvSetup(t)
+	ctx := f.ctx()
+	caller := api.Caller{UserID: f.alice, OrganizationID: f.orgID}
+	orchStore := APIOrchestratorSessionStore{S: f.store}
+
+	if _, _, err := orchStore.OpenOrchestrator(ctx, caller, f.project); !errors.Is(err, api.ErrOrchestratorOff) {
+		t.Fatalf("open without a profile: err=%v, want ErrOrchestratorOff", err)
+	}
+	profileID := f.cnvCreate(t, f.alice, "seed", "").AgentProfileID
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = $2::uuid WHERE id = $1::uuid`, f.project, profileID)
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1::uuid`, f.project)
+	})
+
+	first, created, err := orchStore.OpenOrchestrator(ctx, caller, f.project)
+	if err != nil || !created || first.Kind != "orchestrator" {
+		t.Fatalf("first open: created=%v kind=%q err=%v", created, first.Kind, err)
+	}
+	again, created, err := orchStore.OpenOrchestrator(ctx, caller, f.project)
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("second open: id=%s created=%v err=%v, want %s existing", again.ID, created, err, first.ID)
+	}
+
+	sc := api.OrchestratorScope{ProjectID: f.project, ConversationID: first.ID}
+	started, err := orchStore.CreateConversationAsOrchestrator(ctx, caller, sc, profileID, "worker chat", "run go test ./...", "")
+	if err != nil || started.Kind != "chat" {
+		t.Fatalf("start: kind=%q err=%v", started.Kind, err)
+	}
+	var via, viaConv string
+	f.queryRow(t, `SELECT submitted_via, COALESCE(submitted_by_conversation_id::text,'') FROM conversation_turns WHERE conversation_id = $1::uuid`, started.ID).into(t, &via, &viaConv)
+	if via != "orchestrator" || viaConv != first.ID {
+		t.Fatalf("started turn via=%q conv=%q, want orchestrator/%s", via, viaConv, first.ID)
+	}
+	var payload string
+	f.queryRow(t, `SELECT payload::text FROM domain_events WHERE conversation_id = $1::uuid AND type = 'conversation.message.user'`, started.ID).into(t, &payload)
+	if !strings.Contains(payload, `"submitted_via": "orchestrator"`) && !strings.Contains(payload, `"submitted_via":"orchestrator"`) {
+		t.Fatalf("message.user payload = %s, want submitted_via orchestrator", payload)
+	}
+
+	// Messaging another orchestrator, or itself, is not found.
+	if _, err := orchStore.PostMessageAsOrchestrator(ctx, caller, sc, first.ID, "hi"); !errors.Is(err, api.ErrConversationNotFound) {
+		t.Fatalf("message to itself: err=%v, want not found", err)
+	}
+	idle := f.cnvCreate(t, f.alice, "idle chat", "")
+	turn, err := orchStore.PostMessageAsOrchestrator(ctx, caller, sc, idle.ID, "run pnpm test")
+	if err != nil || turn.SubmittedVia != "orchestrator" || turn.SubmittedByConversationID == nil || *turn.SubmittedByConversationID != first.ID {
+		t.Fatalf("message: err=%v turn=%+v", err, turn)
+	}
+	// A plain human message is unchanged.
+	plain := f.cnvCreate(t, f.alice, "plain chat", "hello")
+	f.queryRow(t, `SELECT submitted_via, COALESCE(submitted_by_conversation_id::text,'') FROM conversation_turns WHERE conversation_id = $1::uuid`, plain.ID).into(t, &via, &viaConv)
+	if via != "human" || viaConv != "" {
+		t.Fatalf("plain turn via=%q conv=%q", via, viaConv)
+	}
+}

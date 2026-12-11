@@ -626,6 +626,11 @@ type MessageUserPayload struct {
 	TurnID         string `json:"turn_id"`
 	SubmittedBy    string `json:"submitted_by"`
 	Text           string `json:"text"`
+	// SubmittedVia and SubmittedByConversationID are set only when an
+	// ADR-0095 orchestrator sent the message ("orchestrator" and its
+	// conversation id); absent for every other message.
+	SubmittedVia              string `json:"submitted_via,omitempty"`
+	SubmittedByConversationID string `json:"submitted_by_conversation_id,omitempty"`
 }
 
 // MessageAgentPayload is conversation.message.agent: one readable chunk of the
