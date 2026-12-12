@@ -84,6 +84,8 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 		WITH ok AS (
 			SELECT 1 FROM conversations c
 			JOIN projects p ON p.id = c.project_id
+			JOIN memberships m ON m.project_id = c.project_id AND m.user_id = c.created_by
+			  AND m.role IN ('maintainer', 'contributor')
 			WHERE c.id = $2 AND c.project_id = $3 AND c.created_by = $4
 			  AND c.agent_profile_id = p.orchestrator_profile_id
 			  AND c.kind = 'orchestrator' AND c.status <> 'archived'

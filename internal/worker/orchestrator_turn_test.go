@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -138,5 +140,51 @@ func TestRedactPartialToken(t *testing.T) {
 	}
 	if out, _ := redactOrchestratorTokens("apricot_count"); out != "apricot_count" {
 		t.Errorf("word inside = %q", out)
+	}
+}
+
+// TestWriteOrchestratorTurnFilesIgnoresPlantedSymlink: a .communication link
+// the agent planted in its HOME is replaced, never followed out of HOME.
+func TestWriteOrchestratorTurnFilesIgnoresPlantedSymlink(t *testing.T) {
+	home, outside := t.TempDir(), t.TempDir()
+	if err := os.Chmod(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, ".communication")); err != nil {
+		t.Fatal(err)
+	}
+	tok := "cot_" + strings.Repeat("A", 43)
+	if _, err := WriteOrchestratorTurnFiles(home, "http://serve.example:80", tok); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("the token went through the link: %v", entries)
+	}
+	fi, err := os.Lstat(filepath.Join(home, ".communication"))
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf(".communication = %v (%v), want a real 0700 directory", fi, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, OrchestratorTokenFile)); err != nil || string(b) != tok+"\n" {
+		t.Fatalf("token file = %q (%v)", b, err)
+	}
+	if fi, _ := os.Stat(outside); fi.Mode().Perm() == 0o700 {
+		t.Error("the outside directory's mode was changed")
+	}
+}
+
+// TestTokenFilterMidWordAcrossChunks: a mid-word token split anywhere is still
+// masked; a short mid-word "cot_" word comes back whole once drained.
+func TestTokenFilterMidWordAcrossChunks(t *testing.T) {
+	text := "\x1b[0mcot_" + strings.Repeat("Z", 43) + " end"
+	for cut := 0; cut <= len(text); cut++ {
+		var f tokenFilter
+		got := f.filter(text[:cut]) + f.filter(text[cut:]) + f.drain()
+		if want := "\x1b[0mcot_[REDACTED] end"; got != want {
+			t.Fatalf("cut %d: %q, want %q", cut, got, want)
+		}
+	}
+	var f tokenFilter
+	if got := f.filter("apricot_coun") + f.drain(); got != "apricot_coun" {
+		t.Errorf("drained short word = %q", got)
 	}
 }

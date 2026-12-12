@@ -123,7 +123,7 @@ var routineCommands = []cmdSpec{
 	{head: "cat", flags: "n", operands: true, dashdash: true},
 	{head: "head", valFlags: "nc", numeric: true, operands: true},
 	{head: "tail", valFlags: "nc", numeric: true, operands: true},
-	{head: "grep", flags: "rnilcvEFwohHqsRxz", valFlags: "eABCm", long: "--color", longVal: "--include --exclude --exclude-dir", operands: true, dashdash: true},
+	{head: "grep", flags: "rnilcvEFwohHqsxz", valFlags: "eABCm", long: "--color", longVal: "--include --exclude --exclude-dir", operands: true, dashdash: true},
 	{head: "rg", flags: "nilcwFSHN", valFlags: "tgeABCm", long: "--files --hidden --no-heading --count", longVal: "--type --glob --max-count --type-not", operands: true, dashdash: true},
 	{head: "find", goStyle: true, flags: "print empty not o a", valFlags: "name iname path ipath type maxdepth mindepth newer size", operands: true},
 	{head: "wc", flags: "lwcm", operands: true, dashdash: true},
@@ -154,7 +154,7 @@ var neverRoutine = regexp.MustCompile(
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)?\.toml|\.tool-versions|rust-toolchain(\.toml)?)\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm|\.?venv)/|(^|[\s/'"=:(])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)*\.toml|\.tool-versions|rust-toolchain(\.toml)?|devbox\.(json|lock)|devenv\.(nix|ya?ml|lock)|flake\.(nix|lock)|shell\.nix|default\.nix|\.envrc)\b|(^|[\s/'"=:(])\.devbox/|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm|\.?venv)/|(^|[\s/'"=:(])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -284,7 +284,8 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		case "tee", "cp", "mv", "uniq", "touch", "mkdir":
 			writes = true
 		case "gofmt":
-			writes = writes || slices.Contains(words, "-w")
+			// Go's flag package takes -w and --w alike.
+			writes = writes || slices.Contains(words, "-w") || slices.Contains(words, "--w")
 		case "go", "pnpm", "npm", "yarn", "node", "cargo", "make", "pytest", "python", "mise", "git":
 			runs = true
 		}

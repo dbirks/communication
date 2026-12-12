@@ -253,6 +253,16 @@ plan. This section replaces anything it contradicts above.
       preview has its visible part masked; the stream filter masks only a word starting `cot_` (not
       `apricot_count`) and writes the mask with the first hidden character (an echoed `cot_[REDACTED]` is
       left alone); the agent's prompt error is masked before it becomes the turn's failure message.
+    - Seventeenth fresh review: every ADR-0093 environment declaration is sensitive (`devbox.json`/`.lock`,
+      `.devbox/`, `devenv.*`, `flake.nix`/`.lock`, `shell.nix`, `default.nix`, `.envrc`, any
+      `mise.*.toml`), since preparation fetches and builds from them and feeds the agent's launch environment;
+      `gofmt --w` counts as a write; `grep -R` (follows symlinks) is off the list. The worker writes the token
+      file through an `os.Root` at the agent's HOME, replacing a planted `.communication` symlink instead of
+      following it out of the sandbox. The stream filter also masks a mid-word `cot_` (coloured output) once 16
+      token characters follow, releasing shorter words when the text segment ends. Minting requires a writing
+      membership, and an orchestrator answer re-checks under a share lock that the orchestrator is still on.
+      Kept: a profile move journals `project.orchestrator.changed`, not a per-conversation switch row; a
+      repository's own environment declaration (GOFLAGS, an in-tree PATH entry) is repository-owned.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

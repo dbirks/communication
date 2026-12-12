@@ -130,6 +130,26 @@ type tokenFilter struct {
 	// starts a word, so "apricot_count" is left alone.
 	matched, body int
 	prev          byte
+	// weak is a token that began mid-word ("\x1b[0mcot_…", "xcot_…"): its
+	// first characters are held in pending until 16 arrive (then it is a
+	// token and masked) or it ends sooner (then it is ordinary text).
+	weak    bool
+	pending strings.Builder
+}
+
+// weakMin is how many token characters make a mid-word "cot_" a token.
+const weakMin = 16
+
+// drain returns text held for a mid-word token that never reached weakMin
+// characters, ending it; called when the text segment ends (a tool call, a
+// notice, a stream switch, finish), never on an idle or size-cap flush.
+func (f *tokenFilter) drain() string {
+	out := f.pending.String()
+	f.pending.Reset()
+	if f.matched == len(orchTokenPrefix) {
+		f.matched, f.body, f.weak = 0, 0, false
+	}
+	return out
 }
 
 const orchTokenPrefix, orchTokenBody = "cot_", 43
@@ -154,22 +174,30 @@ func (f *tokenFilter) filter(chunk string) string {
 		f.prev = c
 		if f.matched == len(orchTokenPrefix) {
 			if isTokenChar(c) && f.body < orchTokenBody {
-				// The mask is written with the first hidden character, so an
-				// echoed "cot_[REDACTED]" is not masked twice.
-				if f.body == 0 {
+				f.body++
+				switch {
+				case f.weak && f.body < weakMin:
+					f.pending.WriteByte(c)
+				case f.weak && f.body == weakMin:
+					f.pending.Reset()
+					out.WriteString("[REDACTED]")
+				case !f.weak && f.body == 1:
+					// The mask is written with the first hidden character,
+					// so an echoed "cot_[REDACTED]" is not masked twice.
 					out.WriteString("[REDACTED]")
 				}
-				f.body++
 				continue
 			}
-			f.matched, f.body = 0, 0
+			out.WriteString(f.pending.String())
+			f.pending.Reset()
+			f.matched, f.body, f.weak = 0, 0, false
 		}
 		switch {
 		case f.matched > 0 && c == orchTokenPrefix[f.matched]:
 			f.matched++
 			out.WriteByte(c)
-		case c == orchTokenPrefix[0] && !isTokenChar(prev):
-			f.matched = 1
+		case c == orchTokenPrefix[0]:
+			f.matched, f.weak = 1, isTokenChar(prev)
 			out.WriteByte(c)
 		default:
 			f.matched = 0
@@ -199,6 +227,14 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 	defer s.mu.Unlock()
 	if s.closed || s.lost {
 		return
+	}
+	// A text segment ends when the other stream or anything else arrives:
+	// text held for a short mid-word "cot_" is ordinary text, released now.
+	if ev.Kind != "message_chunk" {
+		s.drainMsgLocked()
+	}
+	if ev.Kind != "thought_chunk" {
+		s.thought.WriteString(s.thoughtTok.drain())
 	}
 	switch ev.Kind {
 	case "message_chunk":
@@ -386,6 +422,8 @@ func (s *turnSink) finish(ctx context.Context, completed bool) {
 	if ctx != nil {
 		s.ctx = ctx
 	}
+	s.drainMsgLocked()
+	s.thought.WriteString(s.thoughtTok.drain())
 	s.flushThoughtLocked()
 	s.flushMsgLocked(completed)
 	if completed && s.full.Len() == 0 {
@@ -426,6 +464,16 @@ func (s *turnSink) armIdleLocked() {
 		}
 		s.flushAllLocked()
 	}()
+}
+
+// drainMsgLocked releases message text held for a short mid-word "cot_"
+// into both the journal buffer and the mail-scan copy.
+func (s *turnSink) drainMsgLocked() {
+	text := s.msgTok.drain()
+	s.msg.WriteString(text)
+	if s.full.Len() < MailScanCap {
+		s.full.WriteString(text)
+	}
 }
 
 func (s *turnSink) flushAllLocked() {

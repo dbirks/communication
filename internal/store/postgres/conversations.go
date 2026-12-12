@@ -2906,6 +2906,17 @@ func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationI
 				WHERE c.id = $1::uuid`, conversationID).Scan(&kind, &level); err != nil {
 				return fmt.Errorf("postgres: read answer level: %w", err)
 			}
+			// The orchestrator must still be on, share-locked so turning it
+			// off waits for this answer or this answer sees it off.
+			var on bool
+			if err := tx.QueryRow(ctx, `
+				SELECT orchestrator_profile_id IS NOT NULL FROM projects
+				WHERE id = $1::uuid FOR SHARE`, project).Scan(&on); err != nil {
+				return fmt.Errorf("postgres: read orchestrator setting: %w", err)
+			}
+			if !on {
+				return fmt.Errorf("%w: the project's orchestrator is off", ErrOrchestratorAnswerRefused)
+			}
 			if kind == "orchestrator" || conversationID == orch.ConversationID {
 				return fmt.Errorf("%w: an orchestrator session is never a target", ErrOrchestratorAnswerRefused)
 			}

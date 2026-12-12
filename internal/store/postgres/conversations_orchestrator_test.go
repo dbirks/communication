@@ -29,6 +29,10 @@ func TestDecidePermissionAsOrchestrator(t *testing.T) {
 
 	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
 	f.exec(t, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orch.ID)
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = $2::uuid WHERE id = $1::uuid`, f.project, orch.AgentProfileID)
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1::uuid`, f.project)
+	})
 	decider := OrchestratorDecider{ProjectID: f.project, ConversationID: orch.ID}
 
 	// ask raises one prompt with the given kind and command on a fresh chat in
@@ -119,6 +123,15 @@ func TestDecidePermissionAsOrchestrator(t *testing.T) {
 	other := OrchestratorDecider{ProjectID: "01a00000-0000-7000-8000-000000000000", ConversationID: orch.ID}
 	if _, err := f.store.DecidePermissionAsOrchestrator(ctx, f.caller(f.alice), other, chat3, req3, "allow_once"); !errors.Is(err, ErrConversationNotFound) {
 		t.Errorf("other project's orchestrator: err = %v, want ErrConversationNotFound", err)
+	}
+
+	// With the orchestrator turned off, its answer is refused even where the
+	// level would allow it.
+	setLevel("routine")
+	chatOff, reqOff := ask("execute", "go test ./...")
+	f.exec(t, `UPDATE projects SET orchestrator_profile_id = NULL WHERE id = $1::uuid`, f.project)
+	if _, err := f.store.DecidePermissionAsOrchestrator(ctx, f.caller(f.alice), decider, chatOff, reqOff, "allow_once"); !errors.Is(err, ErrOrchestratorAnswerRefused) {
+		t.Errorf("orchestrator off: err = %v, want ErrOrchestratorAnswerRefused", err)
 	}
 
 	// A person's own answer still records kind user and no conversation.
