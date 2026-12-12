@@ -364,9 +364,20 @@ plan. This section replaces anything it contradicts above.
       content with no status and then a status-only completed update shows no tail (head-only, as before). A
       fourth check found the pipeline attempt sink redacted only after the cut (its wrapper redacts journaled
       payloads): the attempt transcript now carries the same redactor, so the uncut text is redacted first. A
-      fifth check found no must-fix or should-fix; accepted residual: a single-line secret longer than about
-      12 KiB that ends a tool's output is split by the 16 KiB edge cut and its last ~380 bytes can show in the
-      completed preview (the old head-only pipeline showed none). Production proof on f3d1ad8 passed: the Pi
+      fifth check found no must-fix or should-fix but an accepted residual (a single-line secret over ~12 KiB
+      split by the edge cut showed ~380 bytes); closing it showed that matching fragments cannot work, because
+      redaction shrinks the text and pulls unmatched fragments into the preview. Design now (replaces the
+      joined-string edge cut above): the edge passes output of 16 KiB or less whole; a longer output travels as
+      head (first 4 KiB) and tail (last 12 KiB) in `domain.ConversationEvent` Output/OutputTail/OutputCut, and
+      the field docs make every consumer drop the partial line beside each cut before redaction. The worker sink
+      does: it drops those lines, redacts each part, and joins them with "…"; an in-progress update that does not
+      end with a newline also drops its partial last line (a streamed update can stop mid-secret) and never
+      journals the tail; a long output with no line break shows "(long output with no line breaks; not shown)"
+      on its final update. Only lines that touch a cut or a stream end are dropped, and every remaining line of a
+      secret is whole, which the redactor matches. Pre-existing limits, unchanged: a secret line under 8 bytes is
+      never matched, and a secret the agent itself prints only in part is not matched. Checked by two pi review
+      rounds and a fresh review (60,000 simulated cases against the original 2048-then-512 pipeline: no new
+      exposure); the head-only preview cut now backs off to a rune boundary. Production proof on f3d1ad8 passed: the Pi
       orchestrator started Claude Code in the communication repo, answered `go test ./...` allow-once, reported
       its ok lines and left `git push --dry-run` for the user. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.

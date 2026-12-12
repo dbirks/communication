@@ -16,14 +16,13 @@ import (
 // the worker when it writes the journal row.
 const maxToolPreviewBytes = 2048
 
-// maxToolOutputBytes bounds a tool update's output at the edge. Output keeps
-// both ends (a command's result is last, ADR-0095), and the worker redacts
-// secret values (whole-value matches) on this string before it cuts its own
-// 512-byte head/tail preview. A secret split by this cut sits about a quarter
-// of this budget (4 KiB) from either end, far beyond what the worker's preview
-// keeps, so a fragment the redactor cannot match never reaches the journal.
-// Keep this budget far above the worker's preview; it also bounds what the
-// normalized stream's buffered channel can hold.
+// maxToolOutputBytes bounds a tool update's output at the edge. A cut output
+// travels as head and tail separately (ConversationEvent Output/OutputTail
+// with OutputCut); the edge itself drops no lines — the worker drops the
+// cut-adjacent (and stream-partial) lines before redaction, so a secret
+// value a cut split never leaves a fragment beside the journal. Keep this
+// budget far above the worker's preview; it also bounds what the normalized
+// stream's buffered channel can hold.
 const maxToolOutputBytes = 16 << 10
 
 // previewValue renders any JSON-ish tool input/output as a bounded one-line
@@ -61,32 +60,15 @@ func truncateUTF8(s string, max int) (string, bool) {
 
 func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }
 
-// truncateHeadTailUTF8 cuts s to at most max bytes keeping a quarter of the
-// budget from the start and the rest from the end, without splitting a rune.
-func truncateHeadTailUTF8(s string, max int) string {
-	const gap = "\n…\n"
-	if len(s) <= max {
-		return s
-	}
-	if max <= len(gap)+8 {
-		out, _ := truncateUTF8(s, max)
-		return out
-	}
-	head := (max - len(gap)) / 4
-	for head > 0 && !isUTF8Start(s[head]) {
-		head--
-	}
-	from := len(s) - (max - len(gap) - head)
-	for from < len(s) && !isUTF8Start(s[from]) {
-		from++
-	}
-	return s[:head] + gap + s[from:]
-}
-
 // toolOutputText is a tool update's output for the normalized stream: every
-// text block (or, when there is none, rawOutput), bounded to max bytes with
-// both ends kept.
-func toolOutputText(blocks []acp.ToolCallContent, raw any, max int) string {
+// text block (or, when there is none, rawOutput). When the joined text fits
+// in max bytes it is returned whole with cut false. Otherwise the edge cuts
+// it: head is the first quarter of the budget, tail the rest of the budget
+// from the end, both cut on UTF-8 rune boundaries, and the bytes between are
+// dropped (cut true). The edge drops no lines: head may end mid-line and
+// tail may start mid-line, and a consumer that redacts must drop those
+// partial lines first (see domain.ConversationEvent OutputCut).
+func toolOutputText(blocks []acp.ToolCallContent, raw any, max int) (string, string, bool) {
 	var sb strings.Builder // linear: an update may carry thousands of blocks
 	for _, b := range blocks {
 		if b.Content != nil && b.Content.Content.Text != nil {
@@ -106,5 +88,20 @@ func toolOutputText(blocks []acp.ToolCallContent, raw any, max int) string {
 			}
 		}
 	}
-	return truncateHeadTailUTF8(out, max)
+	if len(out) <= max {
+		return out, "", false
+	}
+	if max <= 8 {
+		head, _ := truncateUTF8(out, max)
+		return head, "", true
+	}
+	head := max / 4
+	for head > 0 && !isUTF8Start(out[head]) {
+		head--
+	}
+	from := len(out) - (max - head)
+	for from < len(out) && !isUTF8Start(out[from]) {
+		from++
+	}
+	return out[:head], out[from:], true
 }

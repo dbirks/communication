@@ -677,7 +677,11 @@ func bounded(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + "…"
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) { // never split a rune
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // outputPreview is a tool update's journaled output. Only the final update

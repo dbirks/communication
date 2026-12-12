@@ -734,7 +734,7 @@ func (h *handle) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		if u.ToolCallUpdate.Kind != nil {
 			kind = string(*u.ToolCallUpdate.Kind)
 		}
-		output := toolOutputText(u.ToolCallUpdate.Content, u.ToolCallUpdate.RawOutput, maxToolOutputBytes)
+		output, outputTail, outputCut := toolOutputText(u.ToolCallUpdate.Content, u.ToolCallUpdate.RawOutput, maxToolOutputBytes)
 		h.emit(domain.ConversationEvent{
 			Kind:       "tool_call_update",
 			ToolCallID: string(u.ToolCallUpdate.ToolCallId),
@@ -742,6 +742,8 @@ func (h *handle) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 			ToolKind:   kind,
 			ToolStatus: status,
 			Output:     output,
+			OutputTail: outputTail,
+			OutputCut:  outputCut,
 		})
 	case u.Plan != nil:
 		h.emit(domain.ConversationEvent{Kind: "plan"})

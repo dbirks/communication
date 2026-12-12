@@ -62,6 +62,16 @@ type ConversationEvent struct {
 	ToolStatus string
 	Input      string
 	Output     string
+	// OutputTail is the end of a tool output the adapter cut (OutputCut true):
+	// Output then holds the start, and the bytes between were dropped. Empty
+	// when nothing was cut.
+	OutputTail string
+	// OutputCut reports that the adapter cut the tool output: Output holds
+	// the start and OutputTail the end, with the bytes between dropped. When
+	// OutputCut, the last line of Output and the first line of OutputTail may
+	// be partial fragments of a value the cut split; any consumer must drop
+	// them before redaction (the worker sink does).
+	OutputCut bool
 }
 
 // AgentHandle is a live conversation with one running agent.

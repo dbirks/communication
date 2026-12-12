@@ -319,7 +319,64 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		s.flushAllLocked()
 		n := s.updateSeq[ev.ToolCallID] + 1
 		s.updateSeq[ev.ToolCallID] = n
-		output := s.redact(ev.Output)
+		var output string
+		terminal := isTerminalToolStatus(ev.ToolStatus)
+		text := ev.Output
+		dropped := false
+		if !terminal && text != "" && !strings.HasSuffix(text, "\n") {
+			// A streamed update can stop mid-line, and a redactor cannot match
+			// a value's or a line's partial fragment; redacting the whole
+			// secret lines ahead of it then shrinks the text and can pull that
+			// fragment into the preview. Drop the partial last line (everything
+			// up to and including the last "\n") BEFORE redaction; the text so
+			// far returns as whole lines with the next update.
+			if i := strings.LastIndex(text, "\n"); i >= 0 {
+				text = text[:i+1]
+			} else {
+				text = ""
+			}
+			dropped = true
+		}
+		if !ev.OutputCut {
+			output = s.redact(text)
+		} else {
+			// The adapter cut Output/OutputTail into head and tail and dropped
+			// the bytes between. Drop the partial line next to each cut before
+			// redaction: only that line can hold a fragment of a secret value the
+			// cut split — every other line is whole, and the redactor matches
+			// whole values and whole lines of them.
+			head := ev.Output
+			if i := strings.LastIndex(head, "\n"); i >= 0 {
+				head = head[:i]
+			} else {
+				head = ""
+			}
+			tail := ev.OutputTail
+			if terminal {
+				if i := strings.Index(tail, "\n"); i >= 0 {
+					tail = tail[i+1:]
+				} else {
+					tail = ""
+				}
+			} else {
+				tail = "" // a head-only preview must never journal the tail
+			}
+			head, tail = s.redact(head), s.redact(tail)
+			switch {
+			case head != "" && tail != "":
+				output = head + "\n…\n" + tail
+			case head != "":
+				output = head + "\n…"
+			case tail != "":
+				output = "…\n" + tail
+			case terminal:
+				// No line break in either kept end of a long output: both are
+				// partial fragments, so nothing is showable. Only the final
+				// update says so; an in-progress one journals nothing, so the
+				// UI (which joins a call's previews) never contradicts itself.
+				output = "(long output with no line breaks; not shown)"
+			}
+		}
 		if s.tailShown == nil {
 			s.tailShown = map[string]bool{}
 		}
@@ -341,7 +398,7 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 				Status:         orDefault(ev.ToolStatus, "in_progress"),
 				Title:          bounded(s.redact(ev.Text), 200),
 				OutputPreview:  preview,
-				Truncated:      len(output) > s.w.cfg.MaxPreviewBytes || (preview == "" && output != ""),
+				Truncated:      ev.OutputCut || dropped || len(output) > s.w.cfg.MaxPreviewBytes || (preview == "" && output != ""),
 				UpdateSeq:      n,
 			},
 		})
