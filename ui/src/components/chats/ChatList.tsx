@@ -143,6 +143,15 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
     });
   }, [list.items, projectId, originFilter, query]);
 
+  // ADR-0095: the hidden orchestrator conversation is not a chat the reader
+  // could have searched for, so a list carrying only one has nothing loaded to
+  // match against — the empty state must say "No chats yet.", not that a
+  // search failed.
+  const visibleItemCount = useMemo(
+    () => (list.items.some((conversation) => conversation.kind !== "orchestrator") ? 1 : 0),
+    [list.items],
+  );
+
   const groups = useMemo(() => {
     if (projectId) return null;
     const byProject = new Map<string, ConversationSummary[]>();
@@ -342,8 +351,7 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
       {list.loaded && !list.isError ? (
         rows.length === 0 ? (
           <p data-testid="chat-list-empty" className="px-[8px] py-[10px] text-[12.5px] text-muted">
-            {list.items.length > 0 ||
-            (projectId.length > 0 && (query !== "" || originFilter !== "all"))
+            {visibleItemCount > 0 || query !== "" || originFilter !== "all"
               ? "No chats match your search."
               : "No chats yet."}
           </p>

@@ -340,13 +340,22 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		// this call dropped a partial line and this one does not carry that
 		// text, its first line is a fragment too: drop it before redaction.
 		streamFragment := false
-		if prev, ok := s.streamPartial[ev.ToolCallID]; ok && text != "" && !strings.HasPrefix(text, prev) {
+		// A cut update carries only the output's head, which is shorter than an
+		// earlier uncut whole output of the same call: for a cumulative stream
+		// that head is then a prefix of the previous text, not the other way.
+		if prev, ok := s.streamPartial[ev.ToolCallID]; ok && text != "" && !strings.HasPrefix(text, prev) &&
+			!(ev.OutputCut && strings.HasPrefix(prev, text)) {
 			streamFragment = true
 		}
 		if streamFragment {
 			text = dropFirstLine(text)
 			dropped = true
 		}
+		// streaming marks a call that has already shown a partial line: a
+		// streamPartial entry means the previous update dropped one, so this
+		// update's text can also stop mid-line at its end. Captured here
+		// because the switch below deletes the entry on a terminal update.
+		_, streaming := s.streamPartial[ev.ToolCallID]
 		// Keep at most one previous text per call: remember this update's
 		// raw output whenever a partial line stays pending, and forget it
 		// only once output really ends on a line boundary or a terminal
@@ -377,13 +386,21 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 			}
 			s.streamPartial[ev.ToolCallID] = pending
 		}
-		if !terminal && text != "" && !strings.HasSuffix(text, "\n") {
+		if text != "" && !strings.HasSuffix(text, "\n") && (!terminal || streaming) {
 			// A streamed update can stop mid-line, and a redactor cannot match
 			// a value's or a line's partial fragment; redacting the whole
 			// secret lines ahead of it then shrinks the text and can pull that
 			// fragment into the preview. Drop the partial last line (everything
 			// up to and including the last "\n") BEFORE redaction; the text so
-			// far returns as whole lines with the next update.
+			// far returns as whole lines with the next update. A terminal
+			// update drops its partial last line too when the call already
+			// shown itself in progress (streaming): nothing follows to return
+			// the dropped line as whole text. A plain uncut, unstreamed
+			// terminal output is shown whole, so a last line without "\n" (an
+			// "ok") still shows. Known residual: if such an output stops in the
+			// middle of a secret (a killed tool), that unmatched fragment shows,
+			// as it did before head/tail cutting; a whole secret line is still
+			// redacted.
 			if i := strings.LastIndex(text, "\n"); i >= 0 {
 				text = text[:i+1]
 			} else {
@@ -415,6 +432,18 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 				} else {
 					tail = ""
 				}
+				// The kept tail's last line can stop mid-line as well: the
+				// update ends there, the redactor cannot match a fragment of a
+				// secret line, so drop the partial last line too (same rule as
+				// a non-terminal update's trailing drop).
+				if tail != "" && !strings.HasSuffix(tail, "\n") {
+					if i := strings.LastIndex(tail, "\n"); i >= 0 {
+						tail = tail[:i+1]
+					} else {
+						tail = ""
+					}
+					dropped = true
+				}
 			} else {
 				tail = "" // a head-only preview must never journal the tail
 			}
@@ -427,11 +456,12 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 			case tail != "":
 				output = "…\n" + tail
 			case terminal:
-				// No line break in either kept end of a long output: both are
-				// partial fragments, so nothing is showable. Only the final
+				// Neither kept end of a long output has a whole line left once
+				// the partial lines beside the cuts and at the end are dropped,
+				// so nothing is showable. Only the final
 				// update says so; an in-progress one journals nothing, so the
 				// UI (which joins a call's previews) never contradicts itself.
-				output = "(long output with no line breaks; not shown)"
+				output = "(long output with no whole line at either end; not shown)"
 			}
 		}
 		if s.tailShown == nil {
@@ -440,11 +470,13 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		preview := ""
 		if !s.tailShown[ev.ToolCallID] {
 			preview = outputPreview(output, ev.ToolStatus, s.w.cfg.MaxPreviewBytes)
-			if isTerminalToolStatus(ev.ToolStatus) && output != "" {
-				// Latch on the update that actually journalled a tail. A
-				// status-only terminal update (an adapter may close a call
-				// before it reports the result) journals nothing, so it must
-				// not consume the one tail: otherwise the result never reaches the
+			if isTerminalToolStatus(ev.ToolStatus) && (ev.Output != "" || ev.OutputTail != "") {
+				// Latch on the terminal update that carried output, even when
+				// all of it was dropped as partial lines: a later update of the
+				// call must not read as a fresh unstreamed output and journal
+				// its leading fragment. A status-only terminal update (an
+				// adapter may close a call before it reports the result) carries
+				// nothing, so it must not consume the one tail: otherwise the result never reaches the
 				// journal and Truncated claims a gap that was never shown. The
 				// latch itself still holds — exactly one terminal update with
 				// output shows a tail, so no second tail can sit beside a preview

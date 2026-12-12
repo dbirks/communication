@@ -24,32 +24,26 @@ const testEdgeBudget = 16 << 10 // mirrors maxToolOutputBytes at the ACP edge
 
 // edgeSplit is a byte-for-byte copy of the cut in
 // internal/agent/acp/preview.go toolOutputText (plus that file's isUTF8Start):
-// head is max/4 of the joined text, advanced/backed off to a UTF-8 rune
-// boundary, tail is the rest of the budget from the end, and the bytes
-// between are dropped; when the byte before the tail's start is a "\n" the
-// tail starts one byte earlier (at that "\n") and the head yields the extra
-// byte so head+tail stays within the budget.
+// head is max/4-1 bytes of the joined text backed off to a UTF-8 rune
+// boundary (a fixed prefix), tail is the other max-max/4 bytes from the end
+// advanced to a rune boundary, and the bytes between are dropped; when the
+// byte before the tail's start is a "\n" the tail starts one byte earlier (at
+// that "\n"), paid for by the byte the head held back.
 func edgeSplit(text string, max int) (string, string, bool) {
 	if len(text) <= max {
 		return text, "", false
 	}
 	isUTF8Start := func(b byte) bool { return b&0xC0 != 0x80 }
-	head := max / 4
+	head := max/4 - 1
 	for head > 0 && !isUTF8Start(text[head]) {
 		head--
 	}
-	from := len(text) - (max - head)
+	from := len(text) - (max - max/4)
 	for from < len(text) && !isUTF8Start(text[from]) {
 		from++
 	}
 	if from > 0 && text[from-1] == '\n' {
 		from--
-		if head > 0 {
-			head--
-			for head > 0 && !isUTF8Start(text[head]) {
-				head--
-			}
-		}
 	}
 	return text[:head], text[from:], true
 }
@@ -397,7 +391,7 @@ func TestOutputCutNoLineBreaksMarker(t *testing.T) {
 		t.Fatal("test text must exceed the edge budget")
 	}
 	p := emitCut(t, &got, nil, head, tail)
-	if p.OutputPreview != "(long output with no line breaks; not shown)" {
+	if p.OutputPreview != "(long output with no whole line at either end; not shown)" {
 		t.Fatalf("marker not journalled: %q", p.OutputPreview)
 	}
 	// An in-progress update journals nothing (no marker the final update
@@ -579,6 +573,48 @@ func TestRedactedTitleIsNeverRoutine(t *testing.T) {
 // head ends with a newline still leaves a partial line pending (the edge
 // dropped the bytes after the head), and once a call has shown itself
 // incremental a short pending text cannot be matched by chance.
+// TestStreamedTerminalDroppedWholeStillLatches: a streamed call's terminal
+// update whose text is all dropped (it is one partial line) still latches the
+// call, so a later update is not read as a fresh unstreamed output and its
+// leading fragment of a secret line never reaches the journal.
+func TestStreamedTerminalDroppedWholeStillLatches(t *testing.T) {
+	const secret = "TOKENxSECRETPART"
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got, secret)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: "line1\nAAAA" + secret[:6]})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed", Output: "n" + secret[6:10]})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed", Output: secret[10:] + "BBBB\nend\n"})
+	joined := ""
+	for _, p := range got {
+		joined += p.OutputPreview
+	}
+	for i := 0; i+8 <= len(secret); i++ {
+		if strings.Contains(joined, secret[i:i+8]) {
+			t.Fatalf("an 8-byte run of the secret reached the journal: %q", joined)
+		}
+	}
+	if strings.Contains(joined, "PART") {
+		t.Fatalf("the later update's leading fragment was journalled: %q", joined)
+	}
+}
+
+// TestStreamGuardUncutThenCutIsCumulative: a cumulative call whose output
+// first fits (uncut, ending mid-line) and then grows past the budget (cut:
+// only the head) is still read as cumulative: the cut head is a prefix of the
+// earlier whole text, so its first line is kept.
+func TestStreamGuardUncutThenCutIsCumulative(t *testing.T) {
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got)
+	first := "FIRSTLINE ok\n" + strings.Repeat("b", 200)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: first})
+	head := "FIRSTLINE ok\n" + strings.Repeat("b", 100)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress",
+		Output: head, OutputTail: "tail\n", OutputCut: true})
+	if len(got) != 2 || !strings.Contains(got[1].OutputPreview, "FIRSTLINE ok") {
+		t.Fatalf("the cut head of a cumulative stream lost its first line: %+v", got)
+	}
+}
+
 func TestStreamGuardCutAndRepeatedPieces(t *testing.T) {
 	const secret = "KEYA=ABCDEFGHIJKLMNZ0123456789"
 	var got []events.ToolUpdatePayload
@@ -644,4 +680,45 @@ func TestAttemptTitleRedactedBeforeCut(t *testing.T) {
 	if g := rt.redactLabel("Allow cot_" + strings.Repeat("a", 40)); strings.Contains(g, domain.UnverifiedNote) {
 		t.Fatalf("label got a note: %q", g)
 	}
+}
+
+const minSecret = "KEYAPI=ABCDEFGHIJKLMNZ0123456789"
+
+func previewsOf(got []events.ToolUpdatePayload) string {
+	all := ""
+	for _, p := range got {
+		all += p.OutputPreview
+	}
+	return all
+}
+
+// TestReviewMinTerminalCutTail: a terminal CUT update whose kept tail stops
+// mid-line. The tail's FIRST line is dropped (bytes were cut before it), but
+// its LAST line used to be journalled even though the update stops
+// mid-line: a fragment of a secret value the cut split, which the redactor
+// cannot match. The partial last line must be dropped too.
+func TestReviewMinTerminalCutTail(t *testing.T) {
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got, minSecret)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed",
+		Output: "aaa\nbbb", OutputTail: "ccc\n" + minSecret[:12], OutputCut: true})
+	joined := previewsOf(got)
+	t.Logf("A joined: %q", joined)
+	assertNoSecretRun(t, joined, minSecret)
+}
+
+// TestReviewMinTerminalAfterStream: a terminal update on a call that has
+// already shown itself incremental. The sink used to exempt terminal
+// updates from the trailing-partial-line drop, so the last line — a fragment
+// of a secret line the stream stopped mid-way — was journalled whole. The
+// partial last line must be dropped before redaction.
+func TestReviewMinTerminalAfterStream(t *testing.T) {
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got, minSecret)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: "a\nb"})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: "c\nd"})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed", Output: "e\n" + minSecret[:12]})
+	joined := previewsOf(got)
+	t.Logf("B joined: %q", joined)
+	assertNoSecretRun(t, joined, minSecret)
 }

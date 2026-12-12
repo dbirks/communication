@@ -259,7 +259,7 @@ func TestMigration00041BindingFKRollsBack(t *testing.T) {
 			// UPDATE, and the real token would stay live.
 			{"function search_path", `
 				SELECT count(*) FROM pg_proc WHERE proname = 'orchestrator_tokens_revoke_on_binding_delete'
-				  AND proconfig @> ARRAY['search_path=pg_catalog']`},
+				  AND proconfig @> ARRAY['search_path=pg_catalog'] AND prosecdef`},
 		}
 		for _, c := range checks {
 			var n int

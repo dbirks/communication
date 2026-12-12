@@ -69,7 +69,22 @@ type orchRouteStore struct {
 	getCalls   int
 	kinds      map[string]string
 	answerErr  error
+	listErr    error
+	reposErr   error
+	startErr   error
 	denied     []string // "conversationID action" per RecordDenied call
+}
+
+func (f *orchRouteStore) OrchestratorRepositories(_ context.Context, _ Caller, _ string) ([]OrchestratorRepositoryView, error) {
+	return nil, f.reposErr
+}
+
+func (f *orchRouteStore) CreateConversationAsOrchestrator(_ context.Context, _ Caller, _ OrchestratorScope, _, _, _, _ string) (ConversationView, error) {
+	return ConversationView{}, f.startErr
+}
+
+func (f *orchRouteStore) ListConversations(_ context.Context, _ Caller, _, _, _, _ string) ([]ConversationSummaryView, error) {
+	return nil, f.listErr
 }
 
 func orchChatView(active bool) ConversationView {
@@ -150,6 +165,9 @@ func newOrchRoutesWith(t *testing.T, res *orchRouteResolver, store *orchRouteSto
 		srv: s, cnv: &cnvHandlers{store: store, srv: s}, store: store, journal: j,
 		orch: store, pollEvery: 5 * time.Millisecond,
 	}
+	s.HandleOrchestrator("GET /api/v1/orchestrator/project", http.HandlerFunc(h.project))
+	s.HandleOrchestrator("GET /api/v1/orchestrator/sessions", http.HandlerFunc(h.list))
+	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions", http.HandlerFunc(h.start))
 	s.HandleOrchestrator("GET /api/v1/orchestrator/sessions/{id}", http.HandlerFunc(h.get))
 	s.HandleOrchestrator("GET /api/v1/orchestrator/sessions/{id}/transcript", http.HandlerFunc(h.transcript))
 	s.HandleOrchestrator("POST /api/v1/orchestrator/sessions/{id}/messages", http.HandlerFunc(h.send))
@@ -505,5 +523,91 @@ func TestOrchAnswerMalformedPromptIdIsAudited(t *testing.T) {
 	rows := store.deniedRows()
 	if len(rows) != 1 || rows[0] != orchRouteProject+" orchestrator.sessions.answer" {
 		t.Errorf("denied audit rows = %v, want exactly [%s orchestrator.sessions.answer]", rows, orchRouteProject)
+	}
+}
+
+// TestOrchListForbiddenIsAudited: a project-scoped bearer route refused by the
+// store (a demoted owner) leaves a denied audit row against the token's own
+// project, not just a log line.
+func TestOrchListForbiddenIsAudited(t *testing.T) {
+	store := &orchRouteStore{listErr: ErrConversationForbidden}
+	s := newOrchRoutes(t, &orchRouteResolver{}, store, &orchFakeJournal{})
+	rec := do(t, s, orchRouteReq(t, http.MethodGet, "/api/v1/orchestrator/sessions", ""))
+	if rec.Code < 400 {
+		t.Fatalf("status = %d, want a refusal: %s", rec.Code, rec.Body.String())
+	}
+	rows := store.deniedRows()
+	if len(rows) != 1 || rows[0] != orchRouteProject+" orchestrator.sessions.list" {
+		t.Errorf("denied audit rows = %v, want exactly [%s orchestrator.sessions.list]", rows, orchRouteProject)
+	}
+}
+
+// orchGoneProbeJournal is orchErrProbeJournal whose probe finds the caller's
+// access gone.
+type orchGoneProbeJournal struct{ orchErrProbeJournal }
+
+func (f *orchGoneProbeJournal) ConversationEventsAfter(ctx context.Context, c Caller, id string, after int64, limit int) ([]events.Envelope, error) {
+	if limit < orchTranscriptPage {
+		return nil, ErrConversationNotFound
+	}
+	return f.orchErrProbeJournal.ConversationEventsAfter(ctx, c, id, after, limit)
+}
+
+// TestOrchReadTranscriptProbeAccessGoneRefuses: when the page-cap probe finds
+// the caller's access gone, the read refuses like a page read, never a 200.
+func TestOrchReadTranscriptProbeAccessGoneRefuses(t *testing.T) {
+	if _, err := orchReadTranscript(context.Background(), Caller{}, &orchGoneProbeJournal{}, "c1", 0); !errors.Is(err, ErrConversationNotFound) {
+		t.Fatalf("err = %v, want ErrConversationNotFound", err)
+	}
+}
+
+// TestOrchProjectScopedRefusalsAreAudited: project and start refusals by the
+// store (a demoted owner) leave a denied audit row against the token's own
+// project, like list.
+func TestOrchProjectScopedRefusalsAreAudited(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, body, action string
+		store                            *orchRouteStore
+	}{
+		{"project", http.MethodGet, "/api/v1/orchestrator/project", "", "orchestrator.project",
+			&orchRouteStore{reposErr: ErrConversationForbidden}},
+		{"start", http.MethodPost, "/api/v1/orchestrator/sessions", `{"repository":"r","agent":"a","prompt":"p"}`,
+			"orchestrator.sessions.start", &orchRouteStore{startErr: ErrConversationForbidden}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newOrchRoutes(t, &orchRouteResolver{}, tc.store, &orchFakeJournal{})
+			rec := do(t, s, orchRouteReq(t, tc.method, tc.path, tc.body))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+			rows := tc.store.deniedRows()
+			if len(rows) != 1 || rows[0] != orchRouteProject+" "+tc.action {
+				t.Errorf("denied audit rows = %v, want exactly [%s %s]", rows, orchRouteProject, tc.action)
+			}
+		})
+	}
+}
+
+// TestOrchUnknownRepositoryIsInputNotDenial: an unknown repository name in a
+// list filter is input: 404 and no denial row. (A start request's unknown
+// repository is the store's validation error, a 422, which writes none.)
+func TestOrchUnknownRepositoryIsInputNotDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, body string
+		store                    *orchRouteStore
+	}{
+		{"list", http.MethodGet, "/api/v1/orchestrator/sessions?repo=no-such-repo", "",
+			&orchRouteStore{listErr: ErrConversationRepositoryNotFound}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newOrchRoutes(t, &orchRouteResolver{}, tc.store, &orchFakeJournal{})
+			rec := do(t, s, orchRouteReq(t, tc.method, tc.path, tc.body))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+			}
+			if rows := tc.store.deniedRows(); len(rows) != 0 {
+				t.Errorf("denied audit rows = %v, want none for an unknown repository name", rows)
+			}
+		})
 	}
 }

@@ -275,14 +275,16 @@ func TestSinkOnlyFirstTerminalUpdateKeepsTail(t *testing.T) {
 		}
 		return nil
 	}}, updateSeq: map[string]int{}}
-	long := strings.Repeat("a", 2000) + "RESULT"
+	// Line-terminated: an unterminated last line of a call already shown
+	// in progress is dropped even on the terminal update (sink.go).
+	long := strings.Repeat("a", 2000) + "RESULT\n"
 	for _, st := range []string{"in_progress", "completed", "completed", "failed", ""} {
 		s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: st, Output: long})
 	}
 	if len(got) != 5 {
 		t.Fatalf("journaled %d updates, want 5", len(got))
 	}
-	if strings.Contains(got[0].OutputPreview, "RESULT") || !strings.HasSuffix(got[1].OutputPreview, "RESULT") {
+	if strings.Contains(got[0].OutputPreview, "RESULT") || !strings.HasSuffix(strings.TrimSuffix(got[1].OutputPreview, "\n"), "RESULT") {
 		t.Fatalf("in-progress kept a tail or the first completed lost it: %q / %q", got[0].OutputPreview, got[1].OutputPreview)
 	}
 	for i, p := range got[2:] {

@@ -12,7 +12,7 @@ It answers exactly what the pi harness needs to complete a turn:
                                 collapsed to one line (finish_reason "stop");
                               - the last user message carries `KIND-ORCH`: ONE
                                 `bash` tool call running `communication sessions
-                                list --json` (finish_reason "tool_calls");
+                                --json list` (finish_reason "tool_calls");
                               - otherwise: the assistant text `kind-chat-ok <n>`
                                 where n counts requests.
                               SSE `data:` chunks then `data: [DONE]` when the

@@ -659,3 +659,50 @@ func TestRecordBindingRevokesReplacedOrchestratorTokens(t *testing.T) {
 		t.Errorf("lost revoked=%v (want true), fresh revoked=%v (want false), link=%v (want %s)", lostRevoked, freshRevoked, link, binding)
 	}
 }
+
+// TestRecordBindingRefusesRevokedOrchestratorToken (ADR-0095): a token revoked
+// between its mint and the launch (orchestrator turned off) fails the launch
+// instead of linking a dead token whose session would 401 on every call.
+func TestRecordBindingRefusesRevokedOrchestratorToken(t *testing.T) {
+	pool, f := trnSetup(t)
+	ctx := testCtx(t)
+	orchConv := migM2Conversation(t, ctx, pool, f.ProjectID, f.UserID, f.ProfileID, "trn-orch-revoked "+fmt.Sprint(time.Now().UnixNano()))
+	if _, err := pool.Exec(ctx, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orchConv); err != nil {
+		t.Fatalf("mark orchestrator: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		for _, q := range []string{
+			"DELETE FROM orchestrator_tokens WHERE conversation_id = $1",
+			"DELETE FROM acp_session_bindings WHERE conversation_id = $1",
+			"DELETE FROM domain_events WHERE conversation_id = $1",
+			"DELETE FROM conversation_turns WHERE conversation_id = $1",
+		} {
+			_, _ = pool.Exec(bg, q, orchConv)
+		}
+	})
+	var tok string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at, revoked_at)
+		VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid, now(), now() + interval '1 hour', now())
+		RETURNING id::text`, f.ProjectID, orchConv, f.UserID).Scan(&tok); err != nil {
+		t.Fatalf("insert token: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO conversation_turns (conversation_id, prompt, submitted_by)
+		VALUES ($1, 'orchestrator prompt', $2)`, orchConv, f.UserID); err != nil {
+		t.Fatalf("queue orchestrator turn: %v", err)
+	}
+	store := &TurnStore{Pool: pool, Kind: "orchestrator"}
+	c, ok, err := store.ClaimTurn(ctx, f.WorkerA)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := store.RecordBinding(ctx, c, domain.SessionInfo{ACPSessionID: "orch-r", ProtocolVersion: 1, LauncherID: "pi", LauncherVersion: "test", OrchestratorTokenID: tok}); err == nil {
+		t.Fatal("RecordBinding linked a revoked orchestrator token; want an error")
+	}
+	var link *string
+	_ = pool.QueryRow(ctx, `SELECT binding_id::text FROM orchestrator_tokens WHERE id = $1::uuid`, tok).Scan(&link)
+	if link != nil {
+		t.Errorf("revoked token linked to binding %s", *link)
+	}
+}

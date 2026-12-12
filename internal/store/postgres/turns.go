@@ -712,11 +712,18 @@ func (s *TurnStore) RecordBinding(ctx context.Context, c worker.Claim, sess doma
 			c.ConversationID, sess.OrchestratorTokenID); err != nil {
 			return fmt.Errorf("postgres: revoke replaced orchestrator tokens: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE orchestrator_tokens SET binding_id = $1::uuid
-			WHERE id = $2::uuid AND conversation_id = $3`,
-			id, sess.OrchestratorTokenID, c.ConversationID); err != nil {
+			WHERE id = $2::uuid AND conversation_id = $3 AND revoked_at IS NULL`,
+			id, sess.OrchestratorTokenID, c.ConversationID)
+		if err != nil {
 			return fmt.Errorf("postgres: link orchestrator token: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			// Revoked (orchestrator turned off, profile cleared) between the
+			// mint and this launch: a session holding a dead token would 401 on
+			// every call with nothing to say why, so the launch fails instead.
+			return fmt.Errorf("postgres: link orchestrator token: the token is revoked or not this conversation's")
 		}
 		return nil
 	})

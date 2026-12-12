@@ -59,6 +59,30 @@ func TestToolOutputTailStartsOnLineBoundary(t *testing.T) {
 	}
 }
 
+// TestToolOutputHeadStableAcrossCumulativeUpdates: the cumulative updates of
+// one tool call keep the same head whatever their ends hold (a newline at the
+// tail's cut, a multi-byte rune), so the worker never misreads a cumulative
+// stream as incremental and drops its first line.
+func TestToolOutputHeadStableAcrossCumulativeUpdates(t *testing.T) {
+	out := strings.Repeat("line é 0123456789\n", 1200)
+	first := ""
+	for n := maxToolOutputBytes + 1; n <= len(out); n += 7 {
+		head, _, cut := toolOutputText(nil, out[:n], maxToolOutputBytes)
+		if !cut {
+			t.Fatalf("%d bytes not cut", n)
+		}
+		if first == "" {
+			first = head
+		}
+		if head != first {
+			t.Fatalf("head changed at %d bytes: %d vs %d bytes", n, len(head), len(first))
+		}
+		if _, tail, _ := toolOutputText(nil, out[:n], maxToolOutputBytes); len(head)+len(tail) > maxToolOutputBytes {
+			t.Fatalf("head+tail %d overruns the budget at %d bytes", len(head)+len(tail), n)
+		}
+	}
+}
+
 // TestToolOutputCutNeverKeepsWholeSecret: a secret straddling either cut
 // point can at most leave a partial fragment at one end (the worker drops
 // the partial line next to the cut before redaction); the whole value never

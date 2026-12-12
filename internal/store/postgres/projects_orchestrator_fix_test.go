@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dbirks/communication/internal/events"
+	"github.com/dbirks/communication/internal/worker"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -338,6 +339,91 @@ func TestOrchestratorAnswerLockOrder(t *testing.T) {
 		// contract.
 		if patchErr != nil {
 			t.Errorf("round %d: PatchRepository: %v", round, patchErr)
+		}
+	}
+}
+
+// TestTransferControlTurnLockOrder is the regression test for the take-control
+// lock-order fix in conversations.go: transferControl must take the active
+// turn row lock (cnvActiveTurnForUpdate) BEFORE the project's journal advisory
+// lock, matching every fenced worker write, whose first lock is the turn row
+// (trnCheckFence, turns.go) and whose second is the journal lock
+// (trnAppendTx). With the journal lock taken first, a take-control racing a
+// worker transcript append or finish on the same turn inverted the pair and
+// deadlocked (SQLSTATE 40P01): the worker held the turn row while waiting for
+// the journal lock the takeover already held, and the takeover then waited
+// for the turn row. Each round races one TakeControl against a burst of
+// AppendTurnEvent writes plus a FinishTurn on the same turn; any deadlock
+// error fails the test.
+func TestTransferControlTurnLockOrder(t *testing.T) {
+	f := cnvSetup(t)
+	ctx := f.ctx()
+	st := amStore(f)
+
+	const (
+		rounds  = 40
+		appends = 25
+	)
+	for round := 0; round < rounds; round++ {
+		chat := f.cnvCreate(t, f.alice, fmt.Sprintf("transfer lock %d", round), "go")
+		turn := f.mustActiveTurn(t, chat.ID)
+		claim := amClaimExact(t, f, turn)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var takeErr, workerErr error
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, takeErr = f.store.TakeControl(ctx, f.caller(f.bob), chat.ID, chat.Control.Version)
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for i := 0; i < appends; i++ {
+				err := st.AppendTurnEvent(ctx, claim, worker.TurnEvent{
+					Type:      events.TypeConversationMessageAgent,
+					ActorKind: events.ActorKindWorker,
+					ActorID:   f.worker,
+					Payload: events.MessageAgentPayload{
+						ConversationID: chat.ID, TurnID: turn,
+						ChunkSeq: i + 1, Text: "transfer-lock chunk", Final: false,
+					},
+				})
+				if err != nil {
+					workerErr = err
+					return
+				}
+			}
+			// The finish is the same fenced pair as the appends (turn row,
+			// then journal), and it is the write a real takeover races.
+			if err := st.FinishTurn(ctx, claim, worker.TurnOutcome{
+				Status: events.TurnStatusCompleted, StopReason: "end_turn",
+			}); err != nil {
+				workerErr = err
+			}
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if orchFixDeadlock(takeErr) {
+			t.Fatalf("round %d: TakeControl deadlocked (40P01): %v", round, takeErr)
+		}
+		if orchFixDeadlock(workerErr) {
+			t.Fatalf("round %d: worker turn write deadlocked (40P01): %v", round, workerErr)
+		}
+		// Non-deadlock errors are reported too: the append burst and finish
+		// are fenced on owner+token+status, none of which a take-control
+		// changes, so any other error here is a bug the test should see.
+		if takeErr != nil {
+			t.Errorf("round %d: TakeControl: %v", round, takeErr)
+		}
+		if workerErr != nil {
+			t.Errorf("round %d: worker turn write: %v", round, workerErr)
 		}
 	}
 }

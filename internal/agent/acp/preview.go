@@ -63,12 +63,13 @@ func isUTF8Start(b byte) bool { return b&0xC0 != 0x80 }
 // toolOutputText is a tool update's output for the normalized stream: every
 // text block (or, when there is none, rawOutput). When the joined text fits
 // in max bytes it is returned whole with cut false. Otherwise the edge cuts
-// it: head is the first quarter of the budget, tail the rest of the budget
-// from the end, both cut on UTF-8 rune boundaries, and the bytes between are
-// dropped (cut true). When the byte before the tail's start is a "\n", the
-// tail starts one byte earlier (at that "\n") so a consumer that drops the
-// tail's first line keeps the whole line instead of losing it; the extra
-// byte comes out of the head so head+tail stays within the budget. The edge
+// it: head is the first quarter of the budget less one byte (so it depends
+// only on the output's start and stays the same across cumulative updates),
+// tail the other three quarters from the end, both cut on UTF-8 rune
+// boundaries, and the bytes between are dropped (cut true). When the byte
+// before the tail's start is a "\n", the tail starts one byte earlier (at that
+// "\n") so a consumer that drops the tail's first line keeps the whole line;
+// the byte the head held back pays for it. The edge
 // drops no lines: head may end mid-line and tail may start mid-line, and a
 // consumer that redacts must drop those partial lines first (see
 // domain.ConversationEvent OutputCut).
@@ -99,28 +100,25 @@ func toolOutputText(blocks []acp.ToolCallContent, raw any, max int) (string, str
 		head, _ := truncateUTF8(out, max)
 		return head, "", true
 	}
-	head := max / 4
+	// The head is a fixed prefix (max/4 bytes less one, backed off to a rune
+	// start): it depends only on the output's start, so the cumulative updates
+	// of one call keep the same head and the worker never misreads them as an
+	// incremental stream. The byte held back pays for the tail's newline step.
+	head := max/4 - 1
 	for head > 0 && !isUTF8Start(out[head]) {
 		head--
 	}
-	from := len(out) - (max - head)
+	from := len(out) - (max - max/4)
 	for from < len(out) && !isUTF8Start(out[from]) {
 		from++
 	}
 	if from > 0 && out[from-1] == '\n' {
 		// The byte before the tail's start is a newline, so the tail already
-		// begins on a whole line — but a consumer drops everything up to and
-		// including the tail's first "\n" before redaction and would lose
-		// that line. Start the tail one byte earlier (at the "\n" itself) so
-		// the consumer drops only that newline. The extra byte comes out of
-		// the head so head+tail stays within the budget.
+		// begins on a whole line, but a consumer drops everything up to and
+		// including the tail's first "\n" before redaction and would lose that
+		// line. Start the tail one byte earlier, at the "\n" itself, so the
+		// consumer drops only that newline; the held-back head byte pays for it.
 		from--
-		if head > 0 {
-			head--
-			for head > 0 && !isUTF8Start(out[head]) {
-				head-- // never split a rune
-			}
-		}
 	}
 	return out[:head], out[from:], true
 }

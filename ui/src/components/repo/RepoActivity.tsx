@@ -62,11 +62,16 @@ export function buildActivityRows(
 ): ActivityRow[] {
   return [
     ...runs.map((run) => ({ kind: "run" as const, at: runActivityAt(run), run })),
-    ...conversations.map((conversation) => ({
-      kind: "chat" as const,
-      at: conversation.updated_at,
-      conversation,
-    })),
+    ...conversations
+      // ADR-0095: an orchestrator session is never an ordinary activity row —
+      // it is the project's chats pin (ChatList), and only the reader's own.
+      // Same one-line filter the other ordinary chat lists apply.
+      .filter((conversation) => conversation.kind !== "orchestrator")
+      .map((conversation) => ({
+        kind: "chat" as const,
+        at: conversation.updated_at,
+        conversation,
+      })),
   ].sort((a, b) => b.at.localeCompare(a.at));
 }
 

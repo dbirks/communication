@@ -294,3 +294,35 @@ describe("ChatList", () => {
     expect(screen.getByTestId("threads-filter-runs")).toBeTruthy();
   });
 });
+
+/**
+ * ADR-0095: an orchestrator conversation is never a normal row — it rides the
+ * chats pin as the reader's own session. A project whose ONLY conversation is
+ * that hidden session has nothing loaded to search through, so its empty state
+ * must say the plain truth ("No chats yet."), not that a search failed.
+ */
+describe("ChatList empty copy when the only conversation is the hidden orchestrator", () => {
+  const orchestrator: ConversationSummary = {
+    ...conversationSummaryFixture,
+    id: "chat-orch",
+    project_id: "proj-1",
+    kind: "orchestrator",
+    title: "Project orchestrator",
+  };
+
+  it("says 'No chats yet.' with no search active", async () => {
+    renderChatList({ scope: "proj-1", items: [orchestrator] });
+    const empty = await screen.findByTestId("chat-list-empty");
+    expect(empty.textContent).toBe("No chats yet.");
+    expect(screen.queryByTestId("chat-row-chat-orch")).toBeNull();
+  });
+
+  it("says the search found nothing when a search is active, in the unscoped list too", async () => {
+    renderChatList({ scope: null, items: [orchestrator] });
+    const search = await screen.findByTestId("chat-search");
+    fireEvent.change(search, { target: { value: "orchestrator" } });
+    await waitFor(() =>
+      expect(screen.getByTestId("chat-list-empty").textContent).toBe("No chats match your search."),
+    );
+  });
+});

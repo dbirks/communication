@@ -114,7 +114,7 @@ func (h *orchHandlers) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.open"}, err)
+		h.cnv.fail(w, r, c, cnvAtProject("orchestrator.open", projectID), err)
 		return
 	}
 	status := http.StatusOK
@@ -233,14 +233,14 @@ func (h *orchHandlers) project(w http.ResponseWriter, r *http.Request) {
 	}
 	repos, err := h.orch.OrchestratorRepositories(r.Context(), c, sc.ProjectID)
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.project"}, err)
+		h.cnv.fail(w, r, c, cnvAtProject("orchestrator.project", sc.ProjectID), err)
 		return
 	}
 	out := orchProjectView{ProjectID: sc.ProjectID, Repositories: repos, Agents: []orchAgentView{}}
 	if h.cnv.profiles != nil {
 		ps, err := h.cnv.profiles.ListAgentProfiles(r.Context(), c)
 		if err != nil {
-			h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.project"}, err)
+			h.cnv.fail(w, r, c, cnvAtProject("orchestrator.project", sc.ProjectID), err)
 			return
 		}
 		for _, p := range ps {
@@ -292,12 +292,12 @@ func (h *orchHandlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := h.store.ListConversations(r.Context(), c, sc.ProjectID, "", "", repo)
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.sessions.list"}, err)
+		h.orchFail(w, r, c, cnvAtProject("orchestrator.sessions.list", sc.ProjectID), err)
 		return
 	}
 	kinds, err := h.orch.ConversationKinds(r.Context(), c, sc.ProjectID)
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.sessions.list"}, err)
+		h.orchFail(w, r, c, cnvAtProject("orchestrator.sessions.list", sc.ProjectID), err)
 		return
 	}
 	out := []orchSessionRow{}
@@ -373,10 +373,22 @@ func (h *orchHandlers) start(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := h.orch.CreateConversationAsOrchestrator(r.Context(), c, sc, profileID, title, body.Prompt, strings.TrimSpace(body.Repository))
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvTarget{action: "orchestrator.sessions.start"}, err)
+		h.orchFail(w, r, c, cnvAtProject("orchestrator.sessions.start", sc.ProjectID), err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]any{"id": view.ID, "title": view.Title, "agent": view.AgentProfileName})
+}
+
+// orchFail is cnv.fail for the project-scoped session routes, except that an
+// unknown repository name is input, not a refused access: 404 with no denial
+// row (ADR-0095 note 13). The list filter returns that error; a start with an
+// unknown repository fails the store's validation first (422, no row).
+func (h *orchHandlers) orchFail(w http.ResponseWriter, r *http.Request, c Caller, target cnvTarget, err error) {
+	if errors.Is(err, ErrConversationRepositoryNotFound) {
+		WriteProblem(w, http.StatusNotFound, "Not Found", "No such repository in this project.")
+		return
+	}
+	h.cnv.fail(w, r, c, target, err)
 }
 
 // resolveAgent takes a profile id or a case-insensitive profile name.
@@ -662,6 +674,10 @@ func orchReadTranscript(ctx context.Context, c Caller, j OrchestratorJournal, co
 	// events remain. A probe that cannot decide (a journal error) fails closed:
 	// truncated: true, never a complete read that might be missing events.
 	more, err := j.ConversationEventsAfter(ctx, c, conversationID, out.After, 1)
+	if errors.Is(err, ErrConversationNotFound) || errors.Is(err, ErrConversationForbidden) {
+		// Access ended mid-read: refuse exactly as a page read would.
+		return orchTranscript{}, err
+	}
 	if err != nil || len(more) > 0 {
 		out.Truncated = true
 	}

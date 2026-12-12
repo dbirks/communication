@@ -106,8 +106,14 @@ const orgEventsSQL = `
 	LIMIT $5`
 
 // LockEventJournal acquires the transaction-scoped advisory lock that orders
-// journal appends, holding it to COMMIT. ADOPT IT AS THE FIRST statement of any
-// transaction that will AppendEvent when the project id is already known.
+// journal appends, holding it to COMMIT. Take it before any project or
+// repository row lock in a transaction that will AppendEvent. A fenced worker
+// write (and anything that races one, such as transferControl) locks its turn
+// row first and the journal second; the orchestrator answer path locks the
+// permission row first. Keep that order: turn or permission row, journal,
+// then project and repository rows (ADR-0095 note 13 for the journal before
+// project/repository rows; TestTransferControlTurnLockOrder and
+// TestOrchestratorAnswerLockOrder for the turn and permission rows first).
 //
 // The lock is re-acquired inside AppendEvent, so callers that forget are still
 // ordered; acquiring it early additionally keeps the commit order of a

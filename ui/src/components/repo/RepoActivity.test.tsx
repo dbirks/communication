@@ -98,3 +98,42 @@ describe("the repo feed's chat rows never name the chat's repository", () => {
     expect(row.textContent).not.toContain(chat.title);
   });
 });
+
+/**
+ * ADR-0095: the repo page's ACTIVITY feed reads the same repository-scoped
+ * conversation list as the lane cards, and that list carries the project's
+ * orchestrator session. The orchestrator is the chats pin (ChatList), never an
+ * ordinary THREAD row in the feed — the same one-line filter RepoLanes applies.
+ */
+describe("the repo feed carries no orchestrator session (ADR-0095)", () => {
+  const chat: ConversationSummary = {
+    ...conversationSummaryFixture,
+    id: "01a19c03-0000-7000-8000-0000000000d3",
+    title: "Move the billing service",
+    updated_at: "2026-10-14T18:05:00Z",
+  };
+  const orchestrator: ConversationSummary = {
+    ...conversationSummaryFixture,
+    id: "01a19c04-0000-7000-8000-0000000000d4",
+    title: "Project orchestrator",
+    kind: "orchestrator",
+    updated_at: "2026-10-14T18:10:00Z",
+  };
+
+  it("buildActivityRows drops the orchestrator conversation and keeps the real thread", () => {
+    const rows = buildActivityRows([], [orchestrator, chat]);
+    expect(rows.map((row) => row.conversation?.id)).toEqual([chat.id]);
+  });
+
+  it("draws no THREAD row for an orchestrator session", () => {
+    renderFeed(buildActivityRows([], [orchestrator, chat]));
+    expect(screen.queryByTestId(`repo-chat-row-${testidOf(orchestrator.id)}`)).toBeNull();
+    expect(screen.getByTestId(`repo-chat-row-${testidOf(chat.id)}`)).toBeTruthy();
+  });
+
+  it("an orchestrator-only repository answers with the empty state, not a lone pin row", () => {
+    renderFeed(buildActivityRows([], [orchestrator]));
+    expect(screen.getByTestId("repo-activity-empty")).toBeTruthy();
+    expect(screen.queryByTestId(`repo-chat-row-${testidOf(orchestrator.id)}`)).toBeNull();
+  });
+});

@@ -1024,7 +1024,7 @@ chat_turn_phase || record "chat turn proof (ADR-0092)" FAIL "the phase stopped e
 # ADR-0095: the project orchestrator. The same project gets the pi profile as
 # its orchestrator and the repository `routine` answers; the orchestrator's
 # first prompt carries the stub's KIND-ORCH marker, so the stub makes pi run
-# `communication sessions list --json` through its bash tool and then echoes
+# `communication sessions --json list` through its bash tool and then echoes
 # the output as `kind-orch-ok <output>`. Passing proves, end to end: the
 # session-lived token file, the CLI on the agent's PATH, the
 # COMMUNICATION_ORCHESTRATOR_URL env, the sandbox egress to serve, the

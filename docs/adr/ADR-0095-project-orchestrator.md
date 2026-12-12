@@ -432,8 +432,9 @@ plan. This section replaces anything it contradicts above.
       clamped before it is multiplied (an overflow ended a wait at once), non-positive stays 422; `read` reports
       `truncated` at the 20-page cap and when its probe fails; every refusal to reach a session or prompt (an id
       outside the orchestrator's scope, a malformed id, a refused answer) writes an audit row against the token's own
-      project, never the requested id's project, under the route's action; an unknown repository name in a list
-      filter or a start request is input, answered 404 without a denial row.
+      project, never the requested id's project, under the route's action; an unknown repository name is input,
+      never a denial row: a list filter answers 404, a start request 422 (the store's validation error, as on the
+      browser route). Project-scoped refusals (open, project, list, start) are audited against the project.
     - UI: the "sent by the orchestrator" mark comes from the `conversation.message.user` frame (only the value
       `orchestrator` is taken from it), so it survives the turn's end, in the transcript and the attempt dock;
       orchestrator chats are left out of the command palette, starter pills, repository lanes, happening-now, new
@@ -442,13 +443,24 @@ plan. This section replaces anything it contradicts above.
     - Output previews: a status-only terminal update no longer consumes the one tail; an incremental stream's next
       piece drops its first line when the previous update dropped a partial line, and an update with no output
       keeps that state; a tail cut that lands on a line boundary keeps the whole line. Known limits: the FIRST incremental
-      piece that happens to begin with the whole previous text reads as cumulative; a final update whose output
-      ends mid-line keeps that line, since nothing follows it (a secret the agent printed only in part, which the
-      original head-only pipeline also showed).
+      piece that happens to begin with the whole previous text reads as cumulative. A final update drops its
+      unterminated last line when the call was already in progress or cut (nothing would return it whole), and
+      such an update latches the call even when all of its text was dropped; only a plain uncut, unstreamed final
+      output keeps a last line without "\n" (an `ok`), so a tool killed in the middle of printing a secret can
+      still show that partial line, as the original head-only pipeline did. The edge's head is a fixed prefix
+      (max/4 less one byte) so the cumulative updates of one call keep the same head, and a cut head that is a
+      prefix of the previous whole text still reads as cumulative.
     - Decided, no code change: codex-acp wraps commands in `bash -lc`, and the title shows the inner command. A
       login shell reads profile files from `$HOME`, but writing them needs a non-routine prompt or repository code
       a routine command already runs (the accepted "routine is not safe" residual above), so it adds no
       capability; marking every `bash -lc` unverified would make no Codex prompt routine.
+    - Second fleet on 7ca80be (ten pi workers, then pi reviews of each fix): take-control now locks the turn row
+      before the journal (it could deadlock against a worker write; TestTransferControlTurnLockOrder); the
+      repository Activity feed hides orchestrator sessions; a launch whose token was revoked before it connected
+      fails instead of linking a dead token; the 00041 trigger function is SECURITY DEFINER with a fixed
+      search_path, refuses any table but `acp_session_bindings`, and is not executable by PUBLIC; a page-cap probe
+      that finds access gone refuses like a page read; project-scoped bearer refusals write audit rows; any title
+      mentioning "redacted" is never routine.
     - Kept: a cut title's kept note can be agent text shaped like a note (display only; the gate still refuses);
       a dropped partial line may give an empty preview marked truncated (accurate).
 

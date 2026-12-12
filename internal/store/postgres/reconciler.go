@@ -688,9 +688,11 @@ const rcnUnboundTokenAge = time.Hour
 // the lost-session revoke each write revoked_at in the same statement as the
 // binding's end, but a crash between the two would otherwise leave the token
 // live; this sweep is the invariant's backstop. A binding that is deleted does
-// not need this sweep: migration 00041's BEFORE DELETE trigger revokes its
-// live tokens in the same transaction (a NOT EXISTS arm could never match —
-// the FK's ON DELETE SET NULL nulls binding_id before any sweep sees the row).
+// not need this sweep while migration 00041 is applied: its BEFORE DELETE
+// trigger revokes the binding's live tokens in the same transaction. (A NOT
+// EXISTS arm could never match, since the FK's ON DELETE SET NULL nulls
+// binding_id first; if the trigger is ever absent, the unbound-token sweep
+// below revokes such a token once it passes rcnUnboundTokenAge.)
 // Every stamp is the database's clock.
 func (r *Reconciler) revokeUnboundOrchestratorTokens(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, `

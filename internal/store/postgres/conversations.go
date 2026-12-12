@@ -2623,13 +2623,14 @@ func (s *CnvStore) transferControl(ctx context.Context, c Caller, conversationID
 		}
 		newVersion := version + 1
 
-		if err := LockEventJournal(ctx, tx, project, org); err != nil {
-			return err
-		}
-
-		// A takeover asks the running turn to stop; a return does not. The turn
-		// row is locked first so a worker terminalising it concurrently is either
-		// fully before or fully after this write.
+		// A takeover asks the running turn to stop; a return does not. Lock
+		// order: the turn row is locked BEFORE the project's journal advisory
+		// lock, matching every fenced worker write — trnCheckFence locks the
+		// turn row FOR UPDATE first, trnAppendTx takes the journal lock after.
+		// Taking the journal lock first inverted that pair and deadlocked
+		// (40P01) when a take-control raced a worker transcript append on the
+		// same turn; locking the turn first also makes a worker terminalising
+		// it concurrently land either fully before or fully after this write.
 		var turnID string
 		if !requireHolder {
 			active, err := cnvActiveTurnForUpdate(ctx, tx, conversationID)
@@ -2645,6 +2646,10 @@ func (s *CnvStore) transferControl(ctx context.Context, c Caller, conversationID
 				}
 				turnID = active.ID
 			}
+		}
+
+		if err := LockEventJournal(ctx, tx, project, org); err != nil {
+			return err
 		}
 
 		if _, err := AppendEvent(ctx, tx, events.New{
