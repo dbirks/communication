@@ -734,10 +734,7 @@ func (h *handle) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 		if u.ToolCallUpdate.Kind != nil {
 			kind = string(*u.ToolCallUpdate.Kind)
 		}
-		output := toolContentText(u.ToolCallUpdate.Content, maxToolPreviewBytes)
-		if output == "" {
-			output, _ = previewValue(u.ToolCallUpdate.RawOutput, maxToolPreviewBytes)
-		}
+		output := toolOutputText(u.ToolCallUpdate.Content, u.ToolCallUpdate.RawOutput, maxToolOutputBytes)
 		h.emit(domain.ConversationEvent{
 			Kind:       "tool_call_update",
 			ToolCallID: string(u.ToolCallUpdate.ToolCallId),

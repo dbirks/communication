@@ -351,7 +351,11 @@ plan. This section replaces anything it contradicts above.
       a repository environment puts zsh on PATH, and the classifier judges by bash's rules).
       Production proof on c2d5441: the orchestrator could not report go test's result because a tool output
       preview kept only its first 512 bytes (`go: downloading …` lines). Output previews now keep a quarter of the
-      budget from the start and the rest from the end, cut on UTF-8 boundaries; input previews are unchanged. Kept: files a repository's config points to (scripts mise.toml
+      budget from the start and the rest from the end, cut on UTF-8 boundaries; input previews are unchanged. A
+      fresh check found the ACP edge had already cut output to its first 2 KiB (so the tail was not the end) and
+      that a secret split by that cut escapes whole-value redaction: the edge now keeps both ends within 64 KiB,
+      the worker redacts that string before its 512-byte cut, and a split secret's fragments sit about 16 KiB from
+      either end, beyond the preview. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
