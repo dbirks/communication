@@ -457,7 +457,7 @@ plan. This section replaces anything it contradicts above.
     - Second fleet on 7ca80be (ten pi workers, then pi reviews of each fix): take-control now locks the turn row
       before the journal (it could deadlock against a worker write; TestTransferControlTurnLockOrder); the
       repository Activity feed hides orchestrator sessions; a launch whose token was revoked before it connected
-      fails instead of linking a dead token; the 00041 trigger function is SECURITY DEFINER with a fixed
+      fails instead of linking a dead token; migration 00042 makes the 00041 trigger function SECURITY DEFINER with a fixed
       search_path, refuses any table but `acp_session_bindings`, and is not executable by PUBLIC; a page-cap probe
       that finds access gone refuses like a page read; project-scoped bearer refusals write audit rows; any title
       mentioning "redacted" is never routine.
@@ -504,5 +504,6 @@ per project and owner, `permission_requests.decided_by_conversation_id` plus the
 decision CHECKs, and the `orchestrator_tokens` table storing only SHA-256) and `00039`
 (`conversation_turns.submitted_by_conversation_id` with the two-way honesty CHECK, `submitted_via` gaining
 `orchestrator`), then `00040` (token `binding_id`) and `00041` (that foreign key `ON DELETE SET NULL` plus the revoking trigger;
-Down drops the trigger and restores the plain key). Rollback: clear the profile id (no orchestrator starts), revoke all orchestrator tokens; the
+Down drops the trigger and restores the plain key), then `00042` (the trigger function SECURITY DEFINER, guarded to its
+table, not executable by PUBLIC; Down restores 00041's invoker function). Rollback: clear the profile id (no orchestrator starts), revoke all orchestrator tokens; the
 columns can stay.

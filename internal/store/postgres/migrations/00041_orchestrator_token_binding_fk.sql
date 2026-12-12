@@ -19,20 +19,12 @@ CREATE INDEX orchestrator_tokens_binding_id_all_idx ON orchestrator_tokens (bind
 -- +goose StatementBegin
 -- The tokens table lives in the bindings table's own schema: the body names it
 -- through TG_TABLE_SCHEMA, and the function's search_path is pg_catalog only,
--- so no schema on the deleting session's path can shadow it. SECURITY DEFINER
--- (the migration owner) so a role that may delete bindings needs no UPDATE
--- grant on orchestrator_tokens; the body refuses any other trigger table and
--- updates only orchestrator_tokens in that table's schema.
+-- so no schema on the deleting session's path can shadow it.
 CREATE FUNCTION orchestrator_tokens_revoke_on_binding_delete() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
+    LANGUAGE plpgsql SECURITY INVOKER
     SET search_path = pg_catalog
 AS $$
 BEGIN
-    -- A definer function: refuse to run for any table but the bindings table
-    -- (someone attaching it elsewhere must not borrow the owner's rights).
-    IF TG_TABLE_NAME OPERATOR(pg_catalog.<>) 'acp_session_bindings' THEN
-        RAISE EXCEPTION 'orchestrator_tokens_revoke_on_binding_delete fires only on acp_session_bindings';
-    END IF;
     EXECUTE format('UPDATE %I.orchestrator_tokens SET revoked_at = now() WHERE binding_id = $1 AND revoked_at IS NULL',
                    TG_TABLE_SCHEMA)
     USING OLD.id;
@@ -40,8 +32,6 @@ BEGIN
 END;
 $$;
 -- +goose StatementEnd
-
-REVOKE EXECUTE ON FUNCTION orchestrator_tokens_revoke_on_binding_delete() FROM PUBLIC;
 
 CREATE TRIGGER orchestrator_tokens_revoke_on_binding_delete_trigger
     BEFORE DELETE ON acp_session_bindings

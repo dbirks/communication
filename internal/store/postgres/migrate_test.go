@@ -372,7 +372,7 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // binding_id backs the FK's SET NULL action (00040's index is partial on live
 // rows and the FK action cannot use it), and the trigger function pins its
 // search_path at creation).
-const migHeadVersion = 41
+const migHeadVersion = 42
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.

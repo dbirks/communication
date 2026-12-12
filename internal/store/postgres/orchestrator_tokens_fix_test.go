@@ -259,7 +259,7 @@ func TestMigration00041BindingFKRollsBack(t *testing.T) {
 			// UPDATE, and the real token would stay live.
 			{"function search_path", `
 				SELECT count(*) FROM pg_proc WHERE proname = 'orchestrator_tokens_revoke_on_binding_delete'
-				  AND proconfig @> ARRAY['search_path=pg_catalog'] AND prosecdef`},
+				  AND proconfig @> ARRAY['search_path=pg_catalog']`},
 		}
 		for _, c := range checks {
 			var n int
@@ -272,14 +272,38 @@ func TestMigration00041BindingFKRollsBack(t *testing.T) {
 		}
 	}
 
-	// Head 41: deleting a binding cannot fail on a token that still names it.
+	// definer reports 00042's state: the function runs as its owner and PUBLIC
+	// may not execute it.
+	definer := func(want bool) {
+		t.Helper()
+		var secdef, publicExec bool
+		if err := db.QueryRowContext(ctx, `
+			SELECT prosecdef, has_function_privilege('public', oid, 'EXECUTE')
+			FROM pg_proc WHERE proname = 'orchestrator_tokens_revoke_on_binding_delete'`).Scan(&secdef, &publicExec); err != nil {
+			t.Fatalf("read trigger function: %v", err)
+		}
+		if secdef != want || publicExec == want {
+			t.Errorf("SECURITY DEFINER = %v, PUBLIC execute = %v; want definer %v", secdef, publicExec, want)
+		}
+	}
+
+	// Head: deleting a binding cannot fail on a token that still names it, and
+	// the trigger function is 00042's definer.
 	confdel("n")
 	exists(true)
+	definer(true)
 
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatalf("goose dialect: %v", err)
 	}
 	goose.SetBaseFS(migrationFS)
+	if err := goose.DownToContext(ctx, db, migrationsDir, 41); err != nil {
+		t.Fatalf("goose down to 41: %v", err)
+	}
+	// 00042 rolled back: 00041's invoker function, executable by PUBLIC.
+	confdel("n")
+	exists(true)
+	definer(false)
 	if err := goose.DownToContext(ctx, db, migrationsDir, 40); err != nil {
 		t.Fatalf("goose down to 40: %v", err)
 	}
@@ -293,4 +317,5 @@ func TestMigration00041BindingFKRollsBack(t *testing.T) {
 	}
 	confdel("n")
 	exists(true)
+	definer(true)
 }
