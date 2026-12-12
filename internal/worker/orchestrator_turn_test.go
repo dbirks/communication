@@ -246,3 +246,18 @@ func TestBoundedHeadTailKeepsResult(t *testing.T) {
 		t.Fatalf("cut split a rune or overran: %q", g)
 	}
 }
+
+// TestOutputPreviewTailOnlyWhenFinal: an in-progress update stays head-only
+// (a tail next to the next update's head could rebuild a split secret); the
+// final update keeps its end.
+func TestOutputPreviewTailOnlyWhenFinal(t *testing.T) {
+	out := strings.Repeat("a", 2000) + "RESULT"
+	if g := outputPreview(out, "in_progress", 512); strings.Contains(g, "RESULT") {
+		t.Fatalf("in-progress preview kept its end: %q", g)
+	}
+	for _, st := range []string{"completed", "failed"} {
+		if g := outputPreview(out, st, 512); !strings.HasSuffix(g, "RESULT") {
+			t.Fatalf("%s preview lost its end: %q", st, g)
+		}
+	}
+}

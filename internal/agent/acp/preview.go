@@ -3,6 +3,7 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/coder/acp-go-sdk"
 )
@@ -18,11 +19,12 @@ const maxToolPreviewBytes = 2048
 // maxToolOutputBytes bounds a tool update's output at the edge. Output keeps
 // both ends (a command's result is last, ADR-0095), and the worker redacts
 // secret values (whole-value matches) on this string before it cuts its own
-// 512-byte head/tail preview. A secret split by this cut sits at least a
-// quarter of this budget (about 16 KiB) from either end, far beyond what the
-// worker's preview keeps, so a fragment the redactor cannot match never
-// reaches the journal. Keep this budget far above the worker's preview.
-const maxToolOutputBytes = 64 << 10
+// 512-byte head/tail preview. A secret split by this cut sits about a quarter
+// of this budget (4 KiB) from either end, far beyond what the worker's preview
+// keeps, so a fragment the redactor cannot match never reaches the journal.
+// Keep this budget far above the worker's preview; it also bounds what the
+// normalized stream's buffered channel can hold.
+const maxToolOutputBytes = 16 << 10
 
 // previewValue renders any JSON-ish tool input/output as a bounded one-line
 // string. truncated is true when bytes were dropped.
@@ -85,14 +87,15 @@ func truncateHeadTailUTF8(s string, max int) string {
 // text block (or, when there is none, rawOutput), bounded to max bytes with
 // both ends kept.
 func toolOutputText(blocks []acp.ToolCallContent, raw any, max int) string {
-	out := ""
+	var sb strings.Builder // linear: an update may carry thousands of blocks
 	for _, b := range blocks {
 		if b.Content != nil && b.Content.Content.Text != nil {
-			out += b.Content.Content.Text.Text
+			sb.WriteString(b.Content.Content.Text.Text)
 		} else if b.Diff != nil {
-			out += fmt.Sprintf("diff %s (+%d bytes)", b.Diff.Path, len(b.Diff.NewText))
+			fmt.Fprintf(&sb, "diff %s (+%d bytes)", b.Diff.Path, len(b.Diff.NewText))
 		}
 	}
+	out := sb.String()
 	if out == "" && raw != nil {
 		switch t := raw.(type) {
 		case string:

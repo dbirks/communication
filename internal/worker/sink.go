@@ -325,7 +325,7 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 				ToolCallID:     ev.ToolCallID,
 				Status:         orDefault(ev.ToolStatus, "in_progress"),
 				Title:          bounded(s.redact(ev.Text), 200),
-				OutputPreview:  boundedHeadTail(output, s.w.cfg.MaxPreviewBytes),
+				OutputPreview:  outputPreview(output, ev.ToolStatus, s.w.cfg.MaxPreviewBytes),
 				Truncated:      len(output) > s.w.cfg.MaxPreviewBytes,
 				UpdateSeq:      n,
 			},

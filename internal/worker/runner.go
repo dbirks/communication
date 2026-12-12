@@ -680,6 +680,18 @@ func bounded(s string, max int) string {
 	return s[:max] + "…"
 }
 
+// outputPreview is a tool update's journaled output. Only the final update
+// (completed or failed) keeps its end: each update is redacted on its own, so
+// an in-progress update's tail next to the following update's head could
+// rebuild a secret split across the two (the UI joins update previews), and a
+// head-only cut keeps that exposure where it was before ADR-0095.
+func outputPreview(output, status string, max int) string {
+	if status == "completed" || status == "failed" {
+		return boundedHeadTail(output, max)
+	}
+	return bounded(output, max)
+}
+
 // boundedHeadTail bounds a tool's output preview to max bytes but keeps its
 // end: a command's result (go test's ok/FAIL lines, an exit status) is last,
 // so a head-only cut hid exactly what a reader (the orchestrator, ADR-0095)

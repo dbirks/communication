@@ -27,7 +27,7 @@ func TestToolOutputTextKeepsEnd(t *testing.T) {
 
 // TestToolOutputCutFragmentsStayFarFromEnds: a secret split by the edge cut
 // leaves fragments the worker's whole-value redactor cannot match; they must
-// sit about 16 KiB from both ends (checked as at least 8 KiB), far beyond any
+// sit about 4 KiB from both ends (checked as at least 2 KiB), far beyond any
 // 512-byte worker preview.
 func TestToolOutputCutFragmentsStayFarFromEnds(t *testing.T) {
 	secret := "S3CRETVALUE0123456789"
@@ -41,8 +41,8 @@ func TestToolOutputCutFragmentsStayFarFromEnds(t *testing.T) {
 	got := truncateHeadTailUTF8(string(b), maxToolOutputBytes)
 	for _, frag := range []string{secret[:5], secret[5:]} {
 		for i := strings.Index(got, frag); i >= 0; {
-			if i < 8<<10 || len(got)-i < 8<<10 {
-				t.Fatalf("fragment %q at %d of %d is within 8 KiB of an end", frag, i, len(got))
+			if i < 2<<10 || len(got)-i < 2<<10 {
+				t.Fatalf("fragment %q at %d of %d is within 2 KiB of an end", frag, i, len(got))
 			}
 			j := strings.Index(got[i+1:], frag)
 			if j < 0 {
