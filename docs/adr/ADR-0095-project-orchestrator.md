@@ -285,6 +285,13 @@ plan. This section replaces anything it contradicts above.
       a codex execute prompt with a string command now carries "(codex-acp may have removed the shell that
       runs this)" and is never routine, until the adapter passes the full command. `workdir` is checked like
       `cwd`, and a `cmd` member keeps the adapter's title.
+    - Twentieth review, second half: an orchestrator token names the binding it was minted for (migration
+      00040, `orchestrator_tokens.binding_id`). Recording an orchestrator session's binding revokes every other
+      live token of the conversation (a session lost with a worker that restarted under the same id before a
+      reconciler pass, or whose drain timed out) and links the new token; the reconciler revokes the token
+      linked to the binding it disconnects (replacing the time comparison, which mixed the worker's and the
+      database's clocks). Permission option labels are masked like titles. Kept: token mint and revoke write
+      no audit event of their own; the session connect/disconnect events and the token rows record them.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

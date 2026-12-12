@@ -358,7 +358,12 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // and nothing about an untouched repository changes. The worker reads it on
 // its turn repository read and hands it to the environment preparation,
 // where 'none' refuses the declaration files outright.).
-const migHeadVersion = 39
+// Head bump for 00038/00039 (ADR-0095: the project orchestrator and its
+// turns) and 00040 (ADR-0095: orchestrator_tokens.binding_id, a nullable uuid
+// REFERENCES acp_session_bindings (id) naming the session a token was minted
+// for, so whoever closes that binding revokes exactly that token; a partial
+// index on live linked tokens serves the reconciler's revoke).
+const migHeadVersion = 40
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.

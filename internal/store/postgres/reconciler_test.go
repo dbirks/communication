@@ -618,24 +618,23 @@ func TestReconcilerShutdownIsNotAFailingPass(t *testing.T) {
 
 // TestReconcilerRevokesLostOrchestratorToken: an orchestrator session lost
 // with its worker never ran its own revoke; the reconciler revokes the token
-// minted for it, and leaves a token minted after the binding connected (a
-// newer session's) alone.
+// linked to the binding it disconnects and leaves any other token alone.
 func TestReconcilerRevokesLostOrchestratorToken(t *testing.T) {
 	f := cnvSetup(t)
 	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
 	f.exec(t, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orch.ID)
 	ctx := f.ctx()
-	insert := func(created string) string {
+	binding := f.cnvAttachBinding(t, orch.ID, f.worker, "acp-orch-lost", "")
+	insert := func(link any) string {
 		var id string
 		f.queryRow(t, `
-			INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
-			VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid, `+created+`, now() + interval '1 hour')
-			RETURNING id::text`, f.project, orch.ID, f.alice).into(t, &id)
+			INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at, binding_id)
+			VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid, now(), now() + interval '1 hour', $4::uuid)
+			RETURNING id::text`, f.project, orch.ID, f.alice, link).into(t, &id)
 		return id
 	}
-	before := insert("now() - interval '1 minute'")
-	f.cnvAttachBinding(t, orch.ID, f.worker, "acp-orch-lost", "")
-	after := insert("now() + interval '1 minute'")
+	linked := insert(binding)
+	other := insert(nil)
 	t.Cleanup(func() {
 		_, _ = f.pool.Exec(context.Background(), `DELETE FROM orchestrator_tokens WHERE conversation_id = $1::uuid`, orch.ID)
 	})
@@ -645,10 +644,10 @@ func TestReconcilerRevokesLostOrchestratorToken(t *testing.T) {
 	if _, err := r.Pass(ctx); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	var revokedBefore, revokedAfter bool
-	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, before).into(t, &revokedBefore)
-	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, after).into(t, &revokedAfter)
-	if !revokedBefore || revokedAfter {
-		t.Errorf("revoked: lost session's token=%v (want true), newer token=%v (want false)", revokedBefore, revokedAfter)
+	var linkedRevoked, otherRevoked bool
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, linked).into(t, &linkedRevoked)
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, other).into(t, &otherRevoked)
+	if !linkedRevoked || otherRevoked {
+		t.Errorf("revoked: lost session's token=%v (want true), other token=%v (want false)", linkedRevoked, otherRevoked)
 	}
 }

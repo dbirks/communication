@@ -915,6 +915,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		}
 	}
 	info := sess.Info()
+	info.OrchestratorTokenID = orchFiles.TokenID
 
 	bindingID, closedPrior, err := l.store.RecordBinding(ctx, c, info)
 	if err != nil {

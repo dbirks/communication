@@ -457,7 +457,7 @@ func (rt *runningTurn) decidePermission(ctx context.Context, p domain.Permission
 	c := rt.claim
 	options := make([]events.PermissionOption, 0, len(p.Options))
 	for _, o := range p.Options {
-		options = append(options, events.PermissionOption{OptionID: o.OptionID, Label: o.Label, Kind: o.Kind})
+		options = append(options, events.PermissionOption{OptionID: o.OptionID, Label: rt.redactTitle(o.Label), Kind: o.Kind})
 	}
 	deadline := l.now().Add(l.cfg.PermissionTTL)
 	requestID, err := l.store.OpenPermission(ctx, c, PermissionOpen{

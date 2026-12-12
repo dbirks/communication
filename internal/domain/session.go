@@ -96,6 +96,9 @@ type SessionInfo struct {
 	// ModeID is the prompting mode the session was switched to, "" when none
 	// was requested.
 	ModeID string
+	// OrchestratorTokenID is the ADR-0095 token minted for this session, ""
+	// for any other conversation. Recording the binding links the two.
+	OrchestratorTokenID string
 }
 
 // AgentSession is a live agent conversation plus its observed handshake. It

@@ -688,14 +688,37 @@ func (s *TurnStore) RecordBinding(ctx context.Context, c worker.Claim, sess doma
 			return fmt.Errorf("postgres: close stale bindings: %w", err)
 		}
 		origin := orDefaultStr(sess.Origin, events.SessionOriginNew)
-		return tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO acp_session_bindings
 				(conversation_id, worker_id, acp_session_id, protocol_version, agent_capabilities,
 				 launcher_id, launcher_version, session_origin, agent_profile_id)
 			VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9)
 			RETURNING id::text`,
 			c.ConversationID, c.WorkerID, sess.ACPSessionID, sess.ProtocolVersion, caps,
-			sess.LauncherID, sess.LauncherVersion, origin, cnvNullParam(c.AgentProfileID)).Scan(&id)
+			sess.LauncherID, sess.LauncherVersion, origin, cnvNullParam(c.AgentProfileID)).Scan(&id); err != nil {
+			return err
+		}
+		if sess.OrchestratorTokenID == "" {
+			return nil
+		}
+		// ADR-0095: this session replaces every earlier one of the
+		// orchestrator, including any lost with its worker before a
+		// reconciler pass saw it: their tokens end here. This session's
+		// token is linked to its binding, so whoever closes the binding
+		// later revokes exactly it.
+		if _, err := tx.Exec(ctx, `
+			UPDATE orchestrator_tokens SET revoked_at = now()
+			WHERE conversation_id = $1 AND id <> $2::uuid AND revoked_at IS NULL`,
+			c.ConversationID, sess.OrchestratorTokenID); err != nil {
+			return fmt.Errorf("postgres: revoke replaced orchestrator tokens: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE orchestrator_tokens SET binding_id = $1::uuid
+			WHERE id = $2::uuid AND conversation_id = $3`,
+			id, sess.OrchestratorTokenID, c.ConversationID); err != nil {
+			return fmt.Errorf("postgres: link orchestrator token: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return "", nil, err
