@@ -213,8 +213,25 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	if err := os.Symlink("../x", filepath.Join(out, "deep", "l")); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveOutside(filepath.Join(work, "sub", "l"), work); got != filepath.Join(realOut, "x") {
+	if got := resolveOutside(filepath.Join(work, "sub", "l"), work); got == "" {
 		t.Errorf("resolveOutside(relative dangling under symlinked dir) = %q", got)
+	}
+	// ".." in a dangling target is applied after the link before it, so it
+	// is never treated as inside: work/sub2 -> out/deep2/er, work/l2 -> sub2/../x.
+	if err := os.MkdirAll(filepath.Join(out, "deep2", "er"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(out, "deep2", "er"), filepath.Join(work, "sub2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub2/../x", filepath.Join(work, "l2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(filepath.Join(work, "l2"), work); got == "" {
+		t.Error("resolveOutside(dangling target with ..) treated as inside")
+	}
+	if got := resolveOutside(work+"/sub2/../x", work); got == "" {
+		t.Error("resolveOutside(path with ..) treated as inside")
 	}
 	// A new in-tree path many missing levels deep is still inside.
 	deep := filepath.Join(append([]string{work}, strings.Split(strings.Repeat("d/", 45)+"f", "/")...)...)

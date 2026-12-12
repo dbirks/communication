@@ -318,7 +318,9 @@ plan. This section replaces anything it contradicts above.
       not created yet) is followed by hand so a write through it to elsewhere is named by where it lands;
       `.yarn/` and `.devenv/` are sensitive. A follow-up check of that fix found a relative dangling target read
       from the link's lexical directory (a regression under a symlinked directory); it is now read from the
-      real directory, link hops are counted apart from missing parents, and an unreadable path is never inside. Kept: files a repository's config points to (scripts mise.toml
+      real directory, link hops are counted apart from missing parents, and an unreadable path is never inside. A second check found `..` in a
+      dangling target cleaned as text before the link ahead of it was followed; a `..` element in the path or in
+      any link target now means outside (the classifier refuses `..` in titles anyway). Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the

@@ -1098,6 +1098,11 @@ func resolveOutside(path, workDir string) string {
 	if err != nil {
 		return ""
 	}
+	// filepath.Clean applies ".." before symlinks are followed; the kernel
+	// follows them first. A ".." element anywhere is never treated as inside.
+	if hasDotDot(path) {
+		return path
+	}
 	p, rest := filepath.Clean(path), ""
 	links := 0
 	for {
@@ -1115,7 +1120,7 @@ func resolveOutside(path, workDir string) string {
 					return path // a link loop: never treated as inside
 				}
 				target, err := os.Readlink(p)
-				if err != nil {
+				if err != nil || hasDotDot(target) {
 					return path
 				}
 				if !filepath.IsAbs(target) {
@@ -1143,4 +1148,14 @@ func resolveOutside(path, workDir string) string {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
+}
+
+// hasDotDot reports a ".." path element.
+func hasDotDot(p string) bool {
+	for _, e := range strings.Split(filepath.ToSlash(p), "/") {
+		if e == ".." {
+			return true
+		}
+	}
+	return false
 }
