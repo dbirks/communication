@@ -30,16 +30,22 @@ import (
 //     correlation rule) and, for these types, the attempt's conversation_id
 //     (run_journal.go's attemptConversationTx reads it from the attempt row, so
 //     an executor cannot name a conversation the claim did not stamp);
-//   - redaction is already applied: executeAttempt rebinds `sink` to
-//     redactingAttemptSink at step 4, before this sink is built, so the
-//     materializer's black box covers these payloads exactly as it covers every
-//     other attempt row. A second hook here would redact twice, so this writer
-//     deliberately carries none.
+//   - redaction: executeAttempt rebinds `sink` to redactingAttemptSink at
+//     step 4, before this sink is built, and that wrapper redacts every
+//     payload. This writer also carries the same redactor, because the sink
+//     cuts tool output previews (keeping both ends, ADR-0095) and a secret
+//     split by that cut no longer matches as a whole value afterwards: the
+//     redactor must see the uncut text first. Redacting twice is harmless.
 func (a *AgentTurn) attemptTranscript(ctx context.Context, c AttemptClaim, conv AttemptConversation, sink AttemptSink) *turnSink {
+	var redact func(string) (string, int)
+	if r, ok := sink.(redactingAttemptSink); ok {
+		redact = r.redact
+	}
 	return &turnSink{
 		w: sinkWriter{
-			cfg:   a.transcriptCfg(),
-			clock: a.sinkClock(),
+			cfg:    a.transcriptCfg(),
+			clock:  a.sinkClock(),
+			redact: redact,
 			write: func(ctx context.Context, ev TurnEvent) error {
 				return sink.AppendEvent(ctx, AttemptEvent{
 					Type: ev.Type, ActorKind: ev.ActorKind, ActorID: ev.ActorID, Payload: ev.Payload,

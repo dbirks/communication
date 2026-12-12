@@ -361,7 +361,9 @@ plan. This section replaces anything it contradicts above.
       head-only, as before. A third check found an adapter that sends updates after a terminal one could still
       rebuild such a secret: only a tool call's first completed or failed update keeps its tail, and later
       updates for that call journal no output (truncated true). Residual nit: an adapter that sends its final
-      content with no status and then a status-only completed update shows no tail (head-only, as before). Kept: files a repository's config points to (scripts mise.toml
+      content with no status and then a status-only completed update shows no tail (head-only, as before). A
+      fourth check found the pipeline attempt sink redacted only after the cut (its wrapper redacts journaled
+      payloads): the attempt transcript now carries the same redactor, so the uncut text is redacted first. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the

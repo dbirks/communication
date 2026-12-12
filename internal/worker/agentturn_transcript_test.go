@@ -227,6 +227,46 @@ func TestAgentTurnAttemptTranscriptIsRedacted(t *testing.T) {
 	}
 }
 
+// TestAgentTurnAttemptToolTailRedactedBeforeCut: a completed tool output keeps
+// both ends in its preview (ADR-0095), and the attempt path must redact before
+// that cut — a secret straddling the head cut would otherwise leave a fragment
+// the whole-value redactor no longer matches.
+func TestAgentTurnAttemptToolTailRedactedBeforeCut(t *testing.T) {
+	const secret = "S3cr3tV4lu3-ABCDEFGH-012345678"
+	f := newAgentTurnFixture(t, domain.EnforceDisabled)
+	f.turn.Transcript.IdleFlush = time.Hour
+	f.turn.Quiesce = time.Millisecond
+	f.turn.Secrets = &transcriptSecrets{value: secret}
+	// The head keeps (512-5)/4 = 126 bytes: the secret straddles that cut, and a
+	// second copy straddles the tail cut (381 bytes before the end).
+	out := strings.Repeat("a", 110) + secret + strings.Repeat("b", 3000) + secret + strings.Repeat("c", 370) + "RESULT"
+	sess := newAgentSessionStub(domain.SessionInfo{})
+	sess.promptFn = func(context.Context, *agentSessionStub, string) (domain.StopReason, error) {
+		sess.eventsCh <- domain.ConversationEvent{Kind: "tool_call", ToolCallID: "tc-1",
+			Text: "go test ./...", ToolKind: "execute", ToolStatus: "pending"}
+		sess.eventsCh <- domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "tc-1",
+			ToolStatus: "completed", Output: out}
+		sess.eventsCh <- domain.ConversationEvent{Kind: "message_chunk", Text: `{"ok":true}`}
+		return domain.StopEndTurn, nil
+	}
+	f.spawn.queue(sess)
+	if _, err := f.turn.Execute(context.Background(), f.claim(agentCfg("work")), f.sink); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	raw, err := json.Marshal(f.sink.events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frag := range []string{secret[:12], secret[len(secret)-12:]} {
+		if strings.Contains(string(raw), frag) {
+			t.Fatalf("journal carries a fragment %q of the secret", frag)
+		}
+	}
+	if !strings.Contains(string(raw), "RESULT") {
+		t.Fatal("the completed preview lost the output's end")
+	}
+}
+
 func redactForTest(s string) string {
 	if len(s) > 400 {
 		return s[:400]
