@@ -653,9 +653,10 @@ func TestReconcilerRevokesLostOrchestratorToken(t *testing.T) {
 }
 
 // TestReconcilerRestartAndUnboundTokens: a worker that restarted under the
-// same id holds none of its earlier sessions, so their bindings are
-// disconnected and the linked token revoked; a token that never got a binding
-// is revoked once it is older than a launch can take.
+// same id holds none of its earlier agents, so the token linked to its old
+// binding is revoked, while the binding stays connected for an ordinary
+// resume (ADR-0016); a token that never got a binding is revoked once it is
+// older than a launch can take.
 func TestReconcilerRestartAndUnboundTokens(t *testing.T) {
 	f := cnvSetup(t)
 	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
@@ -684,8 +685,13 @@ func TestReconcilerRestartAndUnboundTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if res.SessionsDisconnected != 1 {
-		t.Errorf("disconnected %d sessions, want the restarted worker's 1", res.SessionsDisconnected)
+	if res.SessionsDisconnected != 0 {
+		t.Errorf("disconnected %d sessions, want 0: a restarted worker resumes its bindings", res.SessionsDisconnected)
+	}
+	var status string
+	f.queryRow(t, `SELECT status FROM acp_session_bindings WHERE id = $1::uuid`, binding).into(t, &status)
+	if status != "connected" {
+		t.Errorf("binding status = %s, want connected (resumable)", status)
 	}
 	for id, want := range map[string]bool{linked: true, unboundOld: true, unboundNew: false} {
 		var revoked bool

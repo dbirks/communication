@@ -434,11 +434,7 @@ const rcnStaleBindingsSQL = `
 	JOIN projects p ON p.id = c.project_id
 	WHERE b.status = 'connected'
 	  AND (w.status = 'offline'
-	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision)
-	       -- A worker that restarted under the same id (Register resets its
-	       -- heartbeat and started_at) holds none of its earlier process's
-	       -- sessions; both times are the database's clock.
-	       OR b.connected_at < w.started_at)
+	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision))
 	ORDER BY b.last_seen_at, b.id
 	LIMIT $2::int`
 
@@ -679,7 +675,22 @@ const rcnUnboundTokenAge = time.Hour
 // never recorded its binding (the worker died between mint and launch), so
 // none outlives its session by more than rcnUnboundTokenAge. created_at is
 // the minting worker's clock; skew is seconds against an hour's margin.
+//
+// It also revokes the token linked to a binding its worker no longer runs:
+// a worker that restarted under the same id (Register resets started_at)
+// holds none of its earlier process's agents. The binding itself stays
+// connected so an ordinary chat or attempt can still resume it (ADR-0016);
+// an orchestrator relaunch mints a new token anyway. Both times are the
+// database's clock.
 func (r *Reconciler) revokeUnboundOrchestratorTokens(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, `
+		UPDATE orchestrator_tokens t SET revoked_at = now()
+		FROM acp_session_bindings b
+		JOIN workers w ON w.id = b.worker_id
+		WHERE t.binding_id = b.id AND t.revoked_at IS NULL
+		  AND b.status = 'connected' AND b.connected_at < w.started_at`); err != nil {
+		return fmt.Errorf("postgres: revoke a restarted worker's orchestrator tokens: %w", err)
+	}
 	if _, err := conn.Exec(ctx, `
 		UPDATE orchestrator_tokens SET revoked_at = now()
 		WHERE binding_id IS NULL AND revoked_at IS NULL

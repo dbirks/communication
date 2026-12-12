@@ -302,6 +302,12 @@ plan. This section replaces anything it contradicts above.
       launch); closing a binding revokes its linked token in the same statement. Kept: a demoted owner's token
       is refused while demoted and works again if promoted back inside its TTL (the resolver comment now says
       so); a stream that repeats `cot_` several times before a token can show the token's last 8 characters.
+    - Twenty-second review: the restart rule no longer disconnects bindings (that broke ADR-0016's resume of
+      ordinary chats and attempts after a quick restart); the reconciler only revokes the orchestrator token
+      linked to a binding whose worker restarted under the same id, and an orchestrator relaunch mints anew.
+      Kept: the one-hour unbound sweep reads `created_at` from the minting worker's clock (a clock an hour slow
+      would only force a relaunch each turn); two launches racing for one conversation cannot happen while a
+      conversation runs one turn at a time.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,
