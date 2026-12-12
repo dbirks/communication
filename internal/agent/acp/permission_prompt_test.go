@@ -366,3 +366,23 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 		}
 	}
 }
+
+// TestPermissionPromptRelativeLocationAndDescription (eighth check): a
+// relative location is never routine, and Claude's command_description key
+// keeps a plain command routine.
+func TestPermissionPromptRelativeLocationAndDescription(t *testing.T) {
+	kind := acp.ToolKindEdit
+	title := "Write settings.local.json"
+	p := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind,
+		Locations: []acp.ToolCallLocation{{Path: "settings.local.json"}}}}, t.TempDir())
+	if domain.ClassifyPrompt(p.Kind, p.Title).Routine {
+		t.Errorf("relative location rated routine: %q", p.Title)
+	}
+	ek := acp.ToolKindExecute
+	cmd := "go test ./..."
+	p = permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &cmd, Kind: &ek,
+		RawInput: map[string]any{"command": cmd, "command_description": "Run the tests"}}}, t.TempDir())
+	if !domain.ClassifyPrompt(p.Kind, p.Title).Routine {
+		t.Errorf("go test with command_description not routine: %q", p.Title)
+	}
+}

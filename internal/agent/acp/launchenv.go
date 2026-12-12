@@ -172,6 +172,13 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 		// form wins, and having both means a workspace whose home was wiped
 		// still attributes commits rather than failing mid-turn.
 		"GIT_CONFIG_NOSYSTEM=1",
+		// ADR-0095: Claude Code otherwise keeps its shell's working directory
+		// between Bash calls and resolves relative file paths against it, so
+		// after `cd .claude` a prompt naming `settings.local.json` would not
+		// show where it writes. This returns the shell to the project after
+		// every command. Other agents ignore it; it is set before the secret
+		// and extra entries, which cannot override it.
+		"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1",
 	}
 	if !req.OmitHome {
 		out = append(out, "HOME="+home)

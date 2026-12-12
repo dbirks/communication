@@ -889,7 +889,7 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 		// bare command.
 		for k := range raw {
 			switch k {
-			case "command", "cwd", "workdir", "description", "timeout", "run_in_background", "url", "additionalPermissions":
+			case "command", "cwd", "workdir", "description", "command_description", "timeout", "run_in_background", "url", "additionalPermissions":
 			default:
 				wantsPerms = true
 			}
@@ -954,7 +954,15 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 	// path only inside free title text, where no split finds every linked
 	// name (`@lnk`, a name of nine words): it is never routine.
 	fileKind := p.Kind == "read" || p.Kind == "edit" || p.Kind == "delete" || p.Kind == "move" || p.Kind == "search"
-	if fileKind && len(params.ToolCall.Locations) == 0 {
+	relative := false
+	for _, l := range params.ToolCall.Locations {
+		relative = relative || !filepath.IsAbs(l.Path)
+	}
+	if fileKind && relative {
+		// A relative location is resolved by the agent against its own
+		// current directory, which need not be the session's.
+		p.Title = domain.MarkUnverified(p.Title, "a file location is relative")
+	} else if fileKind && len(params.ToolCall.Locations) == 0 {
 		p.Title = domain.MarkUnverified(p.Title, "the adapter names no file locations")
 	}
 	for _, o := range params.Options {
