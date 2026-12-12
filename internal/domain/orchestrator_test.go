@@ -334,6 +334,11 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "echo x | tee mise.test.lock", false},
 		{"edit", "Write mise.lock", false},
 		{"edit", "Write .cursorrules", false},
+		// Twenty-second fresh review: .miserc and go.work.
+		{"execute", "echo x | tee .miserc.toml", false},
+		{"edit", "Write .miserc.local.toml", false},
+		{"execute", "echo x | tee go.work", false},
+		{"edit", "Write go.mod", true},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

@@ -308,6 +308,9 @@ plan. This section replaces anything it contradicts above.
       Kept: the one-hour unbound sweep reads `created_at` from the minting worker's clock (a clock an hour slow
       would only force a relaunch each turn); two launches racing for one conversation cannot happen while a
       conversation runs one turn at a time.
+    - Twenty-second review, classifier half: `.miserc*.toml` (mise reads it before any mise.toml and it can
+      rename which files load as config) and `go.work`/`go.work.sum` (a `use` line points go test at code
+      elsewhere) are sensitive; a title's session directory is stripped only where it starts a path.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

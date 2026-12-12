@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -911,7 +912,10 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 		if workDir == "" {
 			return path
 		}
-		return strings.ReplaceAll(path, strings.TrimSuffix(filepath.Clean(workDir), "/")+"/", "")
+		// Only a prefix that starts a path is stripped: "W/..W/x" must not
+		// become "..x" (it is W/../W/x's sibling, a path elsewhere).
+		prefix := regexp.MustCompile(`(^|[\s'"=:(` + "`" + `])` + regexp.QuoteMeta(strings.TrimSuffix(filepath.Clean(workDir), "/")+"/"))
+		return prefix.ReplaceAllString(path, "${1}")
 	}
 	if p.Kind != "execute" {
 		p.Title = rel(p.Title)

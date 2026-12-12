@@ -170,3 +170,14 @@ func TestMarkStrippedShell(t *testing.T) {
 		t.Errorf("cmd member rated routine: %q", got)
 	}
 }
+
+// TestPermissionPromptRelOnlyLeadingPrefix: the session directory is stripped
+// only where it starts a path, so W/..W/x is not rewritten to ..x.
+func TestPermissionPromptRelOnlyLeadingPrefix(t *testing.T) {
+	kind := acp.ToolKindSearch
+	title := "grep key /w/repo/../w/repo/x"
+	got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind}}, "/w/repo").Title
+	if got != "grep key ../w/repo/x" {
+		t.Errorf("title = %q", got)
+	}
+}
