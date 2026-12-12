@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -1098,17 +1099,31 @@ func resolveOutside(path, workDir string) string {
 		return ""
 	}
 	p, rest := filepath.Clean(path), ""
-	for hops := 0; hops < 40; hops++ {
+	links := 0
+	for {
+		fi, lerr := os.Lstat(p)
+		if lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+			return path // unreadable: never treated as inside
+		}
 		// A dangling link (to a file not created yet) is followed by hand:
-		// EvalSymlinks fails on it, and its parent is inside the tree.
-		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// EvalSymlinks fails on it, and its parent is inside the tree. A
+		// relative target is read from the link's real directory, as the
+		// kernel does, not from its lexical one.
+		if lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 			if _, err := filepath.EvalSymlinks(p); err != nil {
+				if links++; links > 40 {
+					return path // a link loop: never treated as inside
+				}
 				target, err := os.Readlink(p)
 				if err != nil {
-					return p
+					return path
 				}
 				if !filepath.IsAbs(target) {
-					target = filepath.Join(filepath.Dir(p), target)
+					dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+					if err != nil {
+						return path
+					}
+					target = filepath.Join(dir, target)
 				}
 				p = filepath.Clean(target)
 				continue
@@ -1128,5 +1143,4 @@ func resolveOutside(path, workDir string) string {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
-	return path // a link loop: never treated as inside
 }

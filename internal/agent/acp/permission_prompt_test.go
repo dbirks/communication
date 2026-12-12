@@ -4,6 +4,7 @@ import (
 	"github.com/dbirks/communication/internal/domain"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -200,5 +201,24 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	}
 	if got := resolveOutside(inside, work); got != "" {
 		t.Errorf("resolveOutside(dangling inside) = %q", got)
+	}
+	// A relative dangling target under a symlinked directory is read from
+	// the link's real directory: work/sub -> out/deep, out/deep/l -> ../x.
+	if err := os.Mkdir(filepath.Join(out, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(out, "deep"), filepath.Join(work, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../x", filepath.Join(out, "deep", "l")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(filepath.Join(work, "sub", "l"), work); got != filepath.Join(realOut, "x") {
+		t.Errorf("resolveOutside(relative dangling under symlinked dir) = %q", got)
+	}
+	// A new in-tree path many missing levels deep is still inside.
+	deep := filepath.Join(append([]string{work}, strings.Split(strings.Repeat("d/", 45)+"f", "/")...)...)
+	if got := resolveOutside(deep, work); got != "" {
+		t.Errorf("resolveOutside(deep new path) = %q", got)
 	}
 }
