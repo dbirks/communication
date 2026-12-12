@@ -282,8 +282,8 @@ plan. This section replaces anything it contradicts above.
       stream filter mid-token; the worker drains its orchestrator and chat loops side by side.
     - Twentieth fresh review: codex-acp 2.6.0 strips whichever shell the model chose (`bash `, an optional
       `-lc`, any path), so its string command is not what runs (`bash make` runs an agent-written `./make`);
-      a codex execute prompt with a string command now carries "(codex-acp may have removed the shell that
-      runs this)" and is never routine, until the adapter passes the full command. `workdir` is checked like
+      a codex execute prompt with a string command now carries "(unverified: codex-acp may have removed the shell
+      that runs this)" and is never routine, until the adapter passes the full command. `workdir` is checked like
       `cwd`, and a `cmd` member keeps the adapter's title.
     - Twentieth review, second half: an orchestrator token names the binding it was minted for (migration
       00040, `orchestrator_tokens.binding_id`). Recording an orchestrator session's binding revokes every other
@@ -292,6 +292,10 @@ plan. This section replaces anything it contradicts above.
       linked to the binding it disconnects (replacing the time comparison, which mixed the worker's and the
       database's clocks). Permission option labels are masked like titles. Kept: token mint and revoke write
       no audit event of their own; the session connect/disconnect events and the token rows record them.
+    - Twenty-first fresh review: codex-acp 2.6.0 lists only a file change's source path, never its move target,
+      so a codex edit/move/delete prompt carries "(unverified: codex-acp does not name every path a change moves to)"
+      and is never routine (ClassifyPrompt refuses any title with an "(unverified: …)" note); `mise.lock` (any `mise*.lock`) and `.cursorrules` are sensitive. Kept: a search title's
+      symlinked operand is not resolved (no gain over the committed-symlink residual).
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

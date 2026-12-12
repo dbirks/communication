@@ -153,8 +153,8 @@ var neverRoutine = regexp.MustCompile(
 // blanket permission), git internals and hooks, credentials, the home
 // directory, and system trees.
 var sensitivePath = regexp.MustCompile(
-	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
-		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)*\.toml|\.tool-versions|rust-toolchain(\.toml)?|devbox\.(json|lock)|devenv(\.local)?\.(nix|ya?ml|lock)|flake\.lock|\.envrc)\b|(^|[\s/'"=:(])\.?devbox(\.d)?/|\.nix\b|(^|[\s/'"=:(])SKILL\.md\b|\.(agent|prompt|instructions|chatmode)\.md\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm|\.?venv)/|(^|[\s/'"=:(])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
+	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor[\w.-]*|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
+		`(?i)(^|[\s/'"=:(` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)*\.(toml|lock)|\.tool-versions|rust-toolchain(\.toml)?|devbox\.(json|lock)|devenv(\.local)?\.(nix|ya?ml|lock)|flake\.lock|\.envrc)\b|(^|[\s/'"=:(])\.?devbox(\.d)?/|\.nix\b|(^|[\s/'"=:(])SKILL\.md\b|\.(agent|prompt|instructions|chatmode)\.md\b|(^|[\s/'"=:(])(\.?mise|node_modules|apm_modules|\.apm|\.?venv)/|(^|[\s/'"=:(])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(])lefthook[\w.-]*|` +
 		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
@@ -183,7 +183,20 @@ func outsideTree(word string) bool {
 // know, an empty command, or any segment it cannot place is not routine.
 // kind is the ACP tool kind of the prompt; title is its title, which for
 // `execute` prompts is the command line and for file kinds names the path.
+// UnverifiedNote is how an adapter-specific gap is named in a prompt title:
+// the title does not show everything the tool call does, so ClassifyPrompt
+// never rates it routine whatever else it says.
+const UnverifiedNote = " (unverified: "
+
+// MarkUnverified appends an UnverifiedNote saying why to a title.
+func MarkUnverified(title, why string) string {
+	return strings.TrimSpace(title) + UnverifiedNote + why + ")"
+}
+
 func ClassifyPrompt(kind, title string) PromptClass {
+	if strings.Contains(title, UnverifiedNote) {
+		return PromptClass{Reason: "the title does not show everything this tool call does"}
+	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind != "execute" {
 		if !routinePromptKinds[kind] {

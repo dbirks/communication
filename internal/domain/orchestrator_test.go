@@ -329,6 +329,11 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "python -m pytest -q @args.txt", false},
 		{"execute", "git log '--format=%G?'", false},
 		{"execute", "git log --format=%h", true},
+		// Twenty-first fresh review: mise lockfiles and .cursorrules.
+		{"execute", "echo x | tee mise.lock", false},
+		{"execute", "echo x | tee mise.test.lock", false},
+		{"edit", "Write mise.lock", false},
+		{"edit", "Write .cursorrules", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

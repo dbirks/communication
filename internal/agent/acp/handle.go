@@ -954,8 +954,20 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 // model chose, so the string is not what runs (`bash make` runs ./make as a
 // script). Until the adapter passes the full command, such a title says so;
 // the parenthesis also keeps it from ever being rated routine.
+//
+// codex-acp 2.6.0 also lists only each file change's source path, never a
+// move target (`*** Move to:`), so its file prompts can change a path they
+// do not name; they carry a note too and are never routine.
 func markStrippedShell(p domain.PermissionPrompt, params acp.RequestPermissionRequest, launcherID string) domain.PermissionPrompt {
-	if launcherID != "codex" || p.Kind != "execute" {
+	if launcherID != "codex" {
+		return p
+	}
+	switch p.Kind {
+	case "edit", "move", "delete":
+		p.Title = domain.MarkUnverified(p.Title, "codex-acp does not name every path a change moves to")
+		return p
+	case "execute":
+	default:
 		return p
 	}
 	if raw, ok := params.ToolCall.RawInput.(map[string]any); ok {
@@ -963,7 +975,7 @@ func markStrippedShell(p domain.PermissionPrompt, params acp.RequestPermissionRe
 			return p // argv keeps its shell; rawInputCommand checks it.
 		}
 	}
-	p.Title = strings.TrimSpace(p.Title + " (codex-acp may have removed the shell that runs this)")
+	p.Title = domain.MarkUnverified(p.Title, "codex-acp may have removed the shell that runs this")
 	return p
 }
 

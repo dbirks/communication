@@ -149,6 +149,17 @@ func TestMarkStrippedShell(t *testing.T) {
 	if p := markStrippedShell(permissionPromptIn(req("make"), "/w/repo"), req("make"), "claude"); p.Title != "make" {
 		t.Errorf("claude title = %q", p.Title)
 	}
+	// A codex file change may move a file to a path its prompt never names.
+	ek := acp.ToolKindEdit
+	et := "Edit files"
+	ed := acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &et, Kind: &ek,
+		Locations: []acp.ToolCallLocation{{Path: "/w/repo/src/a.go"}}}}
+	if p := markStrippedShell(permissionPromptIn(ed, "/w/repo"), ed, "codex"); domain.ClassifyPrompt(p.Kind, p.Title).Routine {
+		t.Errorf("codex edit rated routine: %q", p.Title)
+	}
+	if p := markStrippedShell(permissionPromptIn(ed, "/w/repo"), ed, "claude"); !domain.ClassifyPrompt(p.Kind, p.Title).Routine {
+		t.Errorf("claude in-tree edit not routine: %q", p.Title)
+	}
 	// workdir is checked like cwd; a cmd member keeps the adapter's title.
 	wd := acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, RawInput: map[string]any{"command": "make", "workdir": "/tmp/elsewhere"}}}
 	if got := permissionPromptIn(wd, "/w/repo").Title; domain.ClassifyPrompt("execute", got).Routine {
