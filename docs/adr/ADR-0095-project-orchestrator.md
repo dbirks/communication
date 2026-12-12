@@ -273,6 +273,8 @@ plan. This section replaces anything it contradicts above.
       or digit among its first 16 characters (snake_case words stay readable); serve refuses (400) text,
       prompts and titles the orchestrator sends that carry a `cot_` token or 16+ characters of one; a stderr
       tail starting inside a token masks that leading run.
+    - Nineteenth fresh review: an argument starting with `@` is refused for every command (`pytest @args.txt`
+      read any option from the file), and `%G` in an argument is refused (git's signature formats run gpg).
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

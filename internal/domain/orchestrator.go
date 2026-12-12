@@ -294,6 +294,19 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		return PromptClass{Reason: "the command writes a file and runs a tool in one line, which is not routine"}
 	}
 	for _, words := range segs {
+		for _, w := range words[1:] {
+			// @file reads more arguments from a file (pytest, and argparse
+			// tools generally): options the allowlist never sees.
+			if strings.HasPrefix(w, "@") {
+				return PromptClass{Reason: "the argument " + w + " reads arguments from a file, which is not routine"}
+			}
+			// git's %G formats verify signatures by running gpg.
+			if strings.Contains(w, "%G") {
+				return PromptClass{Reason: "the format " + w + " runs gpg, which is not routine"}
+			}
+		}
+	}
+	for _, words := range segs {
 		head := words[0]
 		// An environment assignment can change what the command runs
 		// (GIT_EXTERNAL_DIFF=, LD_PRELOAD=, PATH=): never routine.

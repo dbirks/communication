@@ -324,6 +324,11 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "echo x | tee skills/x/SKILL.md", false},
 		{"edit", "Write prompts/review.prompt.md", false},
 		{"edit", "Write docs/guide.md", true},
+		// Nineteenth fresh review (2026-12-11): @file arguments; %G runs gpg.
+		{"execute", "pytest @args.txt", false},
+		{"execute", "python -m pytest -q @args.txt", false},
+		{"execute", "git log '--format=%G?'", false},
+		{"execute", "git log --format=%h", true},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
