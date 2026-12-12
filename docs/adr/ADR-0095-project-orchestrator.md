@@ -363,7 +363,12 @@ plan. This section replaces anything it contradicts above.
       updates for that call journal no output (truncated true). Residual nit: an adapter that sends its final
       content with no status and then a status-only completed update shows no tail (head-only, as before). A
       fourth check found the pipeline attempt sink redacted only after the cut (its wrapper redacts journaled
-      payloads): the attempt transcript now carries the same redactor, so the uncut text is redacted first. Kept: files a repository's config points to (scripts mise.toml
+      payloads): the attempt transcript now carries the same redactor, so the uncut text is redacted first. A
+      fifth check found no must-fix or should-fix; accepted residual: a single-line secret longer than about
+      12 KiB that ends a tool's output is split by the 16 KiB edge cut and its last ~380 bytes can show in the
+      completed preview (the old head-only pipeline showed none). Production proof on f3d1ad8 passed: the Pi
+      orchestrator started Claude Code in the communication repo, answered `go test ./...` allow-once, reported
+      its ok lines and left `git push --dry-run` for the user. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
