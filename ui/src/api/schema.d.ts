@@ -4915,7 +4915,7 @@ export interface components {
        * @description The cursor for the next read: pass it back as `?after=` to get only what happened since.
        */
       after: number;
-      /** @description True when the read's size cap (64 KiB of lines) cut the page short; `after` still resumes from the last line delivered. */
+      /** @description True when a read cap cut the page short: the size cap (64 KiB of lines) or the page cap (20 journal pages scanned with more left); `after` still resumes from the last line delivered. */
       truncated?: boolean;
     };
     /**
