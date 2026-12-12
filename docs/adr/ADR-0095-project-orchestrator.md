@@ -187,7 +187,8 @@ plan. This section replaces anything it contradicts above.
       titled `cd <cwd> && <command>` (codex-acp lets the model choose the cwd; `cd` is never routine), and a
       request that also asks for network access or additional permissions (`rawInput.url`,
       `additionalPermissions`) keeps the adapter's title with that request named. Note: codex-acp 2.6.0 strips
-      any `…/bash|sh|zsh -lc` prefix itself, so `trustedShells` applies only to adapters that send argv.
+      any `…/bash|sh|zsh -lc` prefix itself, so `trustedShells` applies only to adapters that send argv
+      (corrected in the twentieth round: the stripped string is not what runs, see below).
     - Tenth fresh review: `--` is accepted only by commands that read every later word as a path (git
       diff/log/show/add/restore, grep, rg, cat, ls, wc, cp, mv), and those words still pass every operand rule
       (`find -- . -exec`, `make -- GO=…` had skipped them); permission-prompt titles are masked for secrets and
@@ -279,6 +280,11 @@ plan. This section replaces anything it contradicts above.
       the orchestrator tokens minted up to that binding's connect time (the dead session never ran its own
       revoke; a newer session's token, minted later, is kept); a launcher retry line no longer resets the
       stream filter mid-token; the worker drains its orchestrator and chat loops side by side.
+    - Twentieth fresh review: codex-acp 2.6.0 strips whichever shell the model chose (`bash `, an optional
+      `-lc`, any path), so its string command is not what runs (`bash make` runs an agent-written `./make`);
+      a codex execute prompt with a string command now carries "(codex-acp may have removed the shell that
+      runs this)" and is never routine, until the adapter passes the full command. `workdir` is checked like
+      `cwd`, and a `cmd` member keeps the adapter's title.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -802,7 +802,7 @@ func (h *handle) RequestPermission(ctx context.Context, params acp.RequestPermis
 			case <-dctx.Done():
 			}
 		}()
-		choice, err := decider(dctx, permissionPromptIn(params, h.workDir))
+		choice, err := decider(dctx, markStrippedShell(permissionPromptIn(params, h.workDir), params, h.info.LauncherID))
 		if err != nil {
 			if h.logger != nil {
 				h.logger.Warn("acp: permission decider failed; answering cancelled",
@@ -885,7 +885,7 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 		// bare command.
 		for k := range raw {
 			switch k {
-			case "command", "cmd", "cwd", "workdir", "description", "timeout", "run_in_background", "url", "additionalPermissions":
+			case "command", "cwd", "workdir", "description", "timeout", "run_in_background", "url", "additionalPermissions":
 			default:
 				wantsPerms = true
 			}
@@ -898,8 +898,11 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 		}
 		// The agent may choose the command's working directory: when it is
 		// not the session's, the title says so (and `cd` is never routine).
-		if cwd, _ := raw["cwd"].(string); cwd != "" && filepath.Clean(cwd) != filepath.Clean(workDir) {
-			p.Title = "cd " + shellQuote(cwd) + " && " + p.Title
+		for _, key := range []string{"cwd", "workdir"} {
+			if cwd, _ := raw[key].(string); cwd != "" && filepath.Clean(cwd) != filepath.Clean(workDir) {
+				p.Title = "cd " + shellQuote(cwd) + " && " + p.Title
+				break
+			}
 		}
 	}
 	// File prompts name paths inside the session's directory relative to it,
@@ -946,6 +949,24 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 
 // rawInputCommand is the shell command in an execute tool call's rawInput
 // ({"command": "..."}, the shape claude-agent-acp and codex-acp send), or "".
+// markStrippedShell: codex-acp sends an execute command as a string after
+// stripping any leading shell (`bash `, `/any/path/sh -lc `), whichever the
+// model chose, so the string is not what runs (`bash make` runs ./make as a
+// script). Until the adapter passes the full command, such a title says so;
+// the parenthesis also keeps it from ever being rated routine.
+func markStrippedShell(p domain.PermissionPrompt, params acp.RequestPermissionRequest, launcherID string) domain.PermissionPrompt {
+	if launcherID != "codex" || p.Kind != "execute" {
+		return p
+	}
+	if raw, ok := params.ToolCall.RawInput.(map[string]any); ok {
+		if _, argv := raw["command"].([]any); argv {
+			return p // argv keeps its shell; rawInputCommand checks it.
+		}
+	}
+	p.Title = strings.TrimSpace(p.Title + " (codex-acp may have removed the shell that runs this)")
+	return p
+}
+
 func rawInputCommand(raw any) string {
 	m, ok := raw.(map[string]any)
 	if !ok {
