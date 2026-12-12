@@ -54,7 +54,10 @@ export function ProjectHeader({ project, active, onNewThread }: ProjectHeaderPro
   const [addingRepository, setAddingRepository] = useState(false);
   const flags: ProjectTabFlags = {
     needsYou: attention.pending ? null : attention.decisions.length + attention.stalled.length,
-    threads: conversations.data ? conversations.data.items.length : null,
+    // The orchestrator is pinned, not listed: it does not count as a thread.
+    threads: conversations.data
+      ? conversations.data.items.filter((c) => c.kind !== "orchestrator").length
+      : null,
     workflows: assignments.data ? assignments.data.assignments.length : null,
   };
   return (

@@ -13,6 +13,7 @@ import { STARTER_PILL_LIMIT, StarterPills } from "./StarterPills";
 import {
   conversationSummaryFixture,
   mockFetch,
+  otherUserId,
   projectFixture,
   type RouteStub,
 } from "../../test/fakes";
@@ -23,6 +24,30 @@ const projectId = projectFixture.id;
 
 function thread(id: string, title: string, updatedAt: string): ConversationSummary {
   return { ...conversationSummaryFixture, id, title, updated_at: updatedAt };
+}
+
+/** A project orchestrator session (ADR-0095) — here ANOTHER member's, the kind
+ * of row the project list carries and no ordinary list may offer. */
+function orchestratorThread(
+  id: string,
+  title: string,
+  updatedAt: string,
+  overrides: Partial<ConversationSummary> = {},
+): ConversationSummary {
+  return {
+    ...thread(id, title, updatedAt),
+    kind: "orchestrator",
+    created_by: otherUserId,
+    created_by_display_name: "Dana Observer",
+    control: {
+      kind: "human",
+      user_id: otherUserId,
+      display_name: "Dana Observer",
+      previous_user_id: null,
+      version: 1,
+    },
+    ...overrides,
+  };
 }
 
 function assignment(pipelineId: string, id: string, enabled = true): Assignment {
@@ -133,6 +158,45 @@ describe("StarterPills", () => {
     expect(pills[2].getAttribute("href")).toBe(
       `/p/${projectId}/factory/01987b20-0000-7000-8000-abcdef012345`,
     );
+  });
+
+  // ADR-0095: an orchestrator session is the project's chats pin, never a chat
+  // this row offers to resume — including another member's, which the project
+  // conversation list carries like any other row.
+  it("never offers to resume a project orchestrator, and spends no pill slot on it", async () => {
+    const { wrapper } = harness([
+      {
+        path: `/api/v1/projects/${projectId}/conversations`,
+        body: {
+          items: [
+            // Newest of all, so an unfixed filter puts it in the first slot.
+            orchestratorThread(
+              "01987b40-0000-7000-8000-0000000000o1",
+              "Project orchestrator",
+              "2026-11-12T10:00:00Z",
+            ),
+            thread("01987b30-0000-7000-8000-0000000000a2", "Newest story", "2026-11-09T10:00:00Z"),
+            thread("01987b30-0000-7000-8000-0000000000a3", "Middle story", "2026-11-05T10:00:00Z"),
+            thread("01987b30-0000-7000-8000-0000000000a1", "Older story", "2026-11-01T10:00:00Z"),
+          ],
+        },
+      },
+      { path: `/api/v1/projects/${projectId}/assignments`, body: { assignments: [] } },
+      { path: "/api/v1/pipelines", body: { pipelines: [] } },
+    ]);
+    render(<StarterPills projectId={projectId} />, { wrapper });
+
+    await screen.findByText("Newest story");
+    // The session's own id is on no pill, and its title is on no screen.
+    expect(
+      screen.queryByTestId(
+        `starter-pill-resume-${shortId("01987b40-0000-7000-8000-0000000000o1")}`,
+      ),
+    ).toBeNull();
+    expect(screen.queryByTitle("Resume Project orchestrator")).toBeNull();
+    // Skipping it costs no slot: the two newest ORDINARY chats fill the row.
+    const pills = screen.getAllByTestId(/^starter-pill-resume-/);
+    expect(pills.map((pill) => pill.textContent)).toEqual(["Newest story", "Middle story"]);
   });
 
   it("labels a pin the library no longer names by its short id, never an invented name", async () => {

@@ -166,15 +166,20 @@ export function ChatList({ scope, selectedId = "" }: ChatListProps) {
   }, [projectId, rows, projectItems]);
 
   // ADR-0095: the pin shows only in a single-project scope whose project has
-  // an orchestrator profile; the caller's own orchestrator conversation (when
-  // the list carries one) becomes the pin's link instead of a row.
+  // an orchestrator profile; the caller's own LIVE orchestrator conversation
+  // (when the list carries one) becomes the pin's link instead of a row. An
+  // archived one is not a live session: serve's own seek skips archived rows
+  // and opens (creates) a fresh session on the next POST, so the pin keeps
+  // offering open/create for it, exactly as when the list carries none.
   const pinProject = projectId
     ? (projectItems.find((project) => project.id === projectId) ?? null)
     : null;
   const orchestratorRow = projectId
     ? (list.items.find(
         (conversation) =>
-          conversation.kind === "orchestrator" && conversation.created_by === me.data?.id,
+          conversation.kind === "orchestrator" &&
+          conversation.status !== "archived" &&
+          conversation.created_by === me.data?.id,
       ) ?? null)
     : null;
 

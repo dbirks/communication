@@ -9,7 +9,13 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ReactNode } from "react";
 import { HAPPENING_NOW_MAX, HappeningNow, happeningRunStep } from "./HappeningNow";
-import { conversationFixture, mockFetch, projectFixture, type RouteStub } from "../../test/fakes";
+import {
+  conversationFixture,
+  mockFetch,
+  otherUserId,
+  projectFixture,
+  type RouteStub,
+} from "../../test/fakes";
 import type { CrossProjectRun } from "../board/columns";
 import { shortId } from "../../lib/format";
 
@@ -152,5 +158,48 @@ describe("HappeningNow", () => {
     expect(second.textContent).toContain("Thread 2");
     // No last line on the wire means no last line on the card — not a dash.
     expect(second.textContent).not.toContain("—");
+  });
+
+  it("keeps a project orchestrator out of the row, and spends no card on it", async () => {
+    // ADR-0095: an orchestrator session is the project's chats pin, never a
+    // chat happening now — and the project's conversation list carries even
+    // ANOTHER member's session, so an unfixed filter shows it as a card.
+    const orchId = "01987b40-0000-7000-8000-0000000000o1";
+    const orchestrator = {
+      ...conversationFixture,
+      id: orchId,
+      title: "Project orchestrator",
+      kind: "orchestrator" as const,
+      status: "active" as const,
+      has_active_turn: true,
+      created_by: otherUserId,
+      control: {
+        ...conversationFixture.control,
+        user_id: otherUserId,
+        display_name: "Dana Observer",
+      },
+      last_agent_line: "Reading the project's chats.",
+    };
+    const ordinary = {
+      ...conversationFixture,
+      id: "01987b30-0000-7000-8000-0000000000b1",
+      title: "Thread the reader can pick up",
+      status: "active" as const,
+      has_active_turn: true,
+    };
+    const { wrapper } = harness([
+      { path: "/api/v1/runs", body: { runs: [], next_cursor: null } },
+      {
+        path: `/api/v1/projects/${projectId}/conversations`,
+        body: { items: [orchestrator, ordinary] },
+      },
+    ]);
+    render(<HappeningNow projectId={projectId} />, { wrapper });
+
+    await screen.findByTestId(`happening-chat-${shortId(ordinary.id)}`);
+    expect(screen.queryByTestId(`happening-chat-${shortId(orchId)}`)).toBeNull();
+    expect(screen.queryByText("Project orchestrator")).toBeNull();
+    // Skipping the session costs no card: one card is on screen, the reader's.
+    expect(screen.getAllByTestId(/^happening-chat-/).length).toBe(1);
   });
 });

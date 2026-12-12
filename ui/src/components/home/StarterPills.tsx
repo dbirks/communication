@@ -50,6 +50,10 @@ export function StarterPills({ projectId }: StarterPillsProps) {
 
   const recent = byUpdatedDesc(conversations.data?.items ?? [])
     .filter((thread) => thread.status !== "archived")
+    // ADR-0095: an orchestrator session is never a chat to resume here — it is
+    // this project's chats pin (ChatList), and only of the READER's own. Same
+    // one-line filter every ordinary list of chats applies.
+    .filter((thread) => thread.kind !== "orchestrator")
     .slice(0, STARTER_PILL_LIMIT);
   const pinned = (assignments.data?.assignments ?? [])
     .filter((assignment) => assignment.enabled)

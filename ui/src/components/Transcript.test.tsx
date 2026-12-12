@@ -609,4 +609,17 @@ describe("PermissionCard orchestrator-decided copy (ADR-0095)", () => {
     expect(card).toContain("by Ada");
     expect(card).not.toContain("orchestrator");
   });
+
+  it("keeps the orchestrator testid off the line when the words have nothing to say", () => {
+    // The words need both an answered option and a decider; a decided frame
+    // missing either carries the kind but prints no orchestrator sentence, so
+    // it must not carry the testid that stands for that sentence (review nit).
+    const { container } = renderWith({
+      ...decidedItem("orchestrator"),
+      decisionOptionId: null,
+      decidedBy: null,
+    });
+    expect(screen.queryByTestId("permission-decided-orchestrator")).toBeNull();
+    expect(container.textContent).not.toContain("orchestrator");
+  });
 });

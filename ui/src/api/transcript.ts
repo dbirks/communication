@@ -30,11 +30,14 @@ import type {
  */
 export type TurnSubmittedVia = NonNullable<ConversationTurn["submitted_via"]>;
 
-/** The automation kinds spelled for a reader; `human` is deliberately absent. */
+/** The automation kinds spelled for a reader; `human` is deliberately absent.
+ * `orchestrator` is spelled the way the ADR-0095 mark spells it, so every
+ * surface reads "the orchestrator" — never the raw wire value. */
 const AUTOMATION_VIA_WORDS: Partial<Record<TurnSubmittedVia, string>> = {
   schedule: "schedule",
   issue_trigger: "issue trigger",
   child_run: "child run",
+  orchestrator: "the orchestrator",
 };
 
 /**
@@ -637,10 +640,13 @@ export function projectTranscript(
   nameOf: (userId: string) => string = fallbackName,
   /**
    * The `ConversationTurn` rows this surface holds (today: `getConversation`'s
-   * `active_turn`). A journal `conversation.message.user` frame carries only
-   * `submitted_by`, which since ADR-0062 is not always the person who typed —
-   * the turn row is what says whether it was. A turn no row names keeps the
-   * old rendering: an unknown origin is never guessed to be an automation.
+   * `active_turn`). `submitted_by` on a journal frame is not always the person
+   * who typed (ADR-0062), and the turn row is what says whether it was — except
+   * for an ADR-0095 orchestrator turn, where the frame itself carries
+   * `submitted_via` (and wins for the turn it describes: the row is served only
+   * for a non-terminal `active_turn`, so it is gone the moment the turn ends).
+   * A turn no row and no frame qualifies keeps the old rendering: an unknown
+   * origin is never guessed to be an automation.
    */
   turnRows: readonly ConversationTurn[] = [],
   /**
@@ -724,7 +730,18 @@ export function projectTranscript(
 
     switch (event.type) {
       case "conversation.message.user": {
-        const submittedVia = turnId ? viaByTurn.get(turnId) : undefined;
+        // ADR-0095 § 5: the frame itself carries `submitted_via` (and the
+        // `submitted_by` it was sent for) when the project orchestrator sent
+        // the prompt. The frame wins for the turn it describes: `active_turn`
+        // — the rows' source — is served only for a non-terminal turn, so a
+        // closed turn's row is gone and the mark must survive on the frame's
+        // own word.
+        // Only "orchestrator" is taken from the frame (the only value the
+        // frame carries); anything else falls back to the row, so an
+        // unexpected journal string is never echoed raw.
+        const frameVia = str(payload, "submitted_via");
+        const submittedVia: TurnSubmittedVia | undefined =
+          frameVia === "orchestrator" ? "orchestrator" : turnId ? viaByTurn.get(turnId) : undefined;
         push({
           kind: "user",
           id: event.event_id,

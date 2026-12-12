@@ -1202,6 +1202,22 @@ func (a *AgentTurn) cleanupSecrets(c AttemptClaim, m *Materialized, layout wsgit
 	}
 }
 
+// attemptTitle redacts a permission title BEFORE it is cut, like the chat
+// path (runningTurn.redactTitle): the sink's own redaction runs after the cut
+// and could neither match a secret split by the cut nor be kept from eating
+// the cut's unverified note. A title that lost a secret is marked unverified.
+func attemptTitle(sink AttemptSink, title string) string {
+	r, ok := sink.(redactingAttemptSink)
+	if !ok || r.redact == nil {
+		return title
+	}
+	out, n := r.redact(title)
+	if n > 0 {
+		out = domain.MarkUnverified(out, "a secret was redacted from the title")
+	}
+	return out
+}
+
 // redactingAttemptSink applies the materializer's black box to every payload an
 // attempt journals — an agent that `cat`s its own secret into its reply must not
 // put the value in the transcript (12-test-strategy case 12). The redaction runs
@@ -1536,7 +1552,7 @@ func (a *AgentTurn) permissionBridge(c AttemptClaim, conv AttemptConversation, p
 		a.journal(ctx, sink, c, events.TypeConversationPermissionRequested, events.PermissionRequestedPayload{
 			ConversationID: conv.ConversationID, TurnID: conv.TurnID,
 			PermissionRequestID: requestID, ToolCallID: p.ToolCallID,
-			Title: bounded(p.Title, 200), Kind: p.Kind, Options: options,
+			Title: boundedTitle(attemptTitle(sink, p.Title), 200), Kind: p.Kind, Options: options,
 		})
 		verdict := PermissionVerdict{}
 		if policy != nil {

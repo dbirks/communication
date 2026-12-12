@@ -37,7 +37,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RepoLanes } from "./RepoLanes";
+import { buildLanes, RepoLanes } from "./RepoLanes";
 import type { GitHubIssue, GitHubIssueList, useRepoIssues } from "../../api/issues";
 import type {
   Assignment,
@@ -49,6 +49,7 @@ import type {
 import {
   conversationSummaryFixture,
   mockFetch,
+  otherUserId,
   projectFixture,
   requestsTo,
   type RecordedRequest,
@@ -923,5 +924,59 @@ describe("RepoLanes — the start menu is anchored with its arrow at every width
           : { configurable: true, writable: true, value: undefined },
       );
     }
+  });
+});
+
+/**
+ * ADR-0095: a project orchestrator session is the project's chats pin, never
+ * an ordinary thread — and the project's conversation list carries it (even
+ * ANOTHER member's) among the rows the lanes read.
+ */
+describe("RepoLanes — a project orchestrator is no lane card (ADR-0095)", () => {
+  const chat: ConversationSummary = {
+    ...conversationSummaryFixture,
+    id: "01a19c03-0000-7000-8000-0000000000d3",
+    title: "Discuss the flaky checkout test",
+    status: "active",
+    updated_at: new Date(NOW - 60_000).toISOString(),
+  };
+  /** Somebody else's live session, the newest row the list answers with. */
+  const liveOrchestrator: ConversationSummary = {
+    ...conversationSummaryFixture,
+    id: "01a19c04-0000-7000-8000-0000000000d4",
+    title: "Project orchestrator",
+    kind: "orchestrator",
+    status: "active",
+    created_by: otherUserId,
+    updated_at: new Date(NOW - 30_000).toISOString(),
+  };
+  /** Somebody else's archived session: FINISHED is no home for it either. */
+  const archivedOrchestrator: ConversationSummary = {
+    ...liveOrchestrator,
+    id: "01a19c05-0000-7000-8000-0000000000d5",
+    status: "archived",
+    updated_at: new Date(NOW - 90_000).toISOString(),
+  };
+  const rows = [liveOrchestrator, chat, archivedOrchestrator];
+
+  it("buckets neither orchestrator session into any lane", () => {
+    const lanes = buildLanes([], rows, NOW);
+    const chatIds = [...lanes.needsYou, ...lanes.running, ...lanes.finished]
+      .filter((entry) => entry.kind === "chat")
+      .map((entry) => (entry.kind === "chat" ? entry.conversation.id : ""));
+    expect(chatIds).toEqual([chat.id]);
+  });
+
+  it("draws no card for a session and counts only the real thread in RUNNING", async () => {
+    mount([], issueList.items, rows);
+
+    const running = await screen.findByTestId("repo-lane-running");
+    expect(screen.queryByTestId(`repo-lane-chat-${testidOf(liveOrchestrator.id)}`)).toBeNull();
+    expect(screen.queryByTestId(`repo-lane-chat-${testidOf(archivedOrchestrator.id)}`)).toBeNull();
+    expect(running.textContent).toContain(chat.title);
+    // The header's count is the cards the lane drew, never the rows it read.
+    expect(within(running).getByText("Running · 1")).toBeTruthy();
+    // And the session's title is on no lane at all.
+    expect(screen.queryByText("Project orchestrator")).toBeNull();
   });
 });

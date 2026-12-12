@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -259,7 +260,7 @@ func (l *TurnLoop) mapOutcome(rt *runningTurn, reason domain.StopReason, promptE
 		// word is "interrupted" — we are leaving, outcome unknown (J7).
 		return TurnOutcome{Status: events.TurnStatusInterrupted, Reason: events.InterruptShutdown}
 	case promptErr != nil:
-		return TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(rt.redactTitle(promptErr.Error()), 512)}
+		return TurnOutcome{Status: events.TurnStatusFailed, Message: bounded(rt.redactLabel(promptErr.Error()), 512)}
 	case rt.cancelRequested.Load() || reason == domain.StopCancelled:
 		requestedBy := ""
 		if p := rt.cancelledBy.Load(); p != nil {
@@ -448,8 +449,27 @@ func (l *TurnLoop) turnWake(ctx context.Context) <-chan struct{} {
 // redactTitle masks a permission prompt's title like every journalled text
 // (materialized secrets, orchestrator tokens): the title is stored and shown
 // to every reader of the chat.
+//
+// Redaction rewrites the text the orchestrator answer gate later classifies
+// (it reads the stored title), so a title that lost a secret is marked
+// unverified: the gate must not judge a command it cannot see whole.
 func (rt *runningTurn) redactTitle(title string) string {
-	out, _ := rt.loop.unitRedact(rt.claim.ConversationID)(title)
+	out, n := rt.redactText(title)
+	if n > 0 {
+		out = domain.MarkUnverified(out, "a secret was redacted from the title")
+	}
+	return out
+}
+
+// redactText masks journalled text that is not a permission title (option
+// labels, failure messages): no unverified note, which would be false there.
+func (rt *runningTurn) redactText(text string) (string, int) {
+	return rt.loop.unitRedact(rt.claim.ConversationID)(text)
+}
+
+// redactLabel is redactText for a call site that only needs the text.
+func (rt *runningTurn) redactLabel(text string) string {
+	out, _ := rt.redactText(text)
 	return out
 }
 
@@ -458,7 +478,7 @@ func (rt *runningTurn) decidePermission(ctx context.Context, p domain.Permission
 	c := rt.claim
 	options := make([]events.PermissionOption, 0, len(p.Options))
 	for _, o := range p.Options {
-		options = append(options, events.PermissionOption{OptionID: o.OptionID, Label: rt.redactTitle(o.Label), Kind: o.Kind})
+		options = append(options, events.PermissionOption{OptionID: o.OptionID, Label: rt.redactLabel(o.Label), Kind: o.Kind})
 	}
 	deadline := l.now().Add(l.cfg.PermissionTTL)
 	requestID, err := l.store.OpenPermission(ctx, c, PermissionOpen{
@@ -467,7 +487,7 @@ func (rt *runningTurn) decidePermission(ctx context.Context, p domain.Permission
 		// (UNIQUE (turn_id, acp_request_id) is the backstop).
 		ACPRequestID: fmt.Sprintf("%s-%d", safeKey(p.ToolCallID), l.now().UnixNano()),
 		ToolCallID:   p.ToolCallID,
-		Title:        bounded(rt.redactTitle(p.Title), 200),
+		Title:        boundedTitle(rt.redactTitle(p.Title), 200),
 		Kind:         p.Kind,
 		Options:      options,
 		Deadline:     deadline,
@@ -682,6 +702,39 @@ func bounded(s string, max int) string {
 		cut--
 	}
 	return s[:cut] + "…"
+}
+
+// boundedTitle bounds a permission prompt's title to max bytes and ALWAYS
+// ends the result with an unverified note, so a cut title can never be
+// classified routine by domain.ClassifyPrompt: the cut hides whatever was
+// cut off, and the gate (which sees only the stored, cut title) must refuse.
+// The note is either the title's own trailing " (unverified: …)" note that
+// domain.MarkUnverified appends (kept only when it ends with ")" and fits
+// within max/2), or the generic " (unverified: the title was cut)" note.
+// Agent text shaped like a note is thus only kept as display: the gate still
+// refuses, because the note marks the title unverified. The head (the title
+// without a kept note suffix) is cut like bounded with the budget that is
+// left after the note and the "…" marker, so the result is <= max bytes; a
+// budget that is too small yields just "…" (also never routine).
+func boundedTitle(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	generic := domain.UnverifiedNote + "the title was cut)"
+	note := generic
+	head := s
+	if i := strings.LastIndex(s, domain.UnverifiedNote); i >= 0 && strings.HasSuffix(s[i:], ")") && len(s[i:])+len(generic) <= max/2 {
+		// The title's own trailing note is kept (it may be agent text shaped
+		// like a note), and the generic note always follows it, so the card
+		// never shows only words the agent chose.
+		note = s[i:] + generic
+		head = s[:i]
+	}
+	budget := max - len(note) - len("…")
+	if budget <= 0 {
+		return "…" // too small for a note; a cut title is still never routine
+	}
+	return bounded(head, budget) + note
 }
 
 // outputPreview is a tool update's journaled output. Only the final update

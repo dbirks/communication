@@ -374,6 +374,11 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		return Project{}, err
 	}
 
+	// Lock order: this write appends (taking the project's journal lock)
+	// before it UPDATEs the project row, like every journal writer; the
+	// orchestrator answer path takes the journal lock before its share locks
+	// (conversations.go), so the two cannot deadlock.
+
 	// The SET list is assembled from the named fields with numbered
 	// placeholders: no request text ever reaches the SQL string itself, only
 	// "$n" does, and every value rides as a parameter.
@@ -435,11 +440,21 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		}
 	}
 
+	// orchMoved is computed ONCE below, on canonical forms, and is used by both
+	// the audit event and the token revocation further down: the two must never
+	// disagree about whether the value changed.
+	var orchMoved bool
+	var orchNewID *string
+
 	if in.OrchestratorProfileSet {
 		// ADR-0095: same organization rule as the default profile.
 		if in.OrchestratorProfileID != nil {
-			id := *in.OrchestratorProfileID
-			if !prjValidUUID(id) {
+			// Canonical form first: prjCleanUUID lowercases a valid uuid and
+			// returns "" for anything else, so an uppercased id names the same
+			// profile the stored value already names and must not read as a
+			// move, while a malformed id keeps earning the same refusal.
+			id := prjCleanUUID(*in.OrchestratorProfileID)
+			if id == "" {
 				return Project{}, ErrInvalidAgentProfile
 			}
 			var ok bool
@@ -451,6 +466,7 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 			if !ok {
 				return Project{}, ErrInvalidAgentProfile
 			}
+			orchNewID = &id
 			args = append(args, id)
 		} else {
 			args = append(args, nil)
@@ -462,11 +478,13 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		// project.orchestrator.changed in this same transaction, exactly the
 		// way project.default_agent.changed is above. A body that names the
 		// profile the project already has moves nothing and appends nothing.
-		moved := (in.OrchestratorProfileID == nil) != (current.OrchestratorProfileID == nil)
-		if !moved && in.OrchestratorProfileID != nil && current.OrchestratorProfileID != nil {
-			moved = *in.OrchestratorProfileID != *current.OrchestratorProfileID
+		// The comparison is on canonical (lowercase) forms, so case alone never
+		// reads as a move.
+		orchMoved = (orchNewID == nil) != (current.OrchestratorProfileID == nil)
+		if !orchMoved && orchNewID != nil {
+			orchMoved = *orchNewID != *current.OrchestratorProfileID
 		}
-		if moved {
+		if orchMoved {
 			if _, err := AppendEvent(ctx, tx, events.New{
 				Type:           events.TypeProjectOrchestratorChanged,
 				OrganizationID: current.OrganizationID,
@@ -478,7 +496,7 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 					// JSON null: "the orchestrator was cleared" and "this row
 					// predates the field" must not read the same.
 					"previous_orchestrator_profile_id": current.OrchestratorProfileID,
-					"orchestrator_profile_id":          in.OrchestratorProfileID,
+					"orchestrator_profile_id":          orchNewID,
 					// The payload repeats the actor, the way the default-agent
 					// row does, so a payload-only reader answers who moved it.
 					"actor_user_id": c.UserID,
@@ -505,13 +523,12 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		return Project{}, ErrConflict
 	}
 
-	if in.OrchestratorProfileSet && (in.OrchestratorProfileID == nil || current.OrchestratorProfileID == nil ||
-		*in.OrchestratorProfileID != *current.OrchestratorProfileID) {
-		// ADR-0095: turning the orchestrator off (or moving it to another
-		// profile) ends its live tokens in the
-		// same transaction (the resolver also refuses tokens of a project
-		// without an orchestrator profile, so this is belt and braces against
-		// a later re-enable inside the tokens' TTL).
+	// ADR-0095: turning the orchestrator off (or moving it to another
+	// profile) ends its live tokens in the same transaction, keyed on the
+	// SAME moved computation as the audit event above (the resolver also
+	// refuses tokens of a project without an orchestrator profile, so this
+	// is belt and braces against a later re-enable inside the tokens' TTL).
+	if in.OrchestratorProfileSet && orchMoved {
 		if _, err := tx.Exec(ctx, `
 			UPDATE orchestrator_tokens SET revoked_at = now()
 			WHERE project_id = $1::uuid AND revoked_at IS NULL`, projectID); err != nil {
@@ -520,14 +537,14 @@ func (s *ProjectStore) SetProjectSettings(ctx context.Context, c Caller, project
 		// A move switches the project's open orchestrators to the new
 		// profile (the ADR-0068 switch: the worker retires a live instance
 		// launched on another profile before the next turn).
-		if in.OrchestratorProfileID != nil {
+		if orchNewID != nil {
 			if _, err := tx.Exec(ctx, `
 				UPDATE conversations c
 				SET agent_profile_id = ap.id, agent_profile_version = ap.version, updated_at = now()
 				FROM agent_profiles ap
 				WHERE ap.id = $2::uuid AND c.project_id = $1::uuid
 				  AND c.kind = 'orchestrator' AND c.status <> 'archived'
-				  AND c.agent_profile_id <> ap.id`, projectID, *in.OrchestratorProfileID); err != nil {
+				  AND c.agent_profile_id <> ap.id`, projectID, *orchNewID); err != nil {
 				return Project{}, fmt.Errorf("postgres: switch orchestrator profile: %w", err)
 			}
 		}

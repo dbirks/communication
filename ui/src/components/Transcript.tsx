@@ -405,7 +405,10 @@ function PermissionCard({
           <p
             className="mt-1 text-[12.5px] text-ink"
             role="status"
-            {...(item.status === "decided" && item.decidedByKind === "orchestrator"
+            {...(item.status === "decided" &&
+            item.decidedByKind === "orchestrator" &&
+            item.decisionOptionId &&
+            item.decidedBy
               ? { "data-testid": "permission-decided-orchestrator" }
               : {})}
           >

@@ -674,14 +674,24 @@ const rcnUnboundTokenAge = time.Hour
 // revokeUnboundOrchestratorTokens revokes tokens minted for a session that
 // never recorded its binding (the worker died between mint and launch), so
 // none outlives its session by more than rcnUnboundTokenAge. created_at is
-// the minting worker's clock; skew is seconds against an hour's margin.
+// the database clock (the mint stamps it with now()), so the age comparison
+// carries no worker-skew term.
 //
 // It also revokes the token linked to a binding its worker no longer runs:
 // a worker that restarted under the same id (Register resets started_at)
 // holds none of its earlier process's agents. The binding itself stays
 // connected so an ordinary chat or attempt can still resume it (ADR-0016);
-// an orchestrator relaunch mints a new token anyway. Both times are the
-// database's clock.
+// an orchestrator relaunch mints a new token anyway.
+//
+// And it revokes every live token whose binding ended: a token never outlives
+// its session, even after a lost write. CloseBinding, the replacing launch and
+// the lost-session revoke each write revoked_at in the same statement as the
+// binding's end, but a crash between the two would otherwise leave the token
+// live; this sweep is the invariant's backstop. A binding that is deleted does
+// not need this sweep: migration 00041's BEFORE DELETE trigger revokes its
+// live tokens in the same transaction (a NOT EXISTS arm could never match —
+// the FK's ON DELETE SET NULL nulls binding_id before any sweep sees the row).
+// Every stamp is the database's clock.
 func (r *Reconciler) revokeUnboundOrchestratorTokens(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, `
 		UPDATE orchestrator_tokens t SET revoked_at = now()
@@ -690,6 +700,13 @@ func (r *Reconciler) revokeUnboundOrchestratorTokens(ctx context.Context, conn *
 		WHERE t.binding_id = b.id AND t.revoked_at IS NULL
 		  AND b.status = 'connected' AND b.connected_at < w.started_at`); err != nil {
 		return fmt.Errorf("postgres: revoke a restarted worker's orchestrator tokens: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `
+		UPDATE orchestrator_tokens t SET revoked_at = now()
+		FROM acp_session_bindings b
+		WHERE t.binding_id = b.id AND t.revoked_at IS NULL
+		  AND b.status <> 'connected'`); err != nil {
+		return fmt.Errorf("postgres: revoke orchestrator tokens of ended bindings: %w", err)
 	}
 	if _, err := conn.Exec(ctx, `
 		UPDATE orchestrator_tokens SET revoked_at = now()

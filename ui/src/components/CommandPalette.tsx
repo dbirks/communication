@@ -203,6 +203,8 @@ function usePaletteItems(): PaletteItem[] {
 
     for (const chat of chatItems) {
       if (chat.origin === "run") continue;
+      // ADR-0095: the orchestrator is opened from its pin, never listed as a chat.
+      if (chat.kind === "orchestrator") continue;
       const projectName = projectById.get(chat.project_id)?.name ?? "";
       items.push({
         id: `chat-${chat.id}`,

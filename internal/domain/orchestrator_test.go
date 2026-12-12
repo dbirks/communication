@@ -367,6 +367,16 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "python3 script.py", false},
 		{"execute", "", false},
 		{"execute", "go test ./... then …", false},
+		// A cut title (worker boundedTitle ends cuts with …) is never routine,
+		// whatever the kind: the cut hides the rest from the gate. The execute
+		// arm already refused this; the file kinds did not, so this is the
+		// defense-in-depth check.
+		{"execute", "go test ./... xxx…", false},
+		{"edit", "Edit src/app.go xxx… ([REDACTED]ed: the title was cut)", false}, // redaction ate the note
+		{"execute", "go test ./... [REDACTED]", false},
+		{"edit", "Edit src/[redacted secret].go", false},
+		{"edit", "Edit src/<redacted>.go", false},
+		{"edit", "Edit ui/src/App…", false},
 		{"fetch", "https://example.com", false},
 		{"delete", "Delete docs/x.md", false},
 		{"", "anything", false},

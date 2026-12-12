@@ -61,9 +61,10 @@ func (a *AgentTurn) attemptTranscript(ctx context.Context, c AttemptClaim, conv 
 		// The attempt's own context bounds a live append: a cancelled
 		// attempt stops streaming into the journal, and closeTranscript
 		// detaches only the final flush.
-		ctx:       ctx,
-		updateSeq: map[string]int{},
-		tailShown: map[string]bool{},
+		ctx:           ctx,
+		updateSeq:     map[string]int{},
+		tailShown:     map[string]bool{},
+		streamPartial: map[string]string{},
 	}
 }
 

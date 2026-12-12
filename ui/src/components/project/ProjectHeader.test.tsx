@@ -17,14 +17,36 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { setCsrfToken } from "../../api/client";
 import { resetReplicaName } from "../../api/replica";
-import { meFixture, mockFetch, projectFixture, requestsTo, type RouteStub } from "../../test/fakes";
-import type { Project } from "../../api/types";
+import {
+  conversationSummaryFixture,
+  meFixture,
+  mockFetch,
+  projectFixture,
+  requestsTo,
+  type RouteStub,
+} from "../../test/fakes";
+import type { ConversationSummary, Project } from "../../api/types";
 import { ProjectHeader } from "./ProjectHeader";
 
 afterEach(cleanup);
 
 const projectId = projectFixture.id;
 const projectPath = `/api/v1/projects/${projectId}`;
+
+/** One ordinary thread and the ADR-0095 orchestrator session the same read returns. */
+const plainThread: ConversationSummary = {
+  ...conversationSummaryFixture,
+  id: "chat-a",
+  project_id: projectId,
+  title: "First chat",
+};
+const orchestratorThread: ConversationSummary = {
+  ...conversationSummaryFixture,
+  id: "orch-1",
+  project_id: projectId,
+  title: "Project orchestrator",
+  kind: "orchestrator",
+};
 
 function mount(project: Project = projectFixture, extra: RouteStub[] = []) {
   setCsrfToken(null);
@@ -103,6 +125,22 @@ describe("the project header's actions (finding 09)", () => {
       expect(requestsTo(requests, `${projectPath}/repos`, "POST")).toHaveLength(1),
     );
     await waitFor(() => expect(screen.queryByTestId("add-repository-dialog")).toBeNull());
+  });
+
+  it("keeps the orchestrator out of the Threads count (ADR-0095)", async () => {
+    mount(projectFixture, [
+      {
+        path: `${projectPath}/conversations`,
+        body: { items: [plainThread, orchestratorThread] },
+      },
+    ]);
+
+    // The tabs re-render when the read lands, so re-query the node each time.
+    const threadsText = () =>
+      within(screen.getByTestId("project-header")).getByTestId("project-tab-threads").textContent;
+    await waitFor(() => expect(threadsText()).toMatch(/^Threads\d+$/));
+    // The pinned orchestrator is not a thread: two rows in, one count out.
+    expect(threadsText()).toBe("Threads1");
   });
 
   it("keeps Settings for a viewer, who gets no verb and no repository form", async () => {

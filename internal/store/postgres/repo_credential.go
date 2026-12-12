@@ -490,6 +490,14 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 	if !authz.CanManage(c.IsOrgAdmin, authz.Role(project.MyRole)) {
 		return Repository{}, ErrProjectNotFound
 	}
+	// Lock order: take the project's journal lock before any repository row
+	// lock (the FOR UPDATE below, the UPDATE) and the project bump. The
+	// orchestrator answer path takes journal, then repository and project
+	// rows FOR SHARE; locking the repository first here would deadlock with
+	// it. Re-entrant: the appends below take it again for free.
+	if err := LockEventJournal(ctx, tx, projectID, project.OrganizationID); err != nil {
+		return Repository{}, err
+	}
 	if in.CredentialSecretID != nil && *in.CredentialSecretID != "" {
 		if err := prjValidateCredential(ctx, tx, projectID, *in.CredentialSecretID); err != nil {
 			return Repository{}, err

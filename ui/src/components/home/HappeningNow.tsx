@@ -60,6 +60,10 @@ export function HappeningNow({ projectId }: HappeningNowProps) {
     .slice(0, HAPPENING_NOW_MAX);
   const openThreads = (threads.data?.items ?? [])
     .filter((thread) => thread.status !== "archived" && hasOpenTurn(thread))
+    // ADR-0095: an orchestrator session is not a chat "happening now" — it is
+    // the project's chats pin (ChatList), not anybody's ordinary row. Same
+    // one-line filter every ordinary list of chats applies.
+    .filter((thread) => thread.kind !== "orchestrator")
     .slice(0, Math.max(HAPPENING_NOW_MAX - liveRuns.length, 0));
   const cards = liveRuns.length + openThreads.length;
 

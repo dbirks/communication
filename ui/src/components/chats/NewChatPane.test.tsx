@@ -11,6 +11,7 @@ import {
   conversationSummaryFixture,
   meFixture,
   mockFetch,
+  otherUserId,
   projectFixture,
   requestsTo,
   type RouteStub,
@@ -33,6 +34,28 @@ const recentItems: ConversationSummary[] = Array.from({ length: 6 }, (_, i) => (
   title: `Recent chat ${i + 1}`,
   last_agent_line: `Last line ${i + 1}`,
 }));
+
+/**
+ * Another member's project orchestrator session (ADR-0095): the project's
+ * conversation list carries it among the rows, but it is that project's chats
+ * pin — never a chat this pane offers to pick up.
+ */
+const orchestratorItem: ConversationSummary = {
+  ...conversationSummaryFixture,
+  id: "orch-1",
+  project_id: projectFixture.id,
+  title: "Project orchestrator",
+  kind: "orchestrator",
+  created_by: otherUserId,
+  created_by_display_name: "Dana Observer",
+  control: {
+    kind: "human",
+    user_id: otherUserId,
+    display_name: "Dana Observer",
+    previous_user_id: null,
+    version: 1,
+  },
+};
 
 const repoFixture = (name: string) => ({
   id: `01987a79-aaaa-7000-8000-${name}`,
@@ -141,6 +164,21 @@ describe("NewChatPane", () => {
     expect(screen.getByTestId("new-chat-recent-chat-4").getAttribute("href")).toBe("/chats/chat-4");
     expect(screen.getByTestId("new-chat-recent-chat-6")).toBeTruthy();
     expect(pickUp.querySelectorAll("a")).toHaveLength(3);
+  });
+
+  // ADR-0095: a project orchestrator session is that project's chats pin, not
+  // a chat to pick up — and the filter runs BEFORE the rank slice, so the
+  // session neither reaches the row nor costs a real chat its slot.
+  it("drops a project orchestrator out of OR PICK UP before the rank slice", async () => {
+    renderNewChat(null, [...recentItems.slice(0, 3), orchestratorItem]);
+
+    const pickUp = await screen.findByTestId("new-chat-pick-up");
+    expect(screen.queryByTestId("new-chat-recent-orch-1")).toBeNull();
+    expect(screen.queryByText("Project orchestrator")).toBeNull();
+    // Three real chats remain, three rows: the slice never shifted past them.
+    expect(pickUp.querySelectorAll("a")).toHaveLength(3);
+    expect(screen.getByTestId("new-chat-recent-chat-1")).toBeTruthy();
+    expect(screen.getByTestId("new-chat-recent-chat-3")).toBeTruthy();
   });
 
   it("starts at the newest chat on a phone, where no left list is on screen", async () => {

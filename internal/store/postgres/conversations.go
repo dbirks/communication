@@ -2893,6 +2893,15 @@ func (s *CnvStore) decidePermission(ctx context.Context, c Caller, conversationI
 				// Another project's chat answers like one that does not exist.
 				return ErrConversationNotFound
 			}
+			// Lock order: every journal writer takes the project's journal
+			// lock before it locks the project or repository rows (an append
+			// first, then UPDATE projects / a repository bump). Take it here
+			// before the share locks below, or a settings or repository write
+			// and this answer deadlock (verified 40P01). Advisory xact locks
+			// are re-entrant, so the append below takes it again for free.
+			if err := LockEventJournal(ctx, tx, project, org); err != nil {
+				return err
+			}
 			var kind, level string
 			if err := tx.QueryRow(ctx, `
 				SELECT c.kind, COALESCE(r.orchestrator_answers, 'off')

@@ -49,7 +49,7 @@ import { useConversationSession, type ConversationSession } from "./useConversat
 import { renderSplitAtTurnFailures } from "./TurnFailureNotice";
 import { useStickyTranscript } from "./useTranscriptScroll";
 import type { ConversationControl, ConversationTurn } from "../../api/types";
-import type { TranscriptItem } from "../../api/transcript";
+import type { TranscriptItem, TurnSubmittedVia } from "../../api/transcript";
 import { automationViaWords, submitterCopy, turnStatusText } from "../../api/transcript";
 
 /**
@@ -927,9 +927,13 @@ export interface AgentConversationPanelProps {
  * prompt: an unattended turn carries the authorising human's id with
  * `submitted_via='schedule'|'issue_trigger'|'child_run'`, and a marker that
  * read "human turn" off the id alone would say something the turn row
- * contradicts. Where the two disagree the row wins, and the row is also the
- * only name an unattended turn has: the claim seam stamps the turn without a
- * prompt frame, so without it this dock would call the factory's work nobody's.
+ * contradicts. The frame's own `submitted_via` (ADR-0095 § 5, folded onto the
+ * user item) wins for the turn it describes — the row is served only for a
+ * non-terminal `active_turn`, so a closed turn's row is gone and its mark
+ * would otherwise fall through to "human turn" — and where the frame says
+ * nothing the row answers. The row is also the only name an unattended turn
+ * has: the claim seam stamps the turn without a prompt frame, so without it
+ * this dock would call the factory's work nobody's.
  */
 function markTurns(
   items: TranscriptItem[],
@@ -939,9 +943,14 @@ function markTurns(
 ): TranscriptItem[] {
   if (!attemptTurnId) return items;
   const authorByTurn = new Map<string, string>();
+  /** The frame's own `submitted_via` per turn (ADR-0095 § 5): the fold stamps
+   * it from the `conversation.message.user` payload when the orchestrator sent
+   * the prompt, so the mark survives the turn's end with no row behind it. */
+  const viaByTurn = new Map<string, TurnSubmittedVia>();
   for (const item of items) {
     if (item.kind === "user" && item.turnId) {
       authorByTurn.set(item.turnId, item.authorUserId);
+      if (item.submittedVia) viaByTurn.set(item.turnId, item.submittedVia);
     }
   }
   const rowByTurn = new Map(turnRows.map((row) => [row.id, row]));
@@ -959,13 +968,18 @@ function markTurns(
       // `submitted_by` names the same human when it is present at all.
       const submitterId = row?.submitted_by ?? author;
       const named = row?.submitted_by_display_name || (submitterId ? nameOf(submitterId) : "");
-      if (row?.submitted_via === "orchestrator") {
+      // The frame's word wins for the turn it describes; the row answers when
+      // the frame carries none (a non-orchestrator automation, or a turn the
+      // seam stamped without a prompt frame).
+      const via = (turn ? viaByTurn.get(turn) : undefined) ?? row?.submitted_via;
+      if (via === "orchestrator") {
         // ADR-0095: the project orchestrator sent this prompt FOR the person
-        // the row names. Not an unattended automation turn — the orchestrator
-        // acts on a person's behalf — and not a turn the person typed either.
+        // the frame or the row names. Not an unattended automation turn — the
+        // orchestrator acts on a person's behalf — and not a turn the person
+        // typed either.
         labels.push(`sent by the orchestrator for ${named || "a project member"}`);
-      } else if (automationViaWords(row?.submitted_via)) {
-        labels.push(`unattended turn — ${submitterCopy(named, row?.submitted_via)}`);
+      } else if (automationViaWords(via)) {
+        labels.push(`unattended turn — ${submitterCopy(named, via)}`);
       } else if (author) {
         labels.push(`human turn — prompted by ${nameOf(author)}`);
       }

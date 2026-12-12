@@ -6,7 +6,7 @@
  * the pin's link and never a normal row; with none yet, the pin is the button
  * that POSTs `/orchestrator` and navigates to the returned conversation.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import {
   conversationSummaryFixture,
   meFixture,
   mockFetch,
+  otherUserId,
   projectFixture,
   type RouteStub,
 } from "../../test/fakes";
@@ -56,6 +57,36 @@ const orchestratorChat: ConversationSummary = {
   project_id: "proj-1",
   title: "Project orchestrator",
   kind: "orchestrator",
+};
+
+/** The same project seen by someone who may only read it. */
+const viewerOrchestratorProject: Project = {
+  ...orchestratorProject,
+  my_role: "viewer",
+};
+
+/** Another member's orchestrator session — never the reader's pin, never a row. */
+const otherOrchestratorChat: ConversationSummary = {
+  ...orchestratorChat,
+  id: "orch-other",
+  created_by: otherUserId,
+  created_by_display_name: "Dana Observer",
+  control: {
+    kind: "human",
+    user_id: otherUserId,
+    display_name: "Dana Observer",
+    previous_user_id: null,
+    version: 1,
+  },
+};
+
+/** The reader's own orchestrator, ARCHIVED: serve's own seek skips archived
+ * rows, so the pin must not link it and must keep offering open/create (which
+ * starts a fresh session). */
+const archivedOrchestratorChat: ConversationSummary = {
+  ...orchestratorChat,
+  id: "orch-archived",
+  status: "archived",
 };
 
 /** The route the open button must land on after the POST. */
@@ -265,5 +296,66 @@ describe("OrchestratorPin", () => {
     fireEvent.click(await screen.findByTestId("orchestrator-pin-open"));
     const error = await screen.findByTestId("orchestrator-pin-error");
     expect(error.textContent).toBe("the orchestrator store is unavailable");
+  });
+
+  // ADR-0095 (twelfth review, second half): "the UI hides the pin from viewers
+  // and offers nobody but the creator the controls of an orchestrator".
+  it("shows a project viewer no pin and no open/create control at all", async () => {
+    renderChatList({
+      scope: "proj-1",
+      project: viewerOrchestratorProject,
+      items: [plainChat, orchestratorChat],
+    });
+
+    // The reader's own chats are there; the orchestrator is on no screen.
+    await screen.findByTestId("chat-row-chat-a");
+    expect(screen.queryByTestId("orchestrator-pin")).toBeNull();
+    expect(screen.queryByTestId("orchestrator-pin-open")).toBeNull();
+    expect(screen.queryByTestId("orchestrator-pin-link")).toBeNull();
+    expect(screen.queryByTestId("chat-row-orch-1")).toBeNull();
+  });
+
+  it("never links another member's orchestrator and never resumes it", async () => {
+    renderChatList({
+      scope: "proj-1",
+      project: orchestratorProject,
+      items: [plainChat, otherOrchestratorChat],
+    });
+
+    // The pin is the reader's own open/create control, never a link onto the
+    // other member's session — and that session is no ordinary row either.
+    const pin = await screen.findByTestId("orchestrator-pin");
+    expect(within(pin).queryByTestId("orchestrator-pin-link")).toBeNull();
+    expect(within(pin).getByTestId("orchestrator-pin-open").textContent).toContain(
+      "Open the project orchestrator",
+    );
+    expect(screen.queryByTestId("chat-row-orch-other")).toBeNull();
+    expect(screen.getByTestId("chat-row-chat-a")).toBeTruthy();
+  });
+
+  it("ignores an archived orchestrator: the pin still offers to open one", async () => {
+    renderChatList({
+      scope: "proj-1",
+      project: orchestratorProject,
+      items: [plainChat, archivedOrchestratorChat],
+    });
+
+    // Serve's own seek skips archived rows (`status <> 'archived'`), so the
+    // archived session is neither the pin's link nor a row: the button stays.
+    const pin = await screen.findByTestId("orchestrator-pin");
+    expect(within(pin).queryByTestId("orchestrator-pin-link")).toBeNull();
+    expect(within(pin).getByTestId("orchestrator-pin-open")).toBeTruthy();
+    expect(screen.queryByTestId("chat-row-orch-archived")).toBeNull();
+  });
+
+  it("links the live session, not the reader's own archived one", async () => {
+    renderChatList({
+      scope: "proj-1",
+      project: orchestratorProject,
+      items: [plainChat, archivedOrchestratorChat, orchestratorChat],
+    });
+
+    const link = await screen.findByTestId("orchestrator-pin-link");
+    expect(link.getAttribute("href")).toBe("/p/proj-1/chats/orch-1");
   });
 });

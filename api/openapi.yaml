@@ -11700,7 +11700,8 @@ components:
         truncated:
           type: boolean
           description: >
-            True when the read's size cap (64 KiB of lines) cut the page short;
+            True when a read cap cut the page short: the size cap (64 KiB of
+            lines) or the page cap (20 journal pages scanned with more left);
             `after` still resumes from the last line delivered.
     OrchestratorPermissionAnswer:
       title: OrchestratorPermissionAnswer

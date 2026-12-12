@@ -776,6 +776,9 @@ describe("submitted_via (ADR-0062)", () => {
     // A kind this build never heard of is still not a person typing, so it is
     // named by its own wire value rather than dropped.
     expect(automationViaWords("webhook")).toBe("webhook");
+    // ADR-0095: the orchestrator is spelled the way the mark spells it, never
+    // by its raw wire value.
+    expect(automationViaWords("orchestrator")).toBe("the orchestrator");
   });
 
   it("writes the submitter as the author for a human turn and on behalf of one for an automation", () => {
@@ -817,6 +820,68 @@ describe("submitted_via (ADR-0062)", () => {
     );
     const user = transcript.items[0];
     expect(user?.kind === "user" ? "submittedVia" in user : true).toBe(false);
+  });
+
+  it("reads the orchestrator mark off the frame itself when the turn's row is gone (ADR-0095 § 5)", () => {
+    // A closed orchestrator turn: `getConversation` serves `active_turn` only
+    // for a non-terminal turn, so the row is gone the moment the turn ends —
+    // the frame's own `submitted_via` is the only fact left that says the
+    // orchestrator sent it, and the mark must not disappear with the row.
+    const transcript = projectTranscript(
+      frames(
+        [
+          "conversation.message.user",
+          {
+            turn_id: turnId,
+            submitted_by: "u1",
+            text: "Run the test suite and report back",
+            submitted_via: "orchestrator",
+            submitted_by_conversation_id: "01987a99-0000-7000-8000-abcdef012399",
+          },
+        ],
+        ["conversation.turn.completed", { turn_id: turnId, stop_reason: "end_turn" }],
+      ),
+      undefined,
+      [],
+    );
+    const user = transcript.items[0];
+    expect(user?.kind === "user" && user.submittedVia).toBe("orchestrator");
+    expect(user?.kind === "user" && user.authorUserId).toBe("u1");
+  });
+
+  it("lets the frame win over the row for the turn the frame describes", () => {
+    // The frame IS the turn's own word; a row that disagrees about the turn it
+    // describes cannot overwrite what the message itself says.
+    const transcript = projectTranscript(
+      frames([
+        "conversation.message.user",
+        {
+          turn_id: turnId,
+          submitted_by: "u1",
+          text: "Ship it",
+          submitted_via: "orchestrator",
+        },
+      ]),
+      undefined,
+      [turnFixture({ id: turnId, submitted_by: "u1", submitted_via: "human" })],
+    );
+    const user = transcript.items[0];
+    expect(user?.kind === "user" && user.submittedVia).toBe("orchestrator");
+  });
+
+  it("never takes a frame value other than orchestrator; the row decides", () => {
+    // Only the orchestrator puts submitted_via on the frame; any other string
+    // there is not echoed raw and does not override the row.
+    const transcript = projectTranscript(
+      frames([
+        "conversation.message.user",
+        { turn_id: turnId, submitted_by: "u1", text: "Hi", submitted_via: "webhook" },
+      ]),
+      undefined,
+      [turnFixture({ id: turnId, submitted_by: "u1", submitted_via: "schedule" })],
+    );
+    const user = transcript.items[0];
+    expect(user?.kind === "user" && user.submittedVia).toBe("schedule");
   });
 });
 

@@ -102,6 +102,20 @@ const sampleChat = {
   title: "Investigate date parser failure on Feb 29",
 };
 
+/**
+ * ADR-0095: the cross-project conversation list carries the reader's orchestrator
+ * session among the rows, but it is opened from the project's pin — the palette
+ * must never offer it as a chat.
+ */
+const orchestratorChat = {
+  ...conversationSummaryFixture,
+  id: "orch-1",
+  project_id: wireProjectId,
+  origin: "manual" as const,
+  title: "Project orchestrator",
+  kind: "orchestrator" as const,
+};
+
 function stubRoutes(extra: RouteStub[] = []): RouteStub[] {
   return [
     ...extra,
@@ -315,6 +329,33 @@ describe("CommandPalette", () => {
     await waitFor(() =>
       expect(screen.getByTestId("where").textContent).toBe(`/runs/${WIRE_RUN_ID}`),
     );
+  });
+
+  it("keeps an orchestrator session out of the Chats group (ADR-0095)", async () => {
+    mountPalette("/", [
+      {
+        path: "/api/v1/conversations",
+        body: { items: [sampleChat, orchestratorChat], next_cursor: null },
+      },
+    ]);
+    await act(async () => {
+      openPalette();
+    });
+    const list = await screen.findByRole("listbox");
+
+    // The ordinary chat is listed; the orchestrator row is not, even though the
+    // same list response carried it.
+    expect(await within(list).findByText(sampleChat.title)).toBeTruthy();
+    expect(within(list).queryByText(orchestratorChat.title)).toBeNull();
+
+    // Nor does searching for it surface the row.
+    fireEvent.change(screen.getByTestId("palette-input"), {
+      target: { value: "orchestrator" },
+    });
+    expect(screen.getByTestId("palette-ask").textContent).toContain(
+      "Ask: \u201Corchestrator\u201D",
+    );
+    expect(screen.queryByText(orchestratorChat.title)).toBeNull();
   });
 
   it("filters case-insensitively on the label and on the secondary line", async () => {

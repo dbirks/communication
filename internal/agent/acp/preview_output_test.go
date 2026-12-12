@@ -32,6 +32,33 @@ func TestToolOutputTextKeepsEnd(t *testing.T) {
 	}
 }
 
+// TestToolOutputTailStartsOnLineBoundary: when the byte before the tail's
+// start is a "\n", the tail already begins on a whole line, but the worker
+// drops everything up to the tail's first "\n" before redaction and would
+// lose that whole line. The edge starts the tail one byte earlier (at the
+// "\n") so the worker drops only that newline; the extra byte comes out of
+// the head so head+tail stays within the budget.
+func TestToolOutputTailStartsOnLineBoundary(t *testing.T) {
+	// 4-byte lines; the tail cut lands exactly on a line start.
+	out := strings.Repeat("abc\n", 5000) // 20000 bytes, over the budget
+	head, tail, cut := toolOutputText(nil, out, maxToolOutputBytes)
+	if !cut {
+		t.Fatal("20000 bytes must be cut")
+	}
+	if len(head)+len(tail) > maxToolOutputBytes {
+		t.Fatalf("head+tail %d overruns the budget %d", len(head)+len(tail), maxToolOutputBytes)
+	}
+	if !strings.HasPrefix(tail, "\nabc\n") {
+		t.Fatalf("tail does not start at the newline + the whole line: %q", tail[:12])
+	}
+	// After the worker drops the tail's first line (up to its first "\n"),
+	// only the leading newline is gone and the whole line survives.
+	i := strings.Index(tail, "\n")
+	if i < 0 || i != 0 || tail[1:4] != "abc" {
+		t.Fatalf("the whole line after the leading newline is gone: %q", tail[:12])
+	}
+}
+
 // TestToolOutputCutNeverKeepsWholeSecret: a secret straddling either cut
 // point can at most leave a partial fragment at one end (the worker drops
 // the partial line next to the cut before redaction); the whole value never

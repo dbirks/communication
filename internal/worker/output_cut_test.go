@@ -26,7 +26,9 @@ const testEdgeBudget = 16 << 10 // mirrors maxToolOutputBytes at the ACP edge
 // internal/agent/acp/preview.go toolOutputText (plus that file's isUTF8Start):
 // head is max/4 of the joined text, advanced/backed off to a UTF-8 rune
 // boundary, tail is the rest of the budget from the end, and the bytes
-// between are dropped.
+// between are dropped; when the byte before the tail's start is a "\n" the
+// tail starts one byte earlier (at that "\n") and the head yields the extra
+// byte so head+tail stays within the budget.
 func edgeSplit(text string, max int) (string, string, bool) {
 	if len(text) <= max {
 		return text, "", false
@@ -39,6 +41,15 @@ func edgeSplit(text string, max int) (string, string, bool) {
 	from := len(text) - (max - head)
 	for from < len(text) && !isUTF8Start(text[from]) {
 		from++
+	}
+	if from > 0 && text[from-1] == '\n' {
+		from--
+		if head > 0 {
+			head--
+			for head > 0 && !isUTF8Start(text[head]) {
+				head--
+			}
+		}
 	}
 	return text[:head], text[from:], true
 }
@@ -334,6 +345,47 @@ func TestOutputInProgressWholeLinesUnchanged(t *testing.T) {
 	}
 }
 
+// TestOutputIncrementalStreamFragmentsDropped: an adapter may stream
+// incremental pieces instead of the cumulative output ACP specifies. The
+// first update ends mid-line (its partial line is dropped); the second
+// piece starts mid-line with the rest of a secret line — a fragment the
+// redactor cannot match. The sink must drop the second piece's first line
+// too, so no 8-byte run of the secret appears in any journaled preview or
+// in their join. Cumulative updates ("ok\nAAAA" then the full text) still
+// show the later lines and redact the whole secret line.
+func TestOutputIncrementalStreamFragmentsDropped(t *testing.T) {
+	const secret = "AAAASECRETVALUE1234"
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got, secret)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: "in_progress", Output: "ok\nAAAA"})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: "in_progress", Output: "SECRETVALUE1234\nok2\n"})
+	if len(got) != 2 {
+		t.Fatalf("journaled %d updates, want 2", len(got))
+	}
+	assertNoSecretRun(t, got[0].OutputPreview+got[1].OutputPreview, secret)
+	if strings.Contains(got[1].OutputPreview, "SECRETVALUE1234") {
+		t.Fatalf("the incremental fragment survived redaction: %q", got[1].OutputPreview)
+	}
+	if !got[1].Truncated {
+		t.Fatal("an incremental update whose first line was dropped must journal Truncated=true")
+	}
+	if !strings.HasSuffix(got[1].OutputPreview, "ok2\n") {
+		t.Fatalf("the incremental update lost its whole lines: %q", got[1].OutputPreview)
+	}
+
+	var got2 []events.ToolUpdatePayload
+	s2 := newCutSink(&got2, secret)
+	s2.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: "in_progress", Output: "ok\nAAAA"})
+	s2.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: "in_progress", Output: "ok\n" + secret + "\nok2\n"})
+	if len(got2) != 2 {
+		t.Fatalf("journaled %d updates, want 2", len(got2))
+	}
+	assertNoSecretRun(t, got2[0].OutputPreview+got2[1].OutputPreview, secret)
+	if !strings.Contains(got2[1].OutputPreview, "ok2") || !strings.Contains(got2[1].OutputPreview, "[REDACTED]") {
+		t.Fatalf("cumulative updates lost the ok2 line or the redaction: %q", got2[1].OutputPreview)
+	}
+}
+
 // TestOutputCutNoLineBreaksMarker: a cut output with no line break anywhere
 // (both kept ends wholly partial) journals the honest marker, never a bare
 // gap.
@@ -370,5 +422,226 @@ func TestBoundedKeepsRunes(t *testing.T) {
 		if g := bounded(s, 512); !utf8.ValidString(g) {
 			t.Fatalf("head %d: invalid UTF-8 %q", n, g[len(g)-6:])
 		}
+	}
+}
+
+// TestBoundedTitleKeepsUnverifiedNote: a long permission title cut to 200
+// bytes must always end with an unverified note, because that fixed text is
+// what tells the gate and the journal reader the title hides something. The
+// title's own trailing note is kept when it fits, otherwise the generic one;
+// a title without a note gets the generic note (a cut still hides content).
+func TestBoundedTitleKeepsUnverifiedNote(t *testing.T) {
+	cmd := strings.Repeat("cmd", 100) // exactly 300 bytes
+	title := domain.MarkUnverified(cmd, "a file location is relative")
+	got := boundedTitle(title, 200)
+	if !strings.Contains(got, domain.UnverifiedNote) {
+		t.Fatalf("unverified note cut off: %q", got)
+	}
+	if !strings.HasSuffix(got, ")") {
+		t.Fatalf("note truncated mid-way: %q", got)
+	}
+	if len(got) > 200 {
+		t.Fatalf("over budget: %d bytes", len(got))
+	}
+
+	// A title without a note gets the generic one: a cut without it would
+	// look like an intact (and possibly routine) title.
+	plain := strings.Repeat("x", 300)
+	if got := boundedTitle(plain, 200); !strings.Contains(got, domain.UnverifiedNote) || len(got) > 200 {
+		t.Fatalf("plain title cut lost the generic note: %q", got)
+	}
+
+	// A multibyte rune at the cut must not split: valid UTF-8, note intact.
+	multi := domain.MarkUnverified(strings.Repeat("é€", 150), "why here")
+	g := boundedTitle(multi, 200)
+	if !utf8.ValidString(g) {
+		t.Fatalf("invalid UTF-8: %q", g[len(g)-6:])
+	}
+	if !strings.Contains(g, domain.UnverifiedNote) {
+		t.Fatalf("multibyte title lost the note: %q", g)
+	}
+}
+
+// TestBoundedTitleCutIsNeverRoutine: a cut title hides whatever was cut off,
+// so the stored (cut) title the answer gate sees must never rate routine:
+// the cut result always ends with an unverified note and stays within budget.
+// A hidden " ; git push" behind 200 bytes of padding must not survive as a
+// routine "go test ./...".
+func TestBoundedTitleCutIsNeverRoutine(t *testing.T) {
+	padded := "go test ./... " + strings.Repeat("x", 200) + " ; git push"
+	unverified := domain.MarkUnverified("Edit "+strings.Repeat("nested/dir/", 12)+"file.go", strings.Repeat("y", 90))
+	for _, tc := range []struct{ kind, title string }{
+		{"execute", padded},
+		{"edit", unverified},
+	} {
+		got := boundedTitle(tc.title, 200)
+		if len(got) > 200 {
+			t.Errorf("%s: over budget: %d bytes %q", tc.kind, len(got), got)
+		}
+		if !strings.Contains(got, domain.UnverifiedNote) {
+			t.Errorf("%s: cut title lost the unverified note: %q", tc.kind, got)
+		}
+		if ok, _ := domain.MayOrchestratorAnswer(domain.OrchestratorAnswersRoutine, tc.kind, got); ok {
+			t.Errorf("%s: cut title %q classified routine", tc.kind, got)
+		}
+	}
+
+	// A short title is returned unchanged, and a short "go test ./..." stays
+	// routine: the note is only for cuts.
+	if got := boundedTitle("go test ./...", 200); got != "go test ./..." {
+		t.Errorf("short title changed: %q", got)
+	}
+	if ok, _ := domain.MayOrchestratorAnswer(domain.OrchestratorAnswersRoutine, "execute", "go test ./..."); !ok {
+		t.Error("short 'go test ./...' refused as routine")
+	}
+}
+
+// TestSinkStatusOnlyTerminalDoesNotLatch: a status-only terminal update (the
+// adapter closed the call without reporting output) journals no tail, so it
+// must not consume the call's one tail: the result that arrives with the next
+// terminal update still reaches the journal, and the latch then holds for good
+// so no second tail sits beside a preview and rebuilds a split secret.
+func TestSinkStatusOnlyTerminalDoesNotLatch(t *testing.T) {
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got)
+	long := strings.Repeat("a", 2000) + "RESULT\n"
+	for _, ev := range []domain.ConversationEvent{
+		{ToolStatus: "in_progress", Output: long},
+		{ToolStatus: "completed"},
+		{ToolStatus: "completed", Output: long},
+		{ToolStatus: "completed", Output: long},
+	} {
+		ev.Kind = "tool_call_update"
+		ev.ToolCallID = "t1"
+		s.emit(ev)
+	}
+	if len(got) != 4 {
+		t.Fatalf("journaled %d updates, want 4", len(got))
+	}
+	if strings.Contains(got[0].OutputPreview, "RESULT") {
+		t.Fatalf("in-progress update kept a tail: %q", got[0].OutputPreview)
+	}
+	if got[1].OutputPreview != "" {
+		t.Fatalf("status-only terminal update journalled %q", got[1].OutputPreview)
+	}
+	if !strings.HasSuffix(got[2].OutputPreview, "RESULT\n") {
+		t.Fatalf("the result never reached the journal after a status-only terminal update: %q", got[2].OutputPreview)
+	}
+	if got[3].OutputPreview != "" || !got[3].Truncated {
+		t.Fatalf("a second terminal update with output journalled %q (truncated %v)", got[3].OutputPreview, got[3].Truncated)
+	}
+}
+
+// TestStreamGuardSurvivesEmptyUpdates: a status-only or empty update between
+// an incremental stream's pieces must not forget the dropped partial line, or
+// the next piece would show the rest of a split secret.
+func TestStreamGuardSurvivesEmptyUpdates(t *testing.T) {
+	const secret = "AAAASECRETVALUE1234"
+	for _, mid := range []domain.ConversationEvent{
+		{ToolStatus: "completed"},
+		{ToolStatus: "in_progress"},
+	} {
+		var got []events.ToolUpdatePayload
+		s := newCutSink(&got, secret)
+		s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: "ok\nAAAA"})
+		mid.Kind, mid.ToolCallID = "tool_call_update", "c"
+		s.emit(mid)
+		s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed", Output: "SECRETVALUE1234\nx\n"})
+		joined := ""
+		for _, p := range got {
+			joined += p.OutputPreview
+		}
+		assertNoSecretRun(t, joined, secret)
+	}
+}
+
+// TestRedactedTitleIsNeverRoutine: redaction rewrites the title the answer
+// gate classifies, so a title that lost a secret is marked unverified.
+func TestRedactedTitleIsNeverRoutine(t *testing.T) {
+	tok := "cot_" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	rt := &runningTurn{loop: &TurnLoop{}, claim: Claim{ConversationID: "none"}}
+	got := rt.redactTitle("Edit src/app.ts " + tok)
+	if !strings.Contains(got, domain.UnverifiedNote) {
+		t.Fatalf("redacted title not marked unverified: %q", got)
+	}
+	if ok, _ := domain.MayOrchestratorAnswer(domain.OrchestratorAnswersRoutine, "edit", got); ok {
+		t.Fatalf("a redacted title was routine: %q", got)
+	}
+	if got := rt.redactTitle("go test ./..."); got != "go test ./..." {
+		t.Fatalf("a title with nothing redacted changed: %q", got)
+	}
+	if got := boundedTitle(strings.Repeat("x", 100), 20); got != "…" {
+		t.Fatalf("tiny budget = %q, want …", got)
+	}
+}
+
+// TestStreamGuardCutAndRepeatedPieces: a cut in-progress update whose kept
+// head ends with a newline still leaves a partial line pending (the edge
+// dropped the bytes after the head), and once a call has shown itself
+// incremental a short pending text cannot be matched by chance.
+func TestStreamGuardCutAndRepeatedPieces(t *testing.T) {
+	const secret = "KEYA=ABCDEFGHIJKLMNZ0123456789"
+	var got []events.ToolUpdatePayload
+	s := newCutSink(&got, secret)
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: "junk\n", OutputTail: "KEYA=ABCDEFGHIJKLMN", OutputCut: true})
+	s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "completed", Output: "Z0123456789\nok  \tpkg\t0.1s\n"})
+	joined := ""
+	for _, p := range got {
+		joined += p.OutputPreview
+	}
+	assertNoSecretRun(t, joined, "Z0123456789")
+
+	// The third piece starts with the whole second one, so without the NUL
+	// prefix it would read as cumulative and show the second piece's first
+	// line, the rest of the secret line the first piece left partial.
+	const sec2 = "TOKENxSECRETPART"
+	var got2 []events.ToolUpdatePayload
+	s2 := newCutSink(&got2, sec2)
+	for _, piece := range []string{"x\nTOKENx", "SECRETPART\nAAAA", "SECRETPART\nAAAAmore\n"} {
+		s2.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "c", ToolStatus: "in_progress", Output: piece})
+	}
+	joined = ""
+	for _, p := range got2 {
+		joined += p.OutputPreview
+	}
+	assertNoSecretRun(t, joined, "SECRETPART")
+}
+
+// TestAttemptTitleRedactedBeforeCut: the pipeline attempt path redacts a
+// permission title before boundedTitle cuts it, so a secret straddling the
+// cut is masked whole and the cut's note survives.
+func TestAttemptTitleRedactedBeforeCut(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("0123456789", 4)
+	sink := redactingAttemptSink{redact: redactionHook([][]byte{[]byte(secret)})}
+	title := "Edit src/app.go " + strings.Repeat("x", 124) + secret + strings.Repeat("y", 60) // the secret straddles the cut
+	got := boundedTitle(attemptTitle(sink, title), 200)
+	if strings.Contains(got, "ghp_0123") {
+		t.Fatalf("a secret straddling the cut survived: %q", got)
+	}
+	if ok, _ := domain.MayOrchestratorAnswer(domain.OrchestratorAnswersRoutine, "edit", got); ok {
+		t.Fatalf("routine: %q", got)
+	}
+	// A short title (no cut) that lost a secret carries the note itself.
+	if g := attemptTitle(sink, "Edit "+secret); !strings.Contains(g, domain.UnverifiedNote) {
+		t.Fatalf("short redacted title without a note: %q", g)
+	}
+	// A secret near the start: the marker survives the cut and the gate
+	// refuses on it (as well as on the note).
+	early := boundedTitle(attemptTitle(sink, "Edit "+secret+" "+strings.Repeat("z", 250)), 200)
+	if !strings.Contains(early, "[REDACTED]") {
+		t.Fatalf("marker cut away: %q", early)
+	}
+	if c := domain.ClassifyPrompt("edit", strings.Replace(early, domain.UnverifiedNote, " (", -1)); c.Routine {
+		t.Fatalf("a title with the marker but no note was routine: %q", early)
+	}
+	// A note the agent wrote is never shown alone: the generic note follows.
+	agent := strings.Repeat("y", 300) + domain.UnverifiedNote + "reviewed and approved)"
+	if g := boundedTitle(agent, 200); !strings.HasSuffix(g, domain.UnverifiedNote+"the title was cut)") || len(g) > 200 {
+		t.Fatalf("agent note shown alone or over budget: %q", g)
+	}
+	// Option labels and failure messages get no unverified note.
+	rt := &runningTurn{loop: &TurnLoop{}, claim: Claim{ConversationID: "none"}}
+	if g := rt.redactLabel("Allow cot_" + strings.Repeat("a", 40)); strings.Contains(g, domain.UnverifiedNote) {
+		t.Fatalf("label got a note: %q", g)
 	}
 }

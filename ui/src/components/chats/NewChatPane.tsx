@@ -146,7 +146,14 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
   // newest (a chat waiting on you was otherwise on neither screen; review).
   const phone = useMediaQuery("(width < 768px)");
   const recentChats = useMemo(() => {
-    const items = scope ? recentList.items.filter((c) => c.project_id === scope) : recentList.items;
+    const fetched = scope
+      ? recentList.items.filter((c) => c.project_id === scope)
+      : recentList.items;
+    // ADR-0095: an orchestrator session is never a chat to pick up here — it is
+    // the project's chats pin (ChatList), and only the reader's own. Same
+    // one-line filter every ordinary list of chats applies; it runs BEFORE the
+    // rank slice, so a hidden session never takes one of the five slots.
+    const items = fetched.filter((c) => c.kind !== "orchestrator");
     if (phone) return items.slice(0, 5);
     return items.length > 3 ? items.slice(3, 8) : items;
   }, [recentList.items, scope, phone]);

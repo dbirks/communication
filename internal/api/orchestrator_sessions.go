@@ -138,25 +138,52 @@ func (h *orchHandlers) scope(w http.ResponseWriter, r *http.Request) (Caller, Or
 }
 
 // tokenStillValid re-resolves the request's bearer token. Without a resolver
-// (tests that stub the middleware) it trusts the original check.
-func (h *orchHandlers) tokenStillValid(r *http.Request) bool {
+// (tests that stub the middleware) it trusts the original check. The results
+// say whether the token is still valid and, separately, whether the resolver
+// could not decide at all: only an invalid-token answer is 401, an outage is
+// 503 — the same split the middleware makes, never a fake "your token is bad".
+func (h *orchHandlers) tokenStillValid(r *http.Request) (valid, unavailable bool) {
 	if h.srv == nil || h.srv.orchestrator == nil {
-		return true
+		return true, false
 	}
 	token, ok := bearerToken(r)
 	if !ok {
-		return false
+		return false, false
 	}
 	p, sc, err := h.srv.orchestrator.ResolveOrchestrator(r.Context(), token)
-	return err == nil && p != nil && p.UserID != "" && sc.ConversationID != ""
+	switch {
+	case errors.Is(err, ErrUnauthenticated):
+		return false, false
+	case err != nil:
+		return false, true
+	case p == nil || p.UserID == "" || sc.ConversationID == "":
+		return false, false
+	}
+	return true, false
 }
 
 // target resolves a session id the orchestrator may act on: a chat of its own
 // project. Its own conversation, another orchestrator, or anything outside the
-// project answers 404 — never a hint that the id exists.
-func (h *orchHandlers) target(w http.ResponseWriter, r *http.Request, c Caller, sc OrchestratorScope) (ConversationView, bool) {
+// project answers 404 — never a hint that the id exists. action names the
+// calling route's action — the same name its fail() calls audit under — so the
+// denial row says which route was refused.
+func (h *orchHandlers) target(w http.ResponseWriter, r *http.Request, c Caller, sc OrchestratorScope, action string) (ConversationView, bool) {
 	id := r.PathValue("id")
 	notFound := func() (ConversationView, bool) {
+		// Every 404 arm here is a scope refusal on the bearer surface: it writes
+		// the same audit_events outcome='denied' row the browser routes write
+		// (ADR-0014 § 3) through the shared helper, then answers 404. The row is
+		// attributed to the TOKEN'S OWN project and organization (the
+		// orchestrator scope) — never to the requested id's project — so probing
+		// another project's conversation cannot write a denial into that
+		// project's audit trail. The requested id goes into the detail only when
+		// it is a valid UUID; a malformed id says "malformed id". The 404 body is
+		// byte-identical across every arm.
+		detail := "malformed id"
+		if validUUID(id) {
+			detail = fmt.Sprintf("no such session %s in this project, or the orchestrator may not target it", id)
+		}
+		h.cnv.denied(w, r, c, cnvAtProject(action, sc.ProjectID), detail)
 		WriteProblem(w, http.StatusNotFound, "Not Found", "No such session in this project.")
 		return ConversationView{}, false
 	}
@@ -168,7 +195,7 @@ func (h *orchHandlers) target(w http.ResponseWriter, r *http.Request, c Caller, 
 		if errors.Is(err, ErrConversationNotFound) || errors.Is(err, ErrConversationForbidden) {
 			return notFound()
 		}
-		h.cnv.fail(w, r, c, cnvAtConversation("orchestrator.session", id), err)
+		h.cnv.fail(w, r, c, cnvAtConversation(action, id), err)
 		return ConversationView{}, false
 	}
 	if view.ProjectID != sc.ProjectID {
@@ -176,7 +203,7 @@ func (h *orchHandlers) target(w http.ResponseWriter, r *http.Request, c Caller, 
 	}
 	kinds, err := h.orch.ConversationKinds(r.Context(), c, sc.ProjectID)
 	if err != nil {
-		h.cnv.fail(w, r, c, cnvAtConversation("orchestrator.session", id), err)
+		h.cnv.fail(w, r, c, cnvAtConversation(action, id), err)
 		return ConversationView{}, false
 	}
 	if kinds[id] == "orchestrator" {
@@ -414,7 +441,7 @@ func (h *orchHandlers) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, ok := h.target(w, r, c, sc)
+	view, ok := h.target(w, r, c, sc, "orchestrator.sessions.get")
 	if !ok {
 		return
 	}
@@ -430,7 +457,7 @@ func (h *orchHandlers) send(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, ok := h.target(w, r, c, sc)
+	view, ok := h.target(w, r, c, sc, "orchestrator.sessions.send")
 	if !ok {
 		return
 	}
@@ -462,18 +489,14 @@ func (h *orchHandlers) wait(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, ok := h.target(w, r, c, sc)
+	view, ok := h.target(w, r, c, sc, "orchestrator.sessions.wait")
 	if !ok {
 		return
 	}
-	timeout := orchDefaultWait
-	if v := r.URL.Query().Get("timeout"); v != "" {
-		secs, err := strconv.Atoi(v)
-		if err != nil || secs < 1 {
-			cnvInvalid(w, "timeout is a whole number of seconds.")
-			return
-		}
-		timeout = min(time.Duration(secs)*time.Second, orchMaxWait)
+	timeout, ok := orchWaitTimeout(r.URL.Query().Get("timeout"))
+	if !ok {
+		cnvInvalid(w, "timeout is a whole number of seconds, at least 1.")
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -494,9 +517,17 @@ func (h *orchHandlers) wait(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(h.pollEvery):
 		}
 		// A long wait re-checks its token each poll: a revoked or expired
-		// token (session closed, orchestrator turned off) ends the wait.
-		if !h.tokenStillValid(r) {
-			WriteProblem(w, http.StatusUnauthorized, "Unauthenticated", "The orchestrator token is not valid.")
+		// token (session closed, orchestrator turned off) ends the wait. A
+		// resolver that cannot decide (a store outage) is 503 like the
+		// middleware — never a 401 blaming the caller's token.
+		valid, unavailable := h.tokenStillValid(r)
+		if !valid {
+			if unavailable {
+				WriteProblem(w, http.StatusServiceUnavailable, "Authentication Unavailable",
+					"The server could not verify the orchestrator token. Try again shortly.")
+			} else {
+				WriteProblem(w, http.StatusUnauthorized, "Unauthenticated", "The orchestrator token is not valid.")
+			}
 			return
 		}
 		next, err := h.store.GetConversation(ctx, c, view.ID)
@@ -519,12 +550,14 @@ func (h *orchHandlers) answer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, ok := h.target(w, r, c, sc)
+	view, ok := h.target(w, r, c, sc, "orchestrator.sessions.answer")
 	if !ok {
 		return
 	}
 	requestID := r.PathValue("requestId")
 	if !validUUID(requestID) {
+		// Audited like every bearer-surface denial (token's own project).
+		h.cnv.denied(w, r, c, cnvAtProject("orchestrator.sessions.answer", sc.ProjectID), "malformed prompt id")
 		WriteProblem(w, http.StatusNotFound, "Not Found", "No such prompt.")
 		return
 	}
@@ -535,7 +568,15 @@ func (h *orchHandlers) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.orch.DecidePermissionAsOrchestrator(r.Context(), c, sc, view.ID, requestID, body.OptionID)
 	if errors.Is(err, ErrOrchestratorAnswerRefused) {
-		WriteProblem(w, http.StatusForbidden, "Not Allowed", cnvSentinelDetail(err, ErrOrchestratorAnswerRefused))
+		// The refusal is audited like every other denied write (ADR-0014 § 3);
+		// the store's wrapped reason is logged, the 403 text is unchanged.
+		detail := cnvSentinelDetail(err, ErrOrchestratorAnswerRefused)
+		reason := detail
+		if reason == "" {
+			reason = "the prompt's repository does not allow orchestrator answers"
+		}
+		h.cnv.denied(w, r, c, cnvAtConversation("orchestrator.sessions.answer", view.ID), reason)
+		WriteProblem(w, http.StatusForbidden, "Not Allowed", detail)
 		return
 	}
 	if err != nil {
@@ -560,7 +601,7 @@ func (h *orchHandlers) transcript(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	view, ok := h.target(w, r, c, sc)
+	view, ok := h.target(w, r, c, sc, "orchestrator.sessions.transcript")
 	if !ok {
 		return
 	}
@@ -614,10 +655,40 @@ func orchReadTranscript(ctx context.Context, c Caller, j OrchestratorJournal, co
 			out.After = e.GlobalSeq
 		}
 		if len(envs) < orchTranscriptPage {
-			break
+			return out, nil
 		}
 	}
+	// The 20-page cap was spent on full pages: one cheap probe says whether
+	// events remain. A probe that cannot decide (a journal error) fails closed:
+	// truncated: true, never a complete read that might be missing events.
+	more, err := j.ConversationEventsAfter(ctx, c, conversationID, out.After, 1)
+	if err != nil || len(more) > 0 {
+		out.Truncated = true
+	}
 	return out, nil
+}
+
+// orchWaitTimeout parses ?timeout (a whole number of seconds). Only values
+// ABOVE the cap are clamped, and only BEFORE any Duration math: a huge value
+// (a 9223372037-style overflow attempt) must never reach
+// time.Duration(secs)*time.Second — the product would wrap negative and the
+// wait would end instantly. A non-positive value is invalid, not a default:
+// api/openapi.yaml declares minimum: 1, and the CLI's `wait --timeout 0` relies
+// on the 422. ok is false for values that are not whole seconds or are
+// non-positive.
+func orchWaitTimeout(v string) (time.Duration, bool) {
+	if v == "" {
+		return orchDefaultWait, true
+	}
+	secs, err := strconv.Atoi(v)
+	if err != nil || secs < 1 {
+		return 0, false
+	}
+	const maxSecs = int(orchMaxWait / time.Second)
+	if secs > maxSecs {
+		return orchMaxWait, true
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // orchCutLine cuts `line` to orchMaxTranscriptLen bytes on a rune boundary and

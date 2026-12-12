@@ -183,6 +183,10 @@ export function buildLanes(
       finished.push(entry);
   }
   for (const conversation of conversations) {
+    // ADR-0095: an orchestrator session is never an ordinary lane card — it is
+    // the project's chats pin (ChatList), and only the reader's own. Same
+    // one-line filter every ordinary list of chats applies.
+    if (conversation.kind === "orchestrator") continue;
     const entry: LaneEntry = { kind: "chat", at: conversation.updated_at, conversation };
     if (NEEDS_YOU_CHAT_STATUSES.has(conversation.status)) needsYou.push(entry);
     else if (RUNNING_CHAT_STATUSES.has(conversation.status)) running.push(entry);

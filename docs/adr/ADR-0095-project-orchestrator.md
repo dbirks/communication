@@ -395,6 +395,62 @@ plan. This section replaces anything it contradicts above.
       single-worker install (Helm sets the URL by default). The `permission.decided` envelope's actor stays the
       human the orchestrator acts for (adding an actor kind is an event-schema change); the payload's
       `decided_by_kind`/`decided_by_conversation_id` carry the attribution.
+13. **Final review fleet (2026-12-12, on a8b72fc).** Nine pi reviewers, one area each, plus a fresh review.
+    - Must-fix: the answer gate classifies the title stored in `permission_requests`, which the worker cut to 200
+      bytes, so a cut could hide a command's dangerous end or drop the `(unverified: …)` note (a cut `Edit …`
+      title was routine). Every cut title now ends with an unverified note (the title's own trailing note when it
+      fits in half the budget, else "the title was cut"), and `ClassifyPrompt` refuses a title ending in "…".
+    - Settings: a case-different id of the same profile no longer reads as a move (no event, no token
+      revocation). Lock order: every journal writer (settings, repository add/patch, membership) appends, taking
+      the project's journal lock, before it updates the project row; the orchestrator answer path share-locked the
+      repository and project rows first and deadlocked against them (verified 40P01), so it now takes the journal
+      lock before its share locks.
+    - A permission title that lost a secret to redaction is marked unverified (redaction rewrites the text the
+      gate classifies), both paths redact before the 200-byte cut, an agent-written trailing note is kept only with
+      the generic note after it, and `ClassifyPrompt` also refuses any title containing a redaction marker
+      (`[redacted…`, `<redacted>`, any case: a later redaction pass can eat a note); the token resolver compares expiry on the database clock.
+    - Tokens: mint times come from the database clock (a fast worker clock extended an unbound token's life); the
+      reconciler also revokes a live token whose binding is not `connected`; comments claim only the
+      revocations that happen (close, profile clear, sweep; the resolver refuses the rest); migration `00041`
+      makes `orchestrator_tokens.binding_id` `ON DELETE SET NULL` so a binding can be pruned, with a `BEFORE DELETE`
+      trigger on `acp_session_bindings` that revokes the binding's live tokens in the same transaction.
+    - CLI: redirects are never followed (Go forwards `Authorization` to the same host on another port); `send`
+      prints "busy" only for a 409 whose type's last segment is exactly turn-in-progress, else the problem's detail
+      with "(HTTP 409)"; `--json` rejects a non-JSON or capped body and treats 204 like plain mode; `start` requires
+      `--repo`; usage errors exit 2 and `-h` anywhere is help with no request. Output: server text is stripped of
+      control characters and error text capped; whole `cot_` tokens and the file token are redacted; all output is
+      buffered and refused (exit 1) if, after decoding escapes and deleting whitespace, control and Unicode
+      format/separator characters, it contains the file token. Partial-token redaction was tried and dropped: it
+      orphaned suffixes and refused ordinary prose. Serve keeps only token hashes and the worker journal redacts
+      `cot_` tokens, so this guard is defence in depth for the one secret the process holds. The guard targets accidental
+      printing (an echo, a log line, any escaping or invisible split); it does not try to defeat deliberate
+      obfuscation such as visible filler characters between short fragments, since the agent that runs the CLI can
+      read its own token file anyway. Kept on purpose: the CLI
+      honours `HTTP(S)_PROXY`, because nono's proxy is the sandbox's only egress path to serve; with an `http://`
+      serve URL that local proxy sees the bearer header, as it is part of the worker's own sandbox.
+    - Session API: `wait` answers 503 (not 401) for a resolver error other than an invalid token; `?timeout` is
+      clamped before it is multiplied (an overflow ended a wait at once), non-positive stays 422; `read` reports
+      `truncated` at the 20-page cap and when its probe fails; every refusal to reach a session or prompt (an id
+      outside the orchestrator's scope, a malformed id, a refused answer) writes an audit row against the token's own
+      project, never the requested id's project, under the route's action; an unknown repository name in a list
+      filter or a start request is input, answered 404 without a denial row.
+    - UI: the "sent by the orchestrator" mark comes from the `conversation.message.user` frame (only the value
+      `orchestrator` is taken from it), so it survives the turn's end, in the transcript and the attempt dock;
+      orchestrator chats are left out of the command palette, starter pills, repository lanes, happening-now, new
+      chat pane and the Threads count; the pin ignores an archived orchestrator. The Needs-you badge still counts a
+      pending prompt in the orchestrator's own session: that is a decision for its owner.
+    - Output previews: a status-only terminal update no longer consumes the one tail; an incremental stream's next
+      piece drops its first line when the previous update dropped a partial line, and an update with no output
+      keeps that state; a tail cut that lands on a line boundary keeps the whole line. Known limits: the FIRST incremental
+      piece that happens to begin with the whole previous text reads as cumulative; a final update whose output
+      ends mid-line keeps that line, since nothing follows it (a secret the agent printed only in part, which the
+      original head-only pipeline also showed).
+    - Decided, no code change: codex-acp wraps commands in `bash -lc`, and the title shows the inner command. A
+      login shell reads profile files from `$HOME`, but writing them needs a non-routine prompt or repository code
+      a routine command already runs (the accepted "routine is not safe" residual above), so it adds no
+      capability; marking every `bash -lc` unverified would make no Codex prompt routine.
+    - Kept: a cut title's kept note can be agent text shaped like a note (display only; the gate still refuses);
+      a dropped partial line may give an empty preview marked truncated (accurate).
 
 ## Consequences
 - The owner can coordinate a project from one chat with any agent, including a local pi model.
@@ -430,10 +486,11 @@ plan. This section replaces anything it contradicts above.
   behaviour yet.
 
 ## Migration/rollback
-Additive, in two migrations: `00038` (nullable `projects.orchestrator_profile_id`,
+Additive: `00038` (nullable `projects.orchestrator_profile_id`,
 `repositories.orchestrator_answers` default `off`, `conversations.kind` default `chat` with one open orchestrator
 per project and owner, `permission_requests.decided_by_conversation_id` plus the widened `decided_by_kind` and
 decision CHECKs, and the `orchestrator_tokens` table storing only SHA-256) and `00039`
 (`conversation_turns.submitted_by_conversation_id` with the two-way honesty CHECK, `submitted_via` gaining
-`orchestrator`). Rollback: clear the profile id (no orchestrator starts), revoke all orchestrator tokens; the
+`orchestrator`), then `00040` (token `binding_id`) and `00041` (that foreign key `ON DELETE SET NULL` plus the revoking trigger;
+Down drops the trigger and restores the plain key). Rollback: clear the profile id (no orchestrator starts), revoke all orchestrator tokens; the
 columns can stay.

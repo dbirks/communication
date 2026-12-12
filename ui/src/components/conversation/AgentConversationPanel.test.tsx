@@ -529,6 +529,75 @@ describe("AgentConversationPanel (dock)", () => {
     expect(onBehalf[0].textContent).toBe("sent by the orchestrator for Dana Observer");
   });
 
+  it("keeps the orchestrator mark after the turn ends — no active_turn, no row (ADR-0095 § 5)", async () => {
+    // The closed turn: `getConversation` serves `active_turn` only for a
+    // non-terminal turn, so once the turn ends the row is gone. The frame's
+    // own `submitted_via` must still read the turn as sent by the
+    // orchestrator for the person — never as a turn the person typed.
+    // Dana holds control, so the directory hint names her without a row.
+    const closed: Conversation = { ...controlledByOther };
+    renderPanel(dock({ attemptTurnId: "01987a99-0000-7000-8000-abcdef012347" }), routes(closed));
+    const source = FakeEventSource.last();
+    act(() => {
+      source.emit(
+        conversationEvent(
+          "conversation.message.user",
+          {
+            turn_id: turnId,
+            submitted_by: otherUserId,
+            text: "Run the test suite and report back",
+            submitted_via: "orchestrator",
+            submitted_by_conversation_id: "01987a99-0000-7000-8000-abcdef012399",
+          },
+          { global_seq: 5310 },
+        ),
+      );
+      source.emit(
+        conversationEvent(
+          "conversation.turn.completed",
+          { turn_id: turnId, stop_reason: "end_turn" },
+          { global_seq: 5311 },
+        ),
+      );
+    });
+
+    const transcript = await screen.findByTestId("transcript");
+    expect(transcript.textContent).toContain("sent by the orchestrator for Dana Observer");
+    // Neither the human wording nor the raw orchestrator conversation id.
+    expect(transcript.textContent).not.toContain("human turn — prompted by");
+    expect(transcript.textContent).not.toContain("01987a99-0000-7000-8000-abcdef012399");
+  });
+
+  it("still reads a closed human turn as a human turn", async () => {
+    // The frame fix must not swallow the honest case: a closed turn whose
+    // frame carries no `submitted_via` and whose row is gone reads exactly as
+    // a human turn did before.
+    const closed: Conversation = { ...controlledByOther };
+    renderPanel(dock({ attemptTurnId: "01987a99-0000-7000-8000-abcdef012347" }), routes(closed));
+    const source = FakeEventSource.last();
+    act(() => {
+      source.emit(
+        conversationEvent(
+          "conversation.message.user",
+          { turn_id: turnId, submitted_by: otherUserId, text: "Keep the diff minimal" },
+          { global_seq: 5320 },
+        ),
+      );
+      source.emit(
+        conversationEvent(
+          "conversation.turn.completed",
+          { turn_id: turnId, stop_reason: "end_turn" },
+          { global_seq: 5321 },
+        ),
+      );
+    });
+
+    const transcript = await screen.findByTestId("transcript");
+    expect(transcript.textContent).toContain("human turn — prompted by Dana Observer");
+    expect(transcript.textContent).not.toContain("sent by the orchestrator");
+    expect(within(transcript).queryAllByTestId("turn-on-behalf-of")).toHaveLength(0);
+  });
+
   it("makes the dock's Take control a two-step confirm, and the card says what a takeover does", async () => {
     const taken: Conversation = {
       ...runControlled,

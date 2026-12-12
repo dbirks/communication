@@ -39,7 +39,11 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 		t.Fatalf("set orchestrator profile: %v", err)
 	}
 
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	// The mint stamps created_at/expires_at from the database clock (a fast
+	// worker clock must not stretch a token's life), so the clock pin here is
+	// the database clock's neighbourhood rather than a fixed date: the expiry
+	// checks below still pin a store clock an hour past the mint.
+	now := time.Now()
 	s := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now }}
 
 	// Refusals: a plain chat, the wrong project owner.
@@ -112,10 +116,17 @@ func TestOrchestratorTokensMintResolveRevoke(t *testing.T) {
 		}
 	}
 
-	// Expiry.
-	later := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now.Add(time.Hour + time.Second) }}
-	if _, err := later.ResolveOrchestratorToken(ctx, token); !errors.Is(err, ErrOrchestratorTokenInvalid) {
+	// Expiry is the database clock's: a resolver whose own clock is behind
+	// still refuses a token past its expires_at.
+	if _, err := pool.Exec(ctx, `UPDATE orchestrator_tokens SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 second' WHERE token_sha256 = $1`, hashOrchestratorToken(token)); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+	earlier := &OrchestratorTokenStore{Pool: pool, Now: func() time.Time { return now.Add(-6 * time.Hour) }}
+	if _, err := earlier.ResolveOrchestratorToken(ctx, token); !errors.Is(err, ErrOrchestratorTokenInvalid) {
 		t.Errorf("expired token err = %v, want ErrOrchestratorTokenInvalid", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE orchestrator_tokens SET expires_at = now() + interval '1 hour' WHERE token_sha256 = $1`, hashOrchestratorToken(token)); err != nil {
+		t.Fatalf("unexpire: %v", err)
 	}
 
 	// Revocation.

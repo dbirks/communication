@@ -58,8 +58,15 @@ type turnSink struct {
 	// output tail; later updates for that call journal no output, so no
 	// following preview can sit beside that tail and rebuild a split secret.
 	tailShown map[string]bool
-	closed    bool
-	lost      bool
+	// streamPartial remembers, per tool call, the raw output of the previous
+	// update when that update dropped a partial last line: an adapter may
+	// stream incremental pieces instead of cumulative output, so the next
+	// update can start mid-line and its first line needs the same drop.
+	// At most one entry per call, deleted on a line-boundary update or a
+	// terminal status; lazily initialised like tailShown.
+	streamPartial map[string]string
+	closed        bool
+	lost          bool
 }
 
 // sinkWriter is the journal surface a turnSink writes through: the cadence it
@@ -88,12 +95,13 @@ func (l *TurnLoop) newSink(c Claim, ctx context.Context, onLost func()) *turnSin
 			write:  func(ctx context.Context, ev TurnEvent) error { return l.store.AppendTurnEvent(ctx, c, ev) },
 			redact: l.unitRedact(c.ConversationID),
 		},
-		claim:     c,
-		log:       l.log,
-		onLost:    onLost,
-		ctx:       ctx,
-		updateSeq: map[string]int{},
-		tailShown: map[string]bool{},
+		claim:         c,
+		log:           l.log,
+		onLost:        onLost,
+		ctx:           ctx,
+		updateSeq:     map[string]int{},
+		tailShown:     map[string]bool{},
+		streamPartial: map[string]string{},
 	}
 }
 
@@ -323,6 +331,52 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		terminal := isTerminalToolStatus(ev.ToolStatus)
 		text := ev.Output
 		dropped := false
+		// Incremental-stream guard. ACP says a tool update's output is
+		// cumulative (each update carries all output so far), but an adapter
+		// may stream incremental pieces instead: then this update's text
+		// starts mid-line with the rest of the line the previous update
+		// dropped as partial — possibly the rest of a secret line, which the
+		// redactor cannot match as a fragment. If the previous update for
+		// this call dropped a partial line and this one does not carry that
+		// text, its first line is a fragment too: drop it before redaction.
+		streamFragment := false
+		if prev, ok := s.streamPartial[ev.ToolCallID]; ok && text != "" && !strings.HasPrefix(text, prev) {
+			streamFragment = true
+		}
+		if streamFragment {
+			text = dropFirstLine(text)
+			dropped = true
+		}
+		// Keep at most one previous text per call: remember this update's
+		// raw output whenever a partial line stays pending, and forget it
+		// only once output really ends on a line boundary or a terminal
+		// update carries output. An update with no output (status-only,
+		// terminal or not) changes nothing: forgetting there would let the
+		// next incremental piece show the rest of the dropped line. A cut
+		// update never ends on a line boundary, whatever its kept head ends
+		// with: the edge dropped the bytes after it. Once a call has shown
+		// itself incremental, the stored text gets a NUL prefix no real
+		// output starts with, so a short pending text (an indentation run, a
+		// rule of "=") cannot be matched by chance again. Known limit: the
+		// FIRST incremental piece of a call that happens to start with the
+		// whole previous text reads as cumulative (the two are
+		// indistinguishable); the original head-only pipeline showed such
+		// fragments too. Dropping a fragment line can drop a result line glued
+		// to it; Truncated says so.
+		switch {
+		case ev.Output == "":
+		case terminal || (!ev.OutputCut && strings.HasSuffix(ev.Output, "\n")):
+			delete(s.streamPartial, ev.ToolCallID)
+		default:
+			if s.streamPartial == nil {
+				s.streamPartial = map[string]string{}
+			}
+			pending := ev.Output
+			if streamFragment {
+				pending = "\x00" + pending
+			}
+			s.streamPartial[ev.ToolCallID] = pending
+		}
 		if !terminal && text != "" && !strings.HasSuffix(text, "\n") {
 			// A streamed update can stop mid-line, and a redactor cannot match
 			// a value's or a line's partial fragment; redacting the whole
@@ -346,6 +400,9 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 			// cut split — every other line is whole, and the redactor matches
 			// whole values and whole lines of them.
 			head := ev.Output
+			if streamFragment {
+				head = dropFirstLine(head)
+			}
 			if i := strings.LastIndex(head, "\n"); i >= 0 {
 				head = head[:i]
 			} else {
@@ -383,7 +440,15 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		preview := ""
 		if !s.tailShown[ev.ToolCallID] {
 			preview = outputPreview(output, ev.ToolStatus, s.w.cfg.MaxPreviewBytes)
-			if isTerminalToolStatus(ev.ToolStatus) {
+			if isTerminalToolStatus(ev.ToolStatus) && output != "" {
+				// Latch on the update that actually journalled a tail. A
+				// status-only terminal update (an adapter may close a call
+				// before it reports the result) journals nothing, so it must
+				// not consume the one tail: otherwise the result never reaches the
+				// journal and Truncated claims a gap that was never shown. The
+				// latch itself still holds — exactly one terminal update with
+				// output shows a tail, so no second tail can sit beside a preview
+				// and rebuild a split secret.
 				s.tailShown[ev.ToolCallID] = true
 			}
 		}
@@ -421,6 +486,16 @@ func (s *turnSink) fullText() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.full.String()
+}
+
+// dropFirstLine removes everything up to and including the first "\n" (the
+// whole text when there is none): the mid-line fragment an incremental
+// stream starts with cannot be redacted, so it never reaches the journal.
+func dropFirstLine(text string) string {
+	if i := strings.Index(text, "\n"); i >= 0 {
+		return text[i+1:]
+	}
+	return ""
 }
 
 // redact applies the live unit's secret-redaction hook to text about to enter

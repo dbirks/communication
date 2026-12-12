@@ -197,6 +197,20 @@ func ClassifyPrompt(kind, title string) PromptClass {
 	if strings.Contains(title, UnverifiedNote) {
 		return PromptClass{Reason: "the title does not show everything this tool call does"}
 	}
+	// A cut title ends with the cut ellipsis (…): whatever was cut is hidden
+	// from this gate, so it is never routine whatever else it says. (The
+	// execute arm refuses a truncated command again below; this check also
+	// covers the file kinds, which do not get that check.)
+	if strings.HasSuffix(strings.TrimSpace(title), "…") {
+		return PromptClass{Reason: "the title was cut"}
+	}
+	// Redaction rewrote the title, possibly over the unverified note or the
+	// cut mark: whatever was there is hidden from this gate. Any spelling of a
+	// redaction marker counts; an agent that writes one into its own titles
+	// only opts out of routine answering (the prompt goes to a human).
+	if lt := strings.ToLower(title); strings.Contains(lt, "[redacted") || strings.Contains(lt, "<redacted>") {
+		return PromptClass{Reason: "part of the title was redacted"}
+	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind != "execute" {
 		if !routinePromptKinds[kind] {

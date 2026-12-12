@@ -86,15 +86,17 @@ func (s *OrchestratorTokenStore) mint(ctx context.Context, projectID, conversati
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: token randomness: %w", err)
 	}
 	token := OrchestratorTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
-	now := s.now()
 	scope := OrchestratorScope{
 		ProjectID: projectID, ConversationID: conversationID, UserID: userID,
-		ExpiresAt: now.Add(ttl),
 	}
 	// One statement checks and inserts: the project row is locked FOR SHARE,
 	// so turning the orchestrator off (which revokes the project's tokens in
 	// its own transaction) cannot slip between the check and the insert and
-	// leave a token it never saw.
+	// leave a token it never saw. created_at/expires_at come from the database
+	// clock, not s.now(): the reconciler sweep and every expiry comparison
+	// read the database's time, so a worker clock hours fast must not stretch
+	// a token's life. expires_at is RETURNED so the caller holds exactly what
+	// the store enforced.
 	err := s.Pool.QueryRow(ctx, `
 		WITH ok AS (
 			SELECT 1 FROM conversations c
@@ -103,13 +105,14 @@ func (s *OrchestratorTokenStore) mint(ctx context.Context, projectID, conversati
 			  AND m.role IN ('maintainer', 'contributor')
 			WHERE c.id = $2 AND c.project_id = $3 AND c.created_by = $4
 			  AND c.agent_profile_id = p.orchestrator_profile_id
-			  AND ($7::text = '' OR p.orchestrator_profile_id::text = $7::text)
+			  AND ($6::text = '' OR p.orchestrator_profile_id::text = $6::text)
 			  AND c.kind = 'orchestrator' AND c.status <> 'archived'
 			FOR SHARE OF p)
 		INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
-		SELECT uuidv7(), $1, $3, $2, $4, $5, $6 FROM ok RETURNING id`,
-		hashOrchestratorToken(token), conversationID, projectID, userID, now, scope.ExpiresAt, profileID).
-		Scan(&scope.TokenID)
+		SELECT uuidv7(), $1, $3, $2, $4, now(), now() + make_interval(secs => $5::double precision) FROM ok
+		RETURNING id, expires_at`,
+		hashOrchestratorToken(token), conversationID, projectID, userID, ttl.Seconds(), profileID).
+		Scan(&scope.TokenID, &scope.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: conversation %s is not an open orchestrator of project %s owned by %s", conversationID, projectID, userID)
 	}
@@ -132,18 +135,25 @@ func (s *OrchestratorTokenStore) ResolveOrchestratorToken(ctx context.Context, t
 		FROM orchestrator_tokens t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = t.project_id
-		-- The owner must still be a writing member: a removed (or demoted)
-		-- owner's token is refused from that moment. A removal revokes it;
-		-- a demotion does not, so promoting the owner back inside the TTL
-		-- revives it along with the authority it carries.
+		-- These JOINs are the refusal itself: this resolver does not look up a
+		-- revocation, it re-checks the live state on every resolve. A token
+		-- whose conversation or project row is gone, whose conversation is
+		-- archived or no longer the project's orchestrator, or whose owner lost
+		-- writing membership is refused from that moment. A demotion is not
+		-- permanent: promoting the owner back inside the TTL revives the token
+		-- along with the authority it carries. Revocation rows are written only
+		-- by deliberate session ends: the worker's own revoke on session close,
+		-- the launch that replaces a session, CloseBinding, the reconciler's
+		-- lost-session and sweep passes, and clearing the project's orchestrator
+		-- profile.
 		JOIN memberships m ON m.project_id = t.project_id AND m.user_id = t.user_id
 		  AND m.role IN ('maintainer', 'contributor')
 		WHERE t.token_sha256 = $1
 		  AND c.agent_profile_id = p.orchestrator_profile_id
 		  AND t.revoked_at IS NULL
-		  AND t.expires_at > $2
+		  AND t.expires_at > now() -- the database clock, like the mint and the sweep
 		  AND c.kind = 'orchestrator' AND c.status <> 'archived'`,
-		hashOrchestratorToken(token), s.now()).
+		hashOrchestratorToken(token)).
 		Scan(&sc.TokenID, &sc.ProjectID, &sc.ConversationID, &sc.UserID, &sc.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OrchestratorScope{}, ErrOrchestratorTokenInvalid
@@ -155,12 +165,18 @@ func (s *OrchestratorTokenStore) ResolveOrchestratorToken(ctx context.Context, t
 }
 
 // RevokeOrchestratorTokens ends every live token of one orchestrator
-// conversation (closed, archived, or its owner lost access). It returns how
-// many it revoked.
+// conversation and returns how many it revoked. No production path calls it:
+// the production ends revoke by token id or by binding (the worker's revoke
+// on session close, the launch that replaces a session, CloseBinding, the
+// reconciler's lost-session and sweep passes) or are enforced by refusing the
+// token at resolve time (an archived conversation, a removed owner, a project
+// without an orchestrator profile — see ResolveOrchestratorToken's JOINs).
+// It is the store primitive for a whole-conversation revoke. revoked_at is
+// the database clock.
 func (s *OrchestratorTokenStore) RevokeOrchestratorTokens(ctx context.Context, conversationID string) (int64, error) {
 	tag, err := s.Pool.Exec(ctx, `
-		UPDATE orchestrator_tokens SET revoked_at = $2
-		WHERE conversation_id = $1 AND revoked_at IS NULL`, conversationID, s.now())
+		UPDATE orchestrator_tokens SET revoked_at = now()
+		WHERE conversation_id = $1 AND revoked_at IS NULL`, conversationID)
 	if err != nil {
 		return 0, fmt.Errorf("postgres: revoke orchestrator tokens: %w", err)
 	}
@@ -168,12 +184,13 @@ func (s *OrchestratorTokenStore) RevokeOrchestratorTokens(ctx context.Context, c
 }
 
 // RevokeOrchestratorToken ends one token by id (the worker's live session
-// closing). Revoking an already revoked or unknown id is not an error; the
-// id must be a uuid (the worker only passes ids this store minted).
+// closing — a production path). Revoking an already revoked or unknown id is
+// not an error; the id must be a uuid (the worker only passes ids this store
+// minted). revoked_at is the database clock.
 func (s *OrchestratorTokenStore) RevokeOrchestratorToken(ctx context.Context, tokenID string) error {
 	if _, err := s.Pool.Exec(ctx, `
-		UPDATE orchestrator_tokens SET revoked_at = $2
-		WHERE id = $1::uuid AND revoked_at IS NULL`, tokenID, s.now()); err != nil {
+		UPDATE orchestrator_tokens SET revoked_at = now()
+		WHERE id = $1::uuid AND revoked_at IS NULL`, tokenID); err != nil {
 		return fmt.Errorf("postgres: revoke orchestrator token: %w", err)
 	}
 	return nil

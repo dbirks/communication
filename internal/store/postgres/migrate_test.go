@@ -363,7 +363,16 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // REFERENCES acp_session_bindings (id) naming the session a token was minted
 // for, so whoever closes that binding revokes exactly that token; a partial
 // index on live linked tokens serves the reconciler's revoke).
-const migHeadVersion = 40
+// Head bump for 00041 (ADR-0095: orchestrator_tokens.binding_id's foreign key
+// to acp_session_bindings becomes ON DELETE SET NULL — deleting a binding can
+// no longer fail on a token that still names it; the token row survives with
+// its revocation history, unlinked, and a BEFORE DELETE trigger revokes the
+// binding's live tokens in the deleting transaction itself, so no reconciler
+// pass is needed to make a dead session's token dead. A plain index on
+// binding_id backs the FK's SET NULL action (00040's index is partial on live
+// rows and the FK action cannot use it), and the trigger function pins its
+// search_path at creation).
+const migHeadVersion = 41
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.
