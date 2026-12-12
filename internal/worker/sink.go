@@ -264,8 +264,8 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		if line := retryStatusLine(ev.Text); line != "" {
 			s.flushAllLocked()
 			s.retryNoticeLocked(line)
-			// The launcher restarts the answer: a token in progress ended.
-			s.msgTok = tokenFilter{}
+			// The filter keeps its state: a retry line can land inside a
+			// token, and the rest of it must stay masked.
 			return
 		}
 		// Order is transcript order: a buffered thought goes first.

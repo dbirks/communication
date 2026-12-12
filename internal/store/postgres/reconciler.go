@@ -500,6 +500,17 @@ func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn
 				WHERE id = $1::uuid`, s.conversationID); err != nil {
 				return false, fmt.Errorf("postgres: mark conversation disconnected: %w", err)
 			}
+			// ADR-0095: an orchestrator session lost with its worker never
+			// ran its own revoke. Its token was minted just before this
+			// binding connected; a newer session's token is minted after,
+			// so only tokens up to this binding's connect time are revoked.
+			if _, err := tx.Exec(ctx, `
+				UPDATE orchestrator_tokens t SET revoked_at = now()
+				FROM acp_session_bindings b
+				WHERE b.id = $1::uuid AND t.conversation_id = b.conversation_id
+				  AND t.revoked_at IS NULL AND t.created_at <= b.connected_at`, s.bindingID); err != nil {
+				return false, fmt.Errorf("postgres: revoke a lost orchestrator session's token: %w", err)
+			}
 			r.log.InfoContext(ctx, "agent session lost with its worker",
 				slog.String("binding_id", s.bindingID),
 				slog.String("conversation_id", s.conversationID),

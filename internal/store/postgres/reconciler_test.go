@@ -615,3 +615,40 @@ func TestReconcilerShutdownIsNotAFailingPass(t *testing.T) {
 		t.Errorf("journal rows = %d, want 0: neither reconciler here had a working pool", n)
 	}
 }
+
+// TestReconcilerRevokesLostOrchestratorToken: an orchestrator session lost
+// with its worker never ran its own revoke; the reconciler revokes the token
+// minted for it, and leaves a token minted after the binding connected (a
+// newer session's) alone.
+func TestReconcilerRevokesLostOrchestratorToken(t *testing.T) {
+	f := cnvSetup(t)
+	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
+	f.exec(t, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orch.ID)
+	ctx := f.ctx()
+	insert := func(created string) string {
+		var id string
+		f.queryRow(t, `
+			INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
+			VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid, `+created+`, now() + interval '1 hour')
+			RETURNING id::text`, f.project, orch.ID, f.alice).into(t, &id)
+		return id
+	}
+	before := insert("now() - interval '1 minute'")
+	f.cnvAttachBinding(t, orch.ID, f.worker, "acp-orch-lost", "")
+	after := insert("now() + interval '1 minute'")
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM orchestrator_tokens WHERE conversation_id = $1::uuid`, orch.ID)
+	})
+	f.exec(t, `UPDATE workers SET last_heartbeat_at = now() - interval '5 minutes' WHERE id = $1::uuid`, f.worker)
+
+	r := NewReconciler(f.pool, ReconcilerConfig{LeaseSafety: time.Hour, WorkerHeartbeat: 10 * time.Second, Logger: discardLog()})
+	if _, err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	var revokedBefore, revokedAfter bool
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, before).into(t, &revokedBefore)
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, after).into(t, &revokedAfter)
+	if !revokedBefore || revokedAfter {
+		t.Errorf("revoked: lost session's token=%v (want true), newer token=%v (want false)", revokedBefore, revokedAfter)
+	}
+}

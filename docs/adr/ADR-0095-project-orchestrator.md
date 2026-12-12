@@ -275,6 +275,10 @@ plan. This section replaces anything it contradicts above.
       tail starting inside a token masks that leading run.
     - Nineteenth fresh review: an argument starting with `@` is refused for every command (`pytest @args.txt`
       read any option from the file), and `%G` in an argument is refused (git's signature formats run gpg).
+    - Nineteenth review, second half: the reconciler, disconnecting a session lost with its worker, revokes
+      the orchestrator tokens minted up to that binding's connect time (the dead session never ran its own
+      revoke; a newer session's token, minted later, is kept); a launcher retry line no longer resets the
+      stream filter mid-token; the worker drains its orchestrator and chat loops side by side.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

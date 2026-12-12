@@ -904,11 +904,19 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		}
 	}
 	w.Drain = func(ctx context.Context) error {
-		var orchDrain error
-		if orchLoop != nil {
-			orchDrain = orchLoop.Drain(ctx)
-		}
-		return errors.Join(loop.Drain(ctx), orchDrain, attemptLoop.Drain(ctx), apmLockLoop.Drain(ctx), agentLoginLoop.Drain(ctx))
+		// The orchestrator loop drains alongside the chat loop, not before
+		// it: a slow orchestrator turn must not spend the chat loop's
+		// deadline while it keeps claiming turns.
+		orchDone := make(chan error, 1)
+		go func() {
+			if orchLoop == nil {
+				orchDone <- nil
+				return
+			}
+			orchDone <- orchLoop.Drain(ctx)
+		}()
+		chatDrain := loop.Drain(ctx)
+		return errors.Join(chatDrain, <-orchDone, attemptLoop.Drain(ctx), apmLockLoop.Drain(ctx), agentLoginLoop.Drain(ctx))
 	}
 
 	log.Info("worker starting",
