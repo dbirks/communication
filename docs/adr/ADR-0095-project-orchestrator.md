@@ -311,6 +311,13 @@ plan. This section replaces anything it contradicts above.
     - Twenty-second review, classifier half: `.miserc*.toml` (mise reads it before any mise.toml and it can
       rename which files load as config) and `go.work`/`go.work.sum` (a `use` line points go test at code
       elsewhere) are sensitive; a title's session directory is stripped only where it starts a path.
+    - Twenty-third review, worker half: no must-fix or should-fix. Kept: an answer or message already waiting on
+      the project lock while a maintainer moves the orchestrator to another profile goes through on the token it
+      was authorized with (a window of milliseconds; the next request is refused).
+    - Twenty-third review, classifier half: no must-fix or should-fix. Nits fixed: a dangling symlink (to a file
+      not created yet) is followed by hand so a write through it to elsewhere is named by where it lands;
+      `.yarn/` and `.devenv/` are sensitive. Kept: files a repository's config points to (scripts mise.toml
+      sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

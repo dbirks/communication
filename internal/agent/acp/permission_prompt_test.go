@@ -181,3 +181,24 @@ func TestPermissionPromptRelOnlyLeadingPrefix(t *testing.T) {
 		t.Errorf("title = %q", got)
 	}
 }
+
+// TestResolveOutsideDanglingLink: a link to a file not created yet outside
+// the tree is named by where it lands.
+func TestResolveOutsideDanglingLink(t *testing.T) {
+	work, out := t.TempDir(), t.TempDir()
+	link := filepath.Join(work, "notes.txt")
+	if err := os.Symlink(filepath.Join(out, "new.txt"), link); err != nil {
+		t.Fatal(err)
+	}
+	realOut, _ := filepath.EvalSymlinks(out)
+	if got := resolveOutside(link, work); got != filepath.Join(realOut, "new.txt") {
+		t.Errorf("resolveOutside(dangling) = %q", got)
+	}
+	inside := filepath.Join(work, "in.txt")
+	if err := os.Symlink(filepath.Join(work, "later.txt"), inside); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(inside, work); got != "" {
+		t.Errorf("resolveOutside(dangling inside) = %q", got)
+	}
+}

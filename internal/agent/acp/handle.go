@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1097,7 +1098,22 @@ func resolveOutside(path, workDir string) string {
 		return ""
 	}
 	p, rest := filepath.Clean(path), ""
-	for {
+	for hops := 0; hops < 40; hops++ {
+		// A dangling link (to a file not created yet) is followed by hand:
+		// EvalSymlinks fails on it, and its parent is inside the tree.
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if _, err := filepath.EvalSymlinks(p); err != nil {
+				target, err := os.Readlink(p)
+				if err != nil {
+					return p
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(p), target)
+				}
+				p = filepath.Clean(target)
+				continue
+			}
+		}
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			full := filepath.Join(real, rest)
 			if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
@@ -1112,4 +1128,5 @@ func resolveOutside(path, workDir string) string {
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = parent
 	}
+	return path // a link loop: never treated as inside
 }

@@ -339,6 +339,9 @@ func TestClassifyPrompt(t *testing.T) {
 		{"edit", "Write .miserc.local.toml", false},
 		{"execute", "echo x | tee go.work", false},
 		{"edit", "Write go.mod", true},
+		// Twenty-third fresh review: yarn's own code and devenv state.
+		{"execute", "echo x | tee .yarn/releases/yarn-4.cjs", false},
+		{"execute", "cp -p x .devenv/state.json", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},
