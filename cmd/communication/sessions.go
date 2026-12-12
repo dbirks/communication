@@ -159,9 +159,9 @@ const sessionsGuardWindow = 16
 // wrote which half.
 //
 // Each string is normalised before the check: JSON \uXXXX escapes and the
-// two-character escapes \n, \r and \t are decoded, then every whitespace,
-// control and Unicode format/separator character (categories Cc, Cf, Zs, Zl,
-// Zp) and the JSON structural punctuation (" , : { } [ ]) is deleted. That
+// two-character escapes (\n, \r, \t, \b, \f, \", \\, \/) are decoded, then
+// ASCII controls and space, every non-ASCII rune (token characters are ASCII)
+// and the JSON structural punctuation (" , : { } [ ]) are deleted. That
 // copy is what a consumer reconstructing the text sees, so the file token
 // split across a line break, a CRLF pair, two Write calls, a JSON "\n"
 // escape, a zero-width space, adjacent JSON array elements or split JSON
@@ -249,20 +249,21 @@ func sessionsNormalise(s string) string {
 	return b.String()
 }
 
-// sessionsInvisible reports whether r is deleted by sessionsNormalise: the
-// Unicode categories Cc (control), Cf (format, e.g. U+200B ZERO WIDTH SPACE),
-// Zs (space separator, e.g. U+00A0 NO-BREAK SPACE), Zl (line separator) and
-// Zp (paragraph separator), plus the JSON structural punctuation (" , : { }
-// [ ]) so a token split across JSON array elements or fields rejoins. None of
-// these can be a cot_ token character, and an ordinary letter inside a split
-// token survives so the reassembled token reappears.
+// sessionsInvisible reports whether r is deleted by sessionsNormalise: ASCII
+// controls and space, the JSON structural punctuation (" , : { } [ ]) so a
+// token split across JSON array elements or fields rejoins, and every
+// non-ASCII rune. None of these can be a cot_ token character, and an ordinary
+// ASCII letter inside a split token survives so the reassembled token
+// reappears.
 func sessionsInvisible(r rune) bool {
 	switch r {
 	case '"', ',', ':', '{', '}', '[', ']':
 		return true
 	}
-	return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
-		unicode.Is(unicode.Zs, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	// Token characters are ASCII, so every non-ASCII rune (zero-width, blank,
+	// unassigned, private-use or visible) is deleted: that only ever rejoins a
+	// split token and can never hide one.
+	return r >= 0x80 || unicode.Is(unicode.Cc, r) || r == ' '
 }
 
 // sessionsDecodeEscapes turns JSON escape sequences into the characters they

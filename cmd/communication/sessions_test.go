@@ -1357,6 +1357,40 @@ func TestSessionsCLIGuardControlEscapeSeparators(t *testing.T) {
 	}
 }
 
+// TestSessionsCLIGuardInvisibleNonFormatSeparators: zero-width or blank runes
+// outside Cc/Cf/Zs (variation selectors, combining grapheme joiner, Mongolian
+// selectors, Hangul and Braille fillers) splitting the token every 8
+// characters never let the token through.
+func TestSessionsCLIGuardInvisibleNonFormatSeparators(t *testing.T) {
+	for _, sep := range []string{"\ufe0f", "\U000e0100", "\u034f", "\u180b", "\uffa0", "\u3164", "\u2800", "\u0530", "\ue000", "\U0010fffd"} {
+		fileToken := testFileToken("guard-inv-sep")
+		var split strings.Builder
+		for i, r := range fileToken {
+			if i > 0 && i%8 == 0 {
+				split.WriteString(sep)
+			}
+			split.WriteRune(r)
+		}
+		body, _ := json.Marshal(map[string]any{"lines": []string{split.String()}, "after": 1, "truncated": false})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+		}))
+		sessionsEnv(t, srv, fileToken)
+		for _, mode := range [][]string{{"read", "s1"}, {"--json", "read", "s1"}} {
+			_, stdout, stderr := runSess(mode...)
+			shown := strings.ReplaceAll(stdout+stderr, sep, "")
+			for i := 0; i+16 <= len(fileToken); i++ {
+				if strings.Contains(shown, fileToken[i:i+16]) {
+					t.Errorf("%v with %U: token window %d shown", mode, []rune(sep)[0], i)
+					break
+				}
+			}
+		}
+		srv.Close()
+	}
+}
+
 // TestSessionsHiddenRunesStripped: C1 controls, format characters (bidi
 // override, zero-width) and the Unicode line separators never reach the
 // terminal from server text.
