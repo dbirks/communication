@@ -299,6 +299,13 @@ func TestOrchestratorProfileMoveSwitchesOpenOrchestrators(t *testing.T) {
 	if _, err := tokens.ResolveOrchestratorToken(ctx, tok); !errors.Is(err, ErrOrchestratorTokenInvalid) {
 		t.Fatalf("token after move: err=%v, want invalid", err)
 	}
+	// A turn stamped with the old profile gets no token for it.
+	if _, _, err := tokens.MintOrchestratorTokenOnProfile(ctx, f.project, orch.ID, f.alice, first, time.Hour); err == nil {
+		t.Fatal("minted a token for a session launching the old profile")
+	}
+	if _, _, err := tokens.MintOrchestratorTokenOnProfile(ctx, f.project, orch.ID, f.alice, second, time.Hour); err != nil {
+		t.Fatalf("mint on the new profile: %v", err)
+	}
 
 	if _, err := f.events.SetProjectSettings(ctx, pc, f.project, ProjectSettings{OrchestratorProfileSet: true}, p.Version); err != nil {
 		t.Fatalf("turn off: %v", err)

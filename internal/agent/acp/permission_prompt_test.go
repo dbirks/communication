@@ -111,3 +111,20 @@ func TestPermissionPromptSymlinkOutside(t *testing.T) {
 		t.Errorf("title = %q, want %q", p.Title, want)
 	}
 }
+
+// TestPermissionPromptExtraRawInput: a rawInput member beyond the command's
+// keeps the adapter's title, named as a request for more.
+func TestPermissionPromptExtraRawInput(t *testing.T) {
+	kind := acp.ToolKind("execute")
+	title := "socks5 network access"
+	got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind,
+		RawInput: map[string]any{"command": "pnpm test", "protocol": "socks5_tcp"}}}, "/w/repo").Title
+	if got != title+" (also requests network access or additional permissions)" {
+		t.Errorf("title = %q", got)
+	}
+	plain := "`go test ./...`"
+	if got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &plain, Kind: &kind,
+		RawInput: map[string]any{"command": "go test ./...", "description": "run tests", "timeout": 600000}}}, "/w/repo").Title; got != "`go test ./...`" {
+		t.Errorf("plain Claude Bash title = %q", got)
+	}
+}

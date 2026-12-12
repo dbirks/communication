@@ -2013,8 +2013,8 @@ type workerOrchTokens struct {
 	s *postgres.OrchestratorTokenStore
 }
 
-func (w workerOrchTokens) MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (string, string, error) {
-	token, sc, err := w.s.MintOrchestratorToken(ctx, projectID, conversationID, userID, ttl)
+func (w workerOrchTokens) MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID, profileID string, ttl time.Duration) (string, string, error) {
+	token, sc, err := w.s.MintOrchestratorTokenOnProfile(ctx, projectID, conversationID, userID, profileID, ttl)
 	return token, sc.TokenID, err
 }
 

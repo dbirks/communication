@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -326,6 +327,10 @@ func (h *orchHandlers) start(w http.ResponseWriter, r *http.Request) {
 		cnvInvalid(w, fmt.Sprintf("prompt must be at most %d characters.", cnvMaxPromptLen))
 		return
 	}
+	if orchCarriesToken(body.Prompt) || orchCarriesToken(body.Title) {
+		cnvInvalid(w, orchTokenRefusal)
+		return
+	}
 	if utf8.RuneCountInString(strings.TrimSpace(body.Title)) > cnvMaxTitleLen {
 		cnvInvalid(w, fmt.Sprintf("title must be at most %d characters.", cnvMaxTitleLen))
 		return
@@ -436,6 +441,10 @@ func (h *orchHandlers) send(w http.ResponseWriter, r *http.Request) {
 	}
 	if utf8.RuneCountInString(body.Text) > cnvMaxPromptLen {
 		cnvInvalid(w, fmt.Sprintf("text must be at most %d characters.", cnvMaxPromptLen))
+		return
+	}
+	if orchCarriesToken(body.Text) {
+		cnvInvalid(w, orchTokenRefusal)
 		return
 	}
 	turn, err := h.orch.PostMessageAsOrchestrator(r.Context(), c, sc, view.ID, body.Text)
@@ -711,3 +720,12 @@ func orchLine(e events.Envelope) string {
 	}
 	return ""
 }
+
+// orchTokenInText is an orchestrator token, or 16+ characters of one, in text
+// the orchestrator sends: stored verbatim, it would be readable by everyone
+// who can read the target chat and handed to that chat's agent.
+var orchTokenInText = regexp.MustCompile(`cot_[A-Za-z0-9_-]{16,}`)
+
+const orchTokenRefusal = "The text contains an orchestrator token (cot_…); tokens are never sent to another chat."
+
+func orchCarriesToken(text string) bool { return orchTokenInText.MatchString(text) }

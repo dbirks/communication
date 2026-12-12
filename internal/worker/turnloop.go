@@ -624,8 +624,13 @@ var tokenRun = regexp.MustCompile(`[A-Za-z0-9_\-+=.]{32,}`)
 // unit's redactor covers what it materialized, and this covers a credential
 // it never saw.
 func maskTokenRuns(s string) string {
+	// A tail cut from the front can begin inside a token: a leading run of
+	// token characters, however short, is masked too.
+	s = leadingTokenRun.ReplaceAllString(s, "<masked>")
 	return tokenRun.ReplaceAllString(s, "<masked>")
 }
+
+var leadingTokenRun = regexp.MustCompile(`^[A-Za-z0-9_\-]{8,}`)
 
 // sessionFor returns the conversation's live session, launching (or
 // resuming) one when the process is gone. It prepares the workspace first

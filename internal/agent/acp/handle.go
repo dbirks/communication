@@ -879,6 +879,17 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 		// nobody mistakes it for the bare command.
 		_, wantsURL := raw["url"]
 		_, wantsPerms := raw["additionalPermissions"]
+		// Any rawInput member beyond the plain command's (a socks network
+		// approval, dangerouslyDisableSandbox) is a request for more than
+		// running it: keep the adapter's title so it is never taken for the
+		// bare command.
+		for k := range raw {
+			switch k {
+			case "command", "cmd", "cwd", "workdir", "description", "timeout", "run_in_background", "url", "additionalPermissions":
+			default:
+				wantsPerms = true
+			}
+		}
 		if cmd != "" && cmd != strings.TrimSpace(strings.Trim(strings.TrimSpace(title), "`")) && !wantsURL && !wantsPerms {
 			p.Title = cmd
 		}

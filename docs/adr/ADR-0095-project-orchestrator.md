@@ -263,6 +263,16 @@ plan. This section replaces anything it contradicts above.
       membership, and an orchestrator answer re-checks under a share lock that the orchestrator is still on.
       Kept: a profile move journals `project.orchestrator.changed`, not a per-conversation switch row; a
       repository's own environment declaration (GOFLAGS, an in-tree PATH entry) is repository-owned.
+    - Eighteenth fresh review: what environment declarations and APM packages pull in is sensitive — any
+      `.nix` file, `devenv.local.*`, `devbox.d/`, and APM primitive files (`SKILL.md`, `*.agent.md`,
+      `*.prompt.md`, `*.instructions.md`, `*.chatmode.md`), since the lock digest does not cover local
+      packages; an execute prompt whose rawInput carries any member beyond the plain command's keeps the
+      adapter's title. The worker mints only for the profile the claim launches (the turn's stamped profile)
+      when it is still the project's orchestrator profile; a drain never ends a token in progress (a held
+      mid-word fragment is masked, and the rest stays masked), and a mid-word match needs an uppercase letter
+      or digit among its first 16 characters (snake_case words stay readable); serve refuses (400) text,
+      prompts and titles the orchestrator sends that carry a `cot_` token or 16+ characters of one; a stderr
+      tail starting inside a token masks that leading run.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

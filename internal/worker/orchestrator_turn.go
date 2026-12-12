@@ -36,7 +36,9 @@ type OrchestratorTokens interface {
 	// MintOrchestratorToken returns the token and its id; the id is what
 	// RevokeOrchestratorToken ends, so closing one session never cancels a
 	// token another worker minted for the conversation's next session.
-	MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (token, tokenID string, err error)
+	// profileID is the profile the session launches (the claim's); no token
+	// is minted unless it is still the project's orchestrator profile.
+	MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID, profileID string, ttl time.Duration) (token, tokenID string, err error)
 	RevokeOrchestratorToken(ctx context.Context, tokenID string) error
 	// OrchestratorTokenValid reports whether a token still resolves (not
 	// revoked, not expired, the project's orchestrator still on). A live
@@ -126,7 +128,7 @@ func (l *TurnLoop) startOrchestratorSession(ctx context.Context, c Claim, home s
 	if owner == "" {
 		owner = c.SubmittedBy
 	}
-	token, tokenID, err := l.orch.Tokens.MintOrchestratorToken(ctx, c.ProjectID, c.ConversationID, owner, ttl)
+	token, tokenID, err := l.orch.Tokens.MintOrchestratorToken(ctx, c.ProjectID, c.ConversationID, owner, c.AgentProfileID, ttl)
 	if err != nil {
 		return OrchestratorTurnFiles{}, "", fmt.Errorf("worker: mint the orchestrator token: %w", err)
 	}

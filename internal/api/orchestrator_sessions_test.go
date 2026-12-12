@@ -141,3 +141,19 @@ func TestOrchLineTerminalAndEnvironmentEvents(t *testing.T) {
 		}
 	}
 }
+
+// TestOrchCarriesToken: text the orchestrator sends is refused when it holds
+// a token or 16+ characters of one; ordinary text and the masked form pass.
+func TestOrchCarriesToken(t *testing.T) {
+	for text, want := range map[string]bool{
+		"run go test ./... and report":                   false,
+		"token is cot_[REDACTED]":                        false,
+		"apricot_count":                                  false,
+		"use cot_" + strings.Repeat("A", 43):             true,
+		"partial cot_" + strings.Repeat("b", 16) + " ok": true,
+	} {
+		if got := orchCarriesToken(text); got != want {
+			t.Errorf("orchCarriesToken(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

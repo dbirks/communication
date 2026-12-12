@@ -316,6 +316,14 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "gofmt --w x.go && go test ./...", false},
 		{"execute", "grep -R x .", false},
 		{"execute", "grep -rn x internal", true},
+		// Eighteenth fresh review (2026-12-11): what environment declarations
+		// and APM packages pull in.
+		{"execute", "echo x | tee nix/devshell.nix", false},
+		{"execute", "echo x | tee devenv.local.nix", false},
+		{"execute", "echo x | tee devbox.d/x", false},
+		{"execute", "echo x | tee skills/x/SKILL.md", false},
+		{"edit", "Write prompts/review.prompt.md", false},
+		{"edit", "Write docs/guide.md", true},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

@@ -63,6 +63,21 @@ func hashOrchestratorToken(token string) []byte {
 // returned string is the only copy of the token; the caller hands it to the
 // pod's token file and keeps nothing.
 func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, projectID, conversationID, userID string, ttl time.Duration) (string, OrchestratorScope, error) {
+	return s.mint(ctx, projectID, conversationID, userID, "", ttl)
+}
+
+// MintOrchestratorTokenOnProfile is MintOrchestratorToken for a session that
+// launches profileID (the claim's stamped profile, which may differ from the
+// conversation's): the token exists only when that profile is still the
+// project's orchestrator profile.
+func (s *OrchestratorTokenStore) MintOrchestratorTokenOnProfile(ctx context.Context, projectID, conversationID, userID, profileID string, ttl time.Duration) (string, OrchestratorScope, error) {
+	if profileID == "" {
+		return "", OrchestratorScope{}, errors.New("postgres: an orchestrator token needs the profile its session launches")
+	}
+	return s.mint(ctx, projectID, conversationID, userID, profileID, ttl)
+}
+
+func (s *OrchestratorTokenStore) mint(ctx context.Context, projectID, conversationID, userID, profileID string, ttl time.Duration) (string, OrchestratorScope, error) {
 	if ttl <= 0 {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: orchestrator token ttl %v must be positive", ttl)
 	}
@@ -88,11 +103,12 @@ func (s *OrchestratorTokenStore) MintOrchestratorToken(ctx context.Context, proj
 			  AND m.role IN ('maintainer', 'contributor')
 			WHERE c.id = $2 AND c.project_id = $3 AND c.created_by = $4
 			  AND c.agent_profile_id = p.orchestrator_profile_id
+			  AND ($7::text = '' OR p.orchestrator_profile_id::text = $7::text)
 			  AND c.kind = 'orchestrator' AND c.status <> 'archived'
 			FOR SHARE OF p)
 		INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at)
 		SELECT uuidv7(), $1, $3, $2, $4, $5, $6 FROM ok RETURNING id`,
-		hashOrchestratorToken(token), conversationID, projectID, userID, now, scope.ExpiresAt).
+		hashOrchestratorToken(token), conversationID, projectID, userID, now, scope.ExpiresAt, profileID).
 		Scan(&scope.TokenID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", OrchestratorScope{}, fmt.Errorf("postgres: conversation %s is not an open orchestrator of project %s owned by %s", conversationID, projectID, userID)

@@ -135,6 +135,10 @@ type tokenFilter struct {
 	// token and masked) or it ends sooner (then it is ordinary text).
 	weak    bool
 	pending strings.Builder
+	// mixed records an uppercase letter or digit among a mid-word match's
+	// held characters: a random token has one, a snake_case word
+	// (mascot_configuration_value) does not.
+	mixed bool
 }
 
 // weakMin is how many token characters make a mid-word "cot_" a token.
@@ -144,12 +148,15 @@ const weakMin = 16
 // characters, ending it; called when the text segment ends (a tool call, a
 // notice, a stream switch, finish), never on an idle or size-cap flush.
 func (f *tokenFilter) drain() string {
-	out := f.pending.String()
-	f.pending.Reset()
-	if f.matched == len(orchTokenPrefix) {
-		f.matched, f.body, f.weak = 0, 0, false
+	// A token in progress is never ended by a drain: another event can
+	// arrive between two halves of one. Text held for a mid-word match is
+	// masked rather than released, and the rest of it stays masked.
+	if f.weak && f.pending.Len() > 0 {
+		f.pending.Reset()
+		f.weak, f.mixed = false, false
+		return "[REDACTED]"
 	}
-	return out
+	return ""
 }
 
 const orchTokenPrefix, orchTokenBody = "cot_", 43
@@ -178,8 +185,18 @@ func (f *tokenFilter) filter(chunk string) string {
 				switch {
 				case f.weak && f.body < weakMin:
 					f.pending.WriteByte(c)
+					f.mixed = f.mixed || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 				case f.weak && f.body == weakMin:
+					if !(f.mixed || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+						// An ordinary word: release it and stop matching.
+						out.WriteString(f.pending.String())
+						out.WriteByte(c)
+						f.pending.Reset()
+						f.matched, f.body, f.weak = 0, 0, false
+						continue
+					}
 					f.pending.Reset()
+					f.weak, f.mixed = false, false
 					out.WriteString("[REDACTED]")
 				case !f.weak && f.body == 1:
 					// The mask is written with the first hidden character,
@@ -190,7 +207,7 @@ func (f *tokenFilter) filter(chunk string) string {
 			}
 			out.WriteString(f.pending.String())
 			f.pending.Reset()
-			f.matched, f.body, f.weak = 0, 0, false
+			f.matched, f.body, f.weak, f.mixed = 0, 0, false, false
 		}
 		switch {
 		case f.matched > 0 && c == orchTokenPrefix[f.matched]:

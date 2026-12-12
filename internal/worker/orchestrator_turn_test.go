@@ -23,7 +23,7 @@ func (f *fakeOrchTokens) OrchestratorTokenValid(_ context.Context, token string)
 	return !f.dead[token], f.err
 }
 
-func (f *fakeOrchTokens) MintOrchestratorToken(_ context.Context, _, _, _ string, _ time.Duration) (string, string, error) {
+func (f *fakeOrchTokens) MintOrchestratorToken(_ context.Context, _, _, _, _ string, _ time.Duration) (string, string, error) {
 	f.n++
 	return "cot_" + string(rune('a'+f.n)) + "0000000000000000000000000000000000000000000"[:42], "tok-" + string(rune('0'+f.n)), nil
 }
@@ -183,8 +183,32 @@ func TestTokenFilterMidWordAcrossChunks(t *testing.T) {
 			t.Fatalf("cut %d: %q, want %q", cut, got, want)
 		}
 	}
+	// A drain between two halves never ends the token: the held part is
+	// masked and the rest stays masked.
+	tok := "cot_" + strings.Repeat("Q7", 21) + "x"
+	for cut := 0; cut <= len(tok); cut++ {
+		for _, lead := range []string{"\x1b[0m", " "} {
+			var f tokenFilter
+			got := f.filter(lead+tok[:cut]) + f.drain() + f.filter(tok[cut:]+" end") + f.drain()
+			if strings.Contains(got, "Q7Q7") || !strings.HasSuffix(got, " end") {
+				t.Fatalf("lead %q cut %d: %q", lead, cut, got)
+			}
+		}
+	}
+	// A snake_case word with cot_ inside is ordinary text.
 	var f tokenFilter
-	if got := f.filter("apricot_coun") + f.drain(); got != "apricot_coun" {
-		t.Errorf("drained short word = %q", got)
+	if got := f.filter("mascot_configuration_value = 1") + f.drain(); got != "mascot_configuration_value = 1" {
+		t.Errorf("snake_case word = %q", got)
+	}
+}
+
+// TestMaskTokenRunsLeading: a stderr tail cut inside a token masks the part
+// it starts with.
+func TestMaskTokenRunsLeading(t *testing.T) {
+	if got := maskTokenRuns("Ab3_xYz9Qq rest of line"); got != "<masked> rest of line" {
+		t.Errorf("leading run = %q", got)
+	}
+	if got := maskTokenRuns("error: exit 1"); got != "error: exit 1" {
+		t.Errorf("plain = %q", got)
 	}
 }
