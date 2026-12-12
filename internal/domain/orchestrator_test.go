@@ -344,6 +344,11 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "cp -p x .devenv/state.json", false},
 		{"edit", "Edit `.yarn/x`", false},
 		{"edit", "Edit ,node_modules/x", false},
+		// Fourth check of the twenty-third round: braces and commas glue paths too.
+		{"edit", "Edit {~/notes.txt}", false},
+		{"edit", "Edit {/home/u/notes.txt}", false},
+		{"edit", "Edit {/opt/x}", false},
+		{"edit", "Edit a.go,/opt/x", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

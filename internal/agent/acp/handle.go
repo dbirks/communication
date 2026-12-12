@@ -1150,8 +1150,14 @@ func resolveOutside(path, workDir string) string {
 		}
 		if real, err := filepath.EvalSymlinks(p); err == nil {
 			full := filepath.Join(real, rest)
+			if procSelf(real) {
+				return full
+			}
 			if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
 				return full
+			}
+			if rest == "" && sharedInode(real) {
+				return full // a hard link may name a file elsewhere
 			}
 			return ""
 		}
@@ -1174,12 +1180,27 @@ func hasDotDot(p string) bool {
 	return false
 }
 
-// procSelf reports a path whose meaning depends on the process resolving it.
+// procSelf reports a path under /proc or /dev: their entries (self, fd,
+// stdin) mean whatever the resolving process holds, which is the worker's,
+// not the agent's. It reads the cleaned path, so /proc/./self is caught.
 func procSelf(p string) bool {
-	for _, pre := range []string{"/proc/self", "/proc/thread-self", "/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"} {
-		if p == pre || strings.HasPrefix(p, pre+"/") {
+	c := filepath.Clean(p)
+	for _, pre := range []string{"/proc", "/dev"} {
+		if c == pre || strings.HasPrefix(c, pre+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// sharedInode reports an existing regular file with more than one hard
+// link: a write to it also changes every other name it has, which may be
+// outside the tree.
+func sharedInode(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink > 1
 }

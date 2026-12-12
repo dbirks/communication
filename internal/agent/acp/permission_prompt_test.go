@@ -250,6 +250,34 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	if got := resolveOutside(filepath.Join(work, "me", "x"), work); got == "" {
 		t.Error("resolveOutside(/proc/self link) treated as inside")
 	}
+	// A hard link inside the tree may name a file elsewhere.
+	if err := os.WriteFile(filepath.Join(out, "secret"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(out, "secret"), filepath.Join(work, "h")); err == nil {
+		if got := resolveOutside(filepath.Join(work, "h"), work); got == "" {
+			t.Error("resolveOutside(hard link) treated as inside")
+		}
+	}
+	// /proc and /dev in any spelling, and links into them, are outside.
+	for _, p := range []string{"/proc/./self/fd/6", "/dev//fd/6"} {
+		if got := resolveOutside(p, work); got == "" {
+			t.Errorf("resolveOutside(%q) treated as inside", p)
+		}
+	}
+	if err := os.Symlink("/proc/self", filepath.Join(work, "ps")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(filepath.Join(work, "ps", "fd", "0"), work); got == "" {
+		t.Error("resolveOutside(link to /proc/self) treated as inside")
+	}
+	// An ordinary existing in-tree file is inside.
+	if err := os.WriteFile(filepath.Join(work, "plain.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(filepath.Join(work, "plain.txt"), work); got != "" {
+		t.Errorf("resolveOutside(plain file) = %q", got)
+	}
 	// A new in-tree path many missing levels deep is still inside.
 	deep := filepath.Join(append([]string{work}, strings.Split(strings.Repeat("d/", 45)+"f", "/")...)...)
 	if got := resolveOutside(deep, work); got != "" {

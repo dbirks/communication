@@ -155,7 +155,7 @@ var neverRoutine = regexp.MustCompile(
 var sensitivePath = regexp.MustCompile(
 	`(?i)(^|[\s/'"=:(,{` + "`" + `])\.(claude|codex|pi|gemini|cursor[\w.-]*|vscode|agents|git[\w.-]*|github|husky|pnpmfile[\w.]*|pre-commit-config[\w.]*|bashrc|bash_profile|zshrc|profile|cargo|config|ssh|aws|azure|gnupg|kube|docker|npmrc|yarnrc|pypirc|netrc|pgpass|git-credentials|mcp\.json|env[\w.-]*)\b|` +
 		`(?i)(^|[\s/'"=:(,{` + "`" + `])(CLAUDE|AGENTS|GEMINI)(\.[\w-]+)?\.md\b|(^|[\s/'"=:(,{` + "`" + `])(pnpm-workspace\.ya?ml|\.?mise(\.[\w-]+)*\.(toml|lock)|\.?miserc(\.[\w-]+)*\.toml|go\.work(\.sum)?|\.tool-versions|rust-toolchain(\.toml)?|devbox\.(json|lock)|devenv(\.local)?\.(nix|ya?ml|lock)|flake\.lock|\.envrc)\b|(^|[\s/'"=:(,{` + "`" + `])\.?devbox(\.d)?/|\.nix\b|(^|[\s/'"=:(,{` + "`" + `])SKILL\.md\b|\.(agent|prompt|instructions|chatmode)\.md\b|(^|[\s/'"=:(,{` + "`" + `])(\.?mise|node_modules|apm_modules|\.apm|\.?venv|\.yarn|\.devenv)/|(^|[\s/'"=:(,{` + "`" + `])(\.huskyrc|husky\.config|\.lintstagedrc|lint-staged\.config)|\.pth\b|(^|[\s/'"=:(,{` + "`" + `])apm(\.lock)?\.ya?ml\b|(^|[\s/'"=:(,{` + "`" + `])lefthook[\w.-]*|` +
-		`(^|[\s'"=:(])~|\$HOME|\$\{HOME|(^|[\s'"=:(])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
+		`(^|[\s'"=:(,{` + "`" + `])~|\$HOME|\$\{HOME|(^|[\s'"=:(,{` + "`" + `])/(etc|root|home|run|var|proc|sys|dev/(?:tcp|udp))\b|` +
 		`credential|id_rsa|id_ed25519|\.pem\b|\.key\b|authorized_keys|known_hosts`)
 
 // outsideTree reports whether a word (or the value after its `=`) names a
@@ -213,7 +213,7 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		// absolute, home or .. path is somewhere else.
 		for _, w := range strings.FieldsFunc(title, func(r rune) bool {
 			// A path glued to a prefix (path:/opt/x, [/etc/x]) is still a path.
-			return unicode.IsSpace(r) || strings.ContainsRune(":[]<>", r)
+			return unicode.IsSpace(r) || strings.ContainsRune(":[]<>{},", r)
 		}) {
 			if outsideTree(strings.Trim(w, "`'\",:;()")) {
 				return PromptClass{Reason: "the " + kind + " touches " + w + ", outside the working tree"}

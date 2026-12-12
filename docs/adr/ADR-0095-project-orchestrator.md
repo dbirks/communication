@@ -323,7 +323,11 @@ plan. This section replaces anything it contradicts above.
       any link target now means outside (the classifier refuses `..` in titles anyway). A third check: a relative
       location is resolved from the session directory (it had been skipped), a link into `/proc/self` or
       `/dev/fd` is outside, an unresolvable session directory fails closed, and every sensitive-path boundary
-      takes the same characters (backtick, comma, brace). Kept: files a repository's config points to (scripts mise.toml
+      takes the same characters (backtick, comma, brace). A fourth check: an existing
+      regular file with more than one hard link is outside (a write changes its other names), anything under
+      /proc or /dev in any spelling or reached through a link is outside (it names the worker's own fds), and
+      the home/system-path and file-word splits take braces and commas too (`Edit {/opt/x}` had been routine).
+      Hard-linked in-tree files (pnpm's store lives under the already sensitive node_modules/) are refused. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
