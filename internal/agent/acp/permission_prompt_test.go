@@ -199,8 +199,10 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(work, "later.txt"), inside); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveOutside(inside, work); got != "" {
-		t.Errorf("resolveOutside(dangling inside) = %q", got)
+	// A link to another in-tree file is named by where it lands too, so the
+	// classifier judges that file (an absolute path: never routine).
+	if got := resolveOutside(inside, work); got == "" {
+		t.Error("resolveOutside(dangling link to another in-tree file) not named")
 	}
 	// A relative dangling target under a symlinked directory is read from
 	// the link's real directory: work/sub -> out/deep, out/deep/l -> ../x.
@@ -282,5 +284,71 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	deep := filepath.Join(append([]string{work}, strings.Split(strings.Repeat("d/", 45)+"f", "/")...)...)
 	if got := resolveOutside(deep, work); got != "" {
 		t.Errorf("resolveOutside(deep new path) = %q", got)
+	}
+}
+
+// TestPermissionPromptLinksInsideTree: a link that stays in the tree but lands
+// on another file, and a path named only in the title, are judged by where
+// they really land (fifth check of the twenty-third round).
+func TestPermissionPromptLinksInsideTree(t *testing.T) {
+	work := t.TempDir()
+	for _, d := range []string{".git/hooks", ".claude", "src"} {
+		if err := os.MkdirAll(filepath.Join(work, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		"notes.txt": ".git/hooks/pre-commit",
+		"cfg":       ".claude",
+		"readme.md": "CLAUDE.md",
+		"l":         t.TempDir(),
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(work, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(work, "src", "a.go"), []byte("package a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prompt := func(kind acp.ToolKind, title string, locs ...string) string {
+		var tl []acp.ToolCallLocation
+		for _, l := range locs {
+			tl = append(tl, acp.ToolCallLocation{Path: filepath.Join(work, l)})
+		}
+		p := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind, Locations: tl}}, work)
+		return p.Title
+	}
+	for _, c := range []struct {
+		kind  acp.ToolKind
+		title string
+		locs  []string
+	}{
+		{acp.ToolKindEdit, "Write notes.txt", []string{"notes.txt"}},
+		{acp.ToolKindEdit, "Write cfg/settings.json", []string{"cfg/settings.json"}},
+		{acp.ToolKindEdit, "Edit readme.md", []string{"readme.md"}},
+		{acp.ToolKindEdit, "Edit l/x", nil},
+		{acp.ToolKindRead, "Read l/id", nil},
+		{acp.ToolKindSearch, "grep TODO l/", nil},
+		{acp.ToolKindMove, "Move src/a.go -> l/a.go", nil},
+	} {
+		title := prompt(c.kind, c.title, c.locs...)
+		if domain.ClassifyPrompt(string(c.kind), title).Routine {
+			t.Errorf("%q rated routine (title %q)", c.title, title)
+		}
+	}
+	for _, c := range []struct {
+		kind  acp.ToolKind
+		title string
+		locs  []string
+	}{
+		{acp.ToolKindEdit, "Edit src/a.go", []string{"src/a.go"}},
+		{acp.ToolKindEdit, "Write src/new/b.go", []string{"src/new/b.go"}},
+		{acp.ToolKindSearch, "grep TODO src/", nil},
+	} {
+		title := prompt(c.kind, c.title, c.locs...)
+		if !domain.ClassifyPrompt(string(c.kind), title).Routine {
+			t.Errorf("%q not routine (title %q)", c.title, title)
+		}
 	}
 }

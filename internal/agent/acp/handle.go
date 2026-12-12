@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/dbirks/communication/internal/domain"
@@ -943,6 +944,25 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 			p.Title = strings.TrimSpace(p.Title + " " + strings.Join(paths, " "))
 		}
 	}
+	// A path named only in the title (Claude's Grep, a move's destination)
+	// is resolved too: one that goes through a link is named by where it
+	// really lands, so the classifier judges the real file.
+	if p.Kind != "execute" && workDir != "" {
+		var extra []string
+		for _, w := range strings.FieldsFunc(p.Title, func(r rune) bool {
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~", r))
+		}) {
+			if !strings.ContainsAny(w, "/.") {
+				continue
+			}
+			if real := resolveOutside(w, workDir); real != "" && !slices.Contains(strings.Fields(p.Title), real) && !slices.Contains(extra, real) {
+				extra = append(extra, real)
+			}
+		}
+		if len(extra) > 0 {
+			p.Title = strings.TrimSpace(p.Title + " " + strings.Join(extra, " "))
+		}
+	}
 	for _, o := range params.Options {
 		p.Options = append(p.Options, domain.PermissionOption{
 			OptionID: string(o.OptionId),
@@ -1118,6 +1138,10 @@ func resolveOutside(path, workDir string) string {
 		return path
 	}
 	p, rest := filepath.Clean(path), ""
+	lexical := root
+	if r, err := filepath.Rel(filepath.Clean(workDir), p); err == nil && r != "." {
+		lexical = filepath.Join(root, r)
+	}
 	links := 0
 	for {
 		fi, lerr := os.Lstat(p)
@@ -1154,6 +1178,13 @@ func resolveOutside(path, workDir string) string {
 				return full
 			}
 			if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+				return full
+			}
+			// A link that stays in the tree can still land on a file other
+			// than the one the title names (notes.txt -> .git/hooks/x): it
+			// is named by its real path, which the classifier never rates
+			// routine (an absolute path).
+			if full != lexical {
 				return full
 			}
 			if rest == "" && sharedInode(real) {

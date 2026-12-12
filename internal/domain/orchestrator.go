@@ -213,7 +213,10 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		// absolute, home or .. path is somewhere else.
 		for _, w := range strings.FieldsFunc(title, func(r rune) bool {
 			// A path glued to a prefix (path:/opt/x, [/etc/x]) is still a path.
-			return unicode.IsSpace(r) || strings.ContainsRune(":[]<>{},", r)
+			// Anything but a path character separates words, so a path
+			// glued to punctuation, a control character or a lookalike
+			// is still checked on its own.
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~$", r))
 		}) {
 			if outsideTree(strings.Trim(w, "`'\",:;()")) {
 				return PromptClass{Reason: "the " + kind + " touches " + w + ", outside the working tree"}

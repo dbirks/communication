@@ -327,7 +327,10 @@ plan. This section replaces anything it contradicts above.
       regular file with more than one hard link is outside (a write changes its other names), anything under
       /proc or /dev in any spelling or reached through a link is outside (it names the worker's own fds), and
       the home/system-path and file-word splits take braces and commas too (`Edit {/opt/x}` had been routine).
-      Hard-linked in-tree files (pnpm's store lives under the already sensitive node_modules/) are refused. Kept: files a repository's config points to (scripts mise.toml
+      Hard-linked in-tree files (pnpm's store lives under the already sensitive node_modules/) are refused. A fifth check: a link that stays in the tree but lands on another file
+      (notes.txt -> .git/hooks/pre-commit) is named by its real path, which is never routine; every path-like
+      word of a file prompt's title is resolved the same way (Grep and a move's destination carry no
+      locations); the file-word split breaks on anything but letters, digits and `/._-~$`. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
