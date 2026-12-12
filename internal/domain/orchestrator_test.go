@@ -342,6 +342,8 @@ func TestClassifyPrompt(t *testing.T) {
 		// Twenty-third fresh review: yarn's own code and devenv state.
 		{"execute", "echo x | tee .yarn/releases/yarn-4.cjs", false},
 		{"execute", "cp -p x .devenv/state.json", false},
+		{"edit", "Edit `.yarn/x`", false},
+		{"edit", "Edit ,node_modules/x", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

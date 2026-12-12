@@ -1091,12 +1091,26 @@ func (h *handle) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExi
 // classifier's own path rules still apply). A path that does not exist yet
 // (a new file) is resolved through its nearest existing parent.
 func resolveOutside(path, workDir string) string {
-	if workDir == "" || !filepath.IsAbs(path) {
+	if workDir == "" {
 		return ""
 	}
+	// A relative path is the agent's, whose working directory is workDir.
+	if !filepath.IsAbs(path) {
+		if hasDotDot(path) {
+			return path
+		}
+		path = filepath.Join(workDir, path)
+	}
 	root, err := filepath.EvalSymlinks(workDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "" // nothing on disk to follow; the classifier's path rules apply
+	}
 	if err != nil {
-		return ""
+		return path // unresolvable session directory: never inside
+	}
+	// /proc/self and /dev/fd name the resolving process, not the agent.
+	if procSelf(path) {
+		return path
 	}
 	// filepath.Clean applies ".." before symlinks are followed; the kernel
 	// follows them first. A ".." element anywhere is never treated as inside.
@@ -1120,7 +1134,7 @@ func resolveOutside(path, workDir string) string {
 					return path // a link loop: never treated as inside
 				}
 				target, err := os.Readlink(p)
-				if err != nil || hasDotDot(target) {
+				if err != nil || hasDotDot(target) || procSelf(target) {
 					return path
 				}
 				if !filepath.IsAbs(target) {
@@ -1154,6 +1168,16 @@ func resolveOutside(path, workDir string) string {
 func hasDotDot(p string) bool {
 	for _, e := range strings.Split(filepath.ToSlash(p), "/") {
 		if e == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// procSelf reports a path whose meaning depends on the process resolving it.
+func procSelf(p string) bool {
+	for _, pre := range []string{"/proc/self", "/proc/thread-self", "/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"} {
+		if p == pre || strings.HasPrefix(p, pre+"/") {
 			return true
 		}
 	}

@@ -233,6 +233,23 @@ func TestResolveOutsideDanglingLink(t *testing.T) {
 	if got := resolveOutside(work+"/sub2/../x", work); got == "" {
 		t.Error("resolveOutside(path with ..) treated as inside")
 	}
+	// A relative path is the agent's, under workDir: nm -> out.
+	if err := os.Symlink(out, filepath.Join(work, "nm")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside("nm/x", work); got == "" {
+		t.Error("resolveOutside(relative through outbound link) treated as inside")
+	}
+	if got := resolveOutside("plain/new.txt", work); got != "" {
+		t.Errorf("resolveOutside(relative in-tree) = %q", got)
+	}
+	// /proc/self names the resolving process, not the agent.
+	if err := os.Symlink("/proc/self/cwd", filepath.Join(work, "me")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveOutside(filepath.Join(work, "me", "x"), work); got == "" {
+		t.Error("resolveOutside(/proc/self link) treated as inside")
+	}
 	// A new in-tree path many missing levels deep is still inside.
 	deep := filepath.Join(append([]string{work}, strings.Split(strings.Repeat("d/", 45)+"f", "/")...)...)
 	if got := resolveOutside(deep, work); got != "" {
