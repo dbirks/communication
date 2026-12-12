@@ -358,7 +358,10 @@ plan. This section replaces anything it contradicts above.
       about 4 KiB from either end, beyond the preview. A second check found that a tail on an in-progress update,
       next to the following update's head, could rebuild a secret split across two updates (each is redacted on
       its own and the UI joins them): only a completed or failed update keeps its end; in-progress updates stay
-      head-only, as before. Kept: files a repository's config points to (scripts mise.toml
+      head-only, as before. A third check found an adapter that sends updates after a terminal one could still
+      rebuild such a secret: only a tool call's first completed or failed update keeps its tail, and later
+      updates for that call journal no output (truncated true). Residual nit: an adapter that sends its final
+      content with no status and then a status-only completed update shows no tail (head-only, as before). Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the

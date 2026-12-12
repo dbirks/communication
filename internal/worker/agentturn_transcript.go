@@ -57,6 +57,7 @@ func (a *AgentTurn) attemptTranscript(ctx context.Context, c AttemptClaim, conv 
 		// detaches only the final flush.
 		ctx:       ctx,
 		updateSeq: map[string]int{},
+		tailShown: map[string]bool{},
 	}
 }
 

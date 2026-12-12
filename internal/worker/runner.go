@@ -686,11 +686,13 @@ func bounded(s string, max int) string {
 // rebuild a secret split across the two (the UI joins update previews), and a
 // head-only cut keeps that exposure where it was before ADR-0095.
 func outputPreview(output, status string, max int) string {
-	if status == "completed" || status == "failed" {
+	if isTerminalToolStatus(status) {
 		return boundedHeadTail(output, max)
 	}
 	return bounded(output, max)
 }
+
+func isTerminalToolStatus(status string) bool { return status == "completed" || status == "failed" }
 
 // boundedHeadTail bounds a tool's output preview to max bytes but keeps its
 // end: a command's result (go test's ok/FAIL lines, an exit status) is last,

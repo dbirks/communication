@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"errors"
+	"github.com/dbirks/communication/internal/domain"
+	"github.com/dbirks/communication/internal/events"
 	"io"
 	"log/slog"
 	"os"
@@ -258,6 +260,34 @@ func TestOutputPreviewTailOnlyWhenFinal(t *testing.T) {
 	for _, st := range []string{"completed", "failed"} {
 		if g := outputPreview(out, st, 512); !strings.HasSuffix(g, "RESULT") {
 			t.Fatalf("%s preview lost its end: %q", st, g)
+		}
+	}
+}
+
+// TestSinkOnlyFirstTerminalUpdateKeepsTail: after a tool call's first
+// completed/failed update journals a tail, later updates for that call journal
+// no output, so no preview can sit beside the tail and rebuild a split secret.
+func TestSinkOnlyFirstTerminalUpdateKeepsTail(t *testing.T) {
+	var got []events.ToolUpdatePayload
+	s := &turnSink{w: sinkWriter{cfg: TurnConfig{MaxPreviewBytes: 512}, write: func(_ context.Context, ev TurnEvent) error {
+		if p, ok := ev.Payload.(events.ToolUpdatePayload); ok {
+			got = append(got, p)
+		}
+		return nil
+	}}, updateSeq: map[string]int{}}
+	long := strings.Repeat("a", 2000) + "RESULT"
+	for _, st := range []string{"in_progress", "completed", "completed", "failed", ""} {
+		s.emit(domain.ConversationEvent{Kind: "tool_call_update", ToolCallID: "t1", ToolStatus: st, Output: long})
+	}
+	if len(got) != 5 {
+		t.Fatalf("journaled %d updates, want 5", len(got))
+	}
+	if strings.Contains(got[0].OutputPreview, "RESULT") || !strings.HasSuffix(got[1].OutputPreview, "RESULT") {
+		t.Fatalf("in-progress kept a tail or the first completed lost it: %q / %q", got[0].OutputPreview, got[1].OutputPreview)
+	}
+	for i, p := range got[2:] {
+		if p.OutputPreview != "" || !p.Truncated {
+			t.Fatalf("update %d after the first terminal one journaled output %q (truncated %v)", i+3, p.OutputPreview, p.Truncated)
 		}
 	}
 }

@@ -54,8 +54,12 @@ type turnSink struct {
 	thoughtSeq int
 	flushGen   uint64
 	updateSeq  map[string]int
-	closed     bool
-	lost       bool
+	// tailShown marks tool calls whose terminal update already journaled an
+	// output tail; later updates for that call journal no output, so no
+	// following preview can sit beside that tail and rebuild a split secret.
+	tailShown map[string]bool
+	closed    bool
+	lost      bool
 }
 
 // sinkWriter is the journal surface a turnSink writes through: the cadence it
@@ -89,6 +93,7 @@ func (l *TurnLoop) newSink(c Claim, ctx context.Context, onLost func()) *turnSin
 		onLost:    onLost,
 		ctx:       ctx,
 		updateSeq: map[string]int{},
+		tailShown: map[string]bool{},
 	}
 }
 
@@ -315,6 +320,16 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 		n := s.updateSeq[ev.ToolCallID] + 1
 		s.updateSeq[ev.ToolCallID] = n
 		output := s.redact(ev.Output)
+		if s.tailShown == nil {
+			s.tailShown = map[string]bool{}
+		}
+		preview := ""
+		if !s.tailShown[ev.ToolCallID] {
+			preview = outputPreview(output, ev.ToolStatus, s.w.cfg.MaxPreviewBytes)
+			if isTerminalToolStatus(ev.ToolStatus) {
+				s.tailShown[ev.ToolCallID] = true
+			}
+		}
 		s.appendLocked(TurnEvent{
 			Type:      events.TypeConversationToolUpdate,
 			ActorKind: events.ActorKindWorker,
@@ -325,8 +340,8 @@ func (s *turnSink) emit(ev domain.ConversationEvent) {
 				ToolCallID:     ev.ToolCallID,
 				Status:         orDefault(ev.ToolStatus, "in_progress"),
 				Title:          bounded(s.redact(ev.Text), 200),
-				OutputPreview:  outputPreview(output, ev.ToolStatus, s.w.cfg.MaxPreviewBytes),
-				Truncated:      len(output) > s.w.cfg.MaxPreviewBytes,
+				OutputPreview:  preview,
+				Truncated:      len(output) > s.w.cfg.MaxPreviewBytes || (preview == "" && output != ""),
 				UpdateSeq:      n,
 			},
 		})
