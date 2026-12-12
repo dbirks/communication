@@ -235,14 +235,10 @@ func ClassifyPrompt(kind, title string) PromptClass {
 		}
 		return PromptClass{Routine: true}
 	}
+	// The title is the command exactly as bash reads it (the worker titles
+	// an execute prompt with rawInput's command). A backticked title is
+	// command substitution, which runs its output, and is refused below.
 	cmd := strings.TrimSpace(title)
-	// Some adapter versions title a shell prompt as the command in one pair of
-	// backticks; unwrap that pair (only when no other backtick is inside) and
-	// classify the command itself. Substitution inside it is refused below.
-	if len(cmd) >= 2 && strings.HasPrefix(cmd, "`") && strings.HasSuffix(cmd, "`") &&
-		!strings.Contains(cmd[1:len(cmd)-1], "`") {
-		cmd = strings.TrimSpace(cmd[1 : len(cmd)-1])
-	}
 	if cmd == "" {
 		return PromptClass{Reason: "an execute prompt without a command is not routine"}
 	}

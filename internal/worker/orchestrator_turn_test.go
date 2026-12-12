@@ -212,3 +212,14 @@ func TestMaskTokenRunsLeading(t *testing.T) {
 		t.Errorf("plain = %q", got)
 	}
 }
+
+// TestExecEnvKeepsFixedLaunchEnv: a delivered secret named like a fixed launch
+// entry never replaces it (ninth check).
+func TestExecEnvKeepsFixedLaunchEnv(t *testing.T) {
+	got := execEnv([]string{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"}, []string{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=0"})
+	for _, kv := range got {
+		if kv == "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=0" {
+			t.Fatalf("secret replaced the fixed entry: %v", got)
+		}
+	}
+}

@@ -240,6 +240,14 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 	return out, nil
 }
 
+// FixedLaunchEnv are entries LaunchEnv sets that nothing may replace: a
+// caller that re-adds delivered secrets after the launch env (the git-push
+// and attempt paths) appends these again last, so a secret of the same name
+// never wins.
+func FixedLaunchEnv() []string {
+	return []string{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"}
+}
+
 // AuthEnvFor resolves a launcher's declared credential variables against a
 // source environment, returning "NAME=value" only for names that are actually
 // set. A declared auth var that is absent is not an error here: whether the

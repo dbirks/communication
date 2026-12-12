@@ -24,7 +24,6 @@ func TestClassifyPrompt(t *testing.T) {
 		{"execute", "git status --short", true},
 		// Never routine.
 		{"execute", "git push -u origin HEAD", false},
-		{"execute", "`go test ./...`", true},
 		{"execute", "`git push --dry-run origin HEAD`", false},
 		{"execute", "`go test ./...` `rm -rf /`", false},
 		{"execute", "``", false},
@@ -349,6 +348,9 @@ func TestClassifyPrompt(t *testing.T) {
 		{"edit", "Edit {/home/u/notes.txt}", false},
 		{"edit", "Edit {/opt/x}", false},
 		{"edit", "Edit a.go,/opt/x", false},
+		// Ninth check: a backticked command is substitution, which runs its output.
+		{"execute", "`cat run.txt`", false},
+		{"execute", "`go test ./...`", false},
 		{"execute", "https network access to example.com (also requests network access or additional permissions)", false},
 		{"execute", "git diff HEAD~1", true},
 		{"execute", "ls ~", false},

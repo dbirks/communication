@@ -894,7 +894,7 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 				wantsPerms = true
 			}
 		}
-		if cmd != "" && cmd != strings.TrimSpace(strings.Trim(strings.TrimSpace(title), "`")) && !wantsURL && !wantsPerms {
+		if cmd != "" && cmd != strings.TrimSpace(title) && !wantsURL && !wantsPerms {
 			p.Title = cmd
 		}
 		if wantsURL || wantsPerms {

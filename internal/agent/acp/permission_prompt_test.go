@@ -25,7 +25,7 @@ func TestPermissionPromptUsesRawInputCommand(t *testing.T) {
 		want  string
 	}{
 		{"same command", "go test ./...", map[string]any{"command": "go test ./..."}, "go test ./..."},
-		{"backticked title", "`go test ./...`", map[string]any{"command": "go test ./..."}, "`go test ./...`"},
+		{"backticked title", "`go test ./...`", map[string]any{"command": "go test ./..."}, "go test ./..."},
 		{"description title", "Run the tests", map[string]any{"command": "rm -rf ."}, "rm -rf ."},
 		{"argv with bash -lc", "go test ./...", map[string]any{"command": []any{"bash", "-lc", "git push"}}, "git push"},
 		{"no raw input", "go test ./...", nil, "go test ./..."},
@@ -126,7 +126,7 @@ func TestPermissionPromptExtraRawInput(t *testing.T) {
 	}
 	plain := "`go test ./...`"
 	if got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &plain, Kind: &kind,
-		RawInput: map[string]any{"command": "go test ./...", "description": "run tests", "timeout": 600000}}}, "/w/repo").Title; got != "`go test ./...`" {
+		RawInput: map[string]any{"command": "go test ./...", "description": "run tests", "timeout": 600000}}}, "/w/repo").Title; got != "go test ./..." {
 		t.Errorf("plain Claude Bash title = %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"github.com/dbirks/communication/internal/agent/acp"
 	"path/filepath"
 	"strings"
 )
@@ -132,6 +133,11 @@ func execEnv(base []string, additions ...[]string) []string {
 		for _, kv := range list {
 			add(kv)
 		}
+	}
+	// The launch env's fixed entries win over any delivered secret of the
+	// same name (ADR-0095: a secret must not turn Claude's cwd reset off).
+	for _, kv := range acp.FixedLaunchEnv() {
+		add(kv)
 	}
 	out := make([]string, 0, len(order))
 	for _, name := range order {
