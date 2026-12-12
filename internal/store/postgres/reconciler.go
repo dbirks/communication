@@ -237,6 +237,7 @@ func (r *Reconciler) Pass(ctx context.Context) (ReconcileResult, error) {
 	n, err = r.disconnectStaleBindings(ctx, conn.Conn())
 	out.SessionsDisconnected = n
 	errs = append(errs, err)
+	errs = append(errs, r.revokeUnboundOrchestratorTokens(ctx, conn.Conn()))
 	n, err = r.expireStalePermissions(ctx, conn.Conn())
 	out.PermissionsExpired = n
 	errs = append(errs, err)
@@ -433,7 +434,11 @@ const rcnStaleBindingsSQL = `
 	JOIN projects p ON p.id = c.project_id
 	WHERE b.status = 'connected'
 	  AND (w.status = 'offline'
-	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision))
+	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision)
+	       -- A worker that restarted under the same id (Register resets its
+	       -- heartbeat and started_at) holds none of its earlier process's
+	       -- sessions; both times are the database's clock.
+	       OR b.connected_at < w.started_at)
 	ORDER BY b.last_seen_at, b.id
 	LIMIT $2::int`
 
@@ -663,4 +668,24 @@ func (r *Reconciler) ReconcilerHealth(ctx context.Context) (leaderPresent bool, 
 		return false, err
 	}
 	return false, nil
+}
+
+// rcnUnboundTokenAge is how long an ADR-0095 orchestrator token may stay
+// unlinked to a session binding: a launch records its binding well inside it,
+// so an older unlinked token belongs to a worker that died mid-launch.
+const rcnUnboundTokenAge = time.Hour
+
+// revokeUnboundOrchestratorTokens revokes tokens minted for a session that
+// never recorded its binding (the worker died between mint and launch), so
+// none outlives its session by more than rcnUnboundTokenAge. created_at is
+// the minting worker's clock; skew is seconds against an hour's margin.
+func (r *Reconciler) revokeUnboundOrchestratorTokens(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, `
+		UPDATE orchestrator_tokens SET revoked_at = now()
+		WHERE binding_id IS NULL AND revoked_at IS NULL
+		  AND created_at < now() - make_interval(secs => $1::double precision)`,
+		rcnUnboundTokenAge.Seconds()); err != nil {
+		return fmt.Errorf("postgres: revoke unbound orchestrator tokens: %w", err)
+	}
+	return nil
 }

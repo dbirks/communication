@@ -133,8 +133,9 @@ func (s *OrchestratorTokenStore) ResolveOrchestratorToken(ctx context.Context, t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = t.project_id
 		-- The owner must still be a writing member: a removed (or demoted)
-		-- owner's token is dead now, not just refused route by route, so a
-		-- re-add inside its TTL does not revive it.
+		-- owner's token is refused from that moment. A removal revokes it;
+		-- a demotion does not, so promoting the owner back inside the TTL
+		-- revives it along with the authority it carries.
 		JOIN memberships m ON m.project_id = t.project_id AND m.user_id = t.user_id
 		  AND m.role IN ('maintainer', 'contributor')
 		WHERE t.token_sha256 = $1

@@ -651,3 +651,47 @@ func TestReconcilerRevokesLostOrchestratorToken(t *testing.T) {
 		t.Errorf("revoked: lost session's token=%v (want true), other token=%v (want false)", linkedRevoked, otherRevoked)
 	}
 }
+
+// TestReconcilerRestartAndUnboundTokens: a worker that restarted under the
+// same id holds none of its earlier sessions, so their bindings are
+// disconnected and the linked token revoked; a token that never got a binding
+// is revoked once it is older than a launch can take.
+func TestReconcilerRestartAndUnboundTokens(t *testing.T) {
+	f := cnvSetup(t)
+	orch := f.cnvCreate(t, f.alice, "Orchestrator", "")
+	f.exec(t, `UPDATE conversations SET kind = 'orchestrator' WHERE id = $1::uuid`, orch.ID)
+	ctx := f.ctx()
+	binding := f.cnvAttachBinding(t, orch.ID, f.worker, "acp-orch-restart", "")
+	insert := func(link any, age string) string {
+		var id string
+		f.queryRow(t, `
+			INSERT INTO orchestrator_tokens (id, token_sha256, project_id, conversation_id, user_id, created_at, expires_at, binding_id)
+			VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid, now() - $5::interval, now() + interval '1 hour', $4::uuid)
+			RETURNING id::text`, f.project, orch.ID, f.alice, link, age).into(t, &id)
+		return id
+	}
+	linked := insert(binding, "0 seconds")
+	unboundOld := insert(nil, "2 hours")
+	unboundNew := insert(nil, "1 minute")
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM orchestrator_tokens WHERE conversation_id = $1::uuid`, orch.ID)
+	})
+	// The worker restarted: alive and heartbeating, but started after the binding.
+	f.exec(t, `UPDATE workers SET started_at = now() + interval '1 second', last_heartbeat_at = now() + interval '1 second', status = 'online' WHERE id = $1::uuid`, f.worker)
+
+	r := NewReconciler(f.pool, ReconcilerConfig{LeaseSafety: time.Hour, WorkerHeartbeat: 10 * time.Second, Logger: discardLog()})
+	res, err := r.Pass(ctx)
+	if err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if res.SessionsDisconnected != 1 {
+		t.Errorf("disconnected %d sessions, want the restarted worker's 1", res.SessionsDisconnected)
+	}
+	for id, want := range map[string]bool{linked: true, unboundOld: true, unboundNew: false} {
+		var revoked bool
+		f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM orchestrator_tokens WHERE id = $1::uuid`, id).into(t, &revoked)
+		if revoked != want {
+			t.Errorf("token %s revoked=%v, want %v", id, revoked, want)
+		}
+	}
+}

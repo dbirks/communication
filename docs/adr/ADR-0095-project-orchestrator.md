@@ -296,6 +296,12 @@ plan. This section replaces anything it contradicts above.
       so a codex edit/move/delete prompt carries "(unverified: codex-acp does not name every path a change moves to)"
       and is never routine (ClassifyPrompt refuses any title with an "(unverified: …)" note); `mise.lock` (any `mise*.lock`) and `.cursorrules` are sensitive. Kept: a search title's
       symlinked operand is not resolved (no gain over the committed-symlink residual).
+    - Twenty-first review, second half: the reconciler also disconnects a binding whose worker restarted
+      under the same id (`connected_at < workers.started_at`, both the database's clock), revoking its linked
+      token; it revokes a token still unlinked to any binding after an hour (the worker died between mint and
+      launch); closing a binding revokes its linked token in the same statement. Kept: a demoted owner's token
+      is refused while demoted and works again if promoted back inside its TTL (the resolver comment now says
+      so); a stream that repeats `cot_` several times before a token can show the token's last 8 characters.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
       classifier, is the isolation boundary; `routine` only keeps an orchestrator from approving pushes,

@@ -758,10 +758,17 @@ func (s *TurnStore) ResumableSession(ctx context.Context, conversationID, worker
 // CloseBinding marks this worker's live binding closed and returns the
 // affected ids so the loop can event them.
 func (s *TurnStore) CloseBinding(ctx context.Context, conversationID, workerID, reason string) ([]string, error) {
+	// ADR-0095: an orchestrator token linked to a closed binding ends in the
+	// same statement, whatever happens to the worker's own revoke after it.
 	rows, err := s.Pool.Query(ctx, `
-		UPDATE acp_session_bindings SET status = 'closed', disconnected_at = now()
-		WHERE conversation_id = $1 AND worker_id = $2 AND status = 'connected'
-		RETURNING id::text`, conversationID, workerID)
+		WITH closed AS (
+			UPDATE acp_session_bindings SET status = 'closed', disconnected_at = now()
+			WHERE conversation_id = $1 AND worker_id = $2 AND status = 'connected'
+			RETURNING id),
+		revoked AS (
+			UPDATE orchestrator_tokens SET revoked_at = now()
+			WHERE binding_id IN (SELECT id FROM closed) AND revoked_at IS NULL)
+		SELECT id::text FROM closed`, conversationID, workerID)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: close bindings %s: %w", conversationID, err)
 	}
