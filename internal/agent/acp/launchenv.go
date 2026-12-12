@@ -179,6 +179,10 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 		// every command. Other agents ignore it; it is set before the secret
 		// and extra entries, which cannot override it.
 		"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1",
+		// Claude Code picks zsh when SHELL does not name bash and zsh is on
+		// PATH (a repository's devbox or nix environment can supply it); the
+		// orchestrator classifier judges commands by bash's rules.
+		"SHELL=/bin/bash",
 	}
 	if !req.OmitHome {
 		out = append(out, "HOME="+home)
@@ -245,7 +249,7 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 // and attempt paths) appends these again last, so a secret of the same name
 // never wins.
 func FixedLaunchEnv() []string {
-	return []string{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"}
+	return []string{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1", "SHELL=/bin/bash"}
 }
 
 // AuthEnvFor resolves a launcher's declared credential variables against a

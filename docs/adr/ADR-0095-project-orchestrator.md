@@ -346,7 +346,9 @@ plan. This section replaces anything it contradicts above.
       command routine. A ninth check: the classifier unwrapped a title in one pair of backticks,
       but bash runs `` `cat run.txt` `` as command substitution, executing the file's contents; the unwrap is gone
       (a backticked command is refused as substitution) and an execute prompt is titled with rawInput's command
-      whenever it differs from the title at all. Kept: files a repository's config points to (scripts mise.toml
+      whenever it differs from the title at all. The tenth check found no must-fix or should-fix;
+      its nit is fixed: launches pin `SHELL=/bin/bash` (Claude Code picks zsh when SHELL does not name bash and
+      a repository environment puts zsh on PATH, and the classifier judges by bash's rules). Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the
