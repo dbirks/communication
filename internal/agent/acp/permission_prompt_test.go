@@ -178,7 +178,7 @@ func TestPermissionPromptRelOnlyLeadingPrefix(t *testing.T) {
 	kind := acp.ToolKindSearch
 	title := "grep key /w/repo/../w/repo/x"
 	got := permissionPromptIn(acp.RequestPermissionRequest{ToolCall: acp.ToolCallUpdate{Title: &title, Kind: &kind}}, "/w/repo").Title
-	if got != "grep key ../w/repo/x" {
+	if got != "grep key ../w/repo/x (unverified: the adapter names no file locations)" {
 		t.Errorf("title = %q", got)
 	}
 }
@@ -342,6 +342,10 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 		{acp.ToolKindSearch, `grep "needle" a+b/data`, nil},
 		{acp.ToolKindSearch, `grep -n "needle" my dir/data`, nil},
 		{acp.ToolKindSearch, "grep x " + strings.Repeat("a ", 70), nil},
+		// No locations: the path is only in free title text (seventh check).
+		{acp.ToolKindSearch, `grep "TOPSECRET" @lnk`, nil},
+		{acp.ToolKindSearch, "grep TODO src/", nil},
+		{acp.ToolKindSearch, "Find `**/*.go`", nil},
 	} {
 		title := prompt(c.kind, c.title, c.locs...)
 		if domain.ClassifyPrompt(string(c.kind), title).Routine {
@@ -355,9 +359,6 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 	}{
 		{acp.ToolKindEdit, "Edit src/a.go", []string{"src/a.go"}},
 		{acp.ToolKindEdit, "Write src/new/b.go", []string{"src/new/b.go"}},
-		{acp.ToolKindSearch, "grep TODO src/", nil},
-		{acp.ToolKindSearch, "Find `**/*.go`", nil},
-		{acp.ToolKindSearch, "Find `src` `**/*.go`", nil},
 	} {
 		title := prompt(c.kind, c.title, c.locs...)
 		if !domain.ClassifyPrompt(string(c.kind), title).Routine {

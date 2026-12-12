@@ -950,6 +950,13 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 	if p.Kind != "execute" && workDir != "" {
 		p.Title = resolveTitlePaths(p.Title, workDir)
 	}
+	// A file prompt with no locations (Claude's Grep and Glob) names its
+	// path only inside free title text, where no split finds every linked
+	// name (`@lnk`, a name of nine words): it is never routine.
+	fileKind := p.Kind == "read" || p.Kind == "edit" || p.Kind == "delete" || p.Kind == "move" || p.Kind == "search"
+	if fileKind && len(params.ToolCall.Locations) == 0 {
+		p.Title = domain.MarkUnverified(p.Title, "the adapter names no file locations")
+	}
 	for _, o := range params.Options {
 		p.Options = append(p.Options, domain.PermissionOption{
 			OptionID: string(o.OptionId),
