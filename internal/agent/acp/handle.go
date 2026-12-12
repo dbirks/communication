@@ -948,20 +948,7 @@ func permissionPromptIn(params acp.RequestPermissionRequest, workDir string) dom
 	// is resolved too: one that goes through a link is named by where it
 	// really lands, so the classifier judges the real file.
 	if p.Kind != "execute" && workDir != "" {
-		var extra []string
-		for _, w := range strings.FieldsFunc(p.Title, func(r rune) bool {
-			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~", r))
-		}) {
-			if !strings.ContainsAny(w, "/.") {
-				continue
-			}
-			if real := resolveOutside(w, workDir); real != "" && !slices.Contains(strings.Fields(p.Title), real) && !slices.Contains(extra, real) {
-				extra = append(extra, real)
-			}
-		}
-		if len(extra) > 0 {
-			p.Title = strings.TrimSpace(p.Title + " " + strings.Join(extra, " "))
-		}
+		p.Title = resolveTitlePaths(p.Title, workDir)
 	}
 	for _, o := range params.Options {
 		p.Options = append(p.Options, domain.PermissionOption{
@@ -1234,4 +1221,62 @@ func sharedInode(p string) bool {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && st.Nlink > 1
+}
+
+// titlePathWords is how many title words resolveTitlePaths checks; a longer
+// file-prompt title is marked unverified rather than checked in part.
+const titlePathWords = 64
+
+// titleSpanWords is the longest run of words resolved as one name: an
+// unquoted path with spaces or punctuation (`grep x my dir/data`, Claude's
+// Grep title) splits into several words.
+const titleSpanWords = 8
+
+// resolveTitlePaths names, after the title, where each run of up to
+// titleSpanWords words really lands when that differs from how it reads (a
+// link in or out of the tree, a hard link, /proc): the exact title text of
+// the run is resolved, so a name with spaces or punctuation is found whole.
+func resolveTitlePaths(title, workDir string) string {
+	type span struct{ start, end int }
+	var spans []span
+	start := -1
+	for i, r := range title {
+		path := unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~*?", r)
+		switch {
+		case path && start < 0:
+			start = i
+		case !path && start >= 0:
+			spans = append(spans, span{start, i})
+			start = -1
+		}
+	}
+	if start >= 0 {
+		spans = append(spans, span{start, len(title)})
+	}
+	if len(spans) > titlePathWords {
+		return domain.MarkUnverified(title, "too many words to check every path")
+	}
+	have := map[string]bool{}
+	for _, f := range strings.Fields(title) {
+		have[f] = true
+	}
+	var extra []string
+	for i := range spans {
+		for j := i; j < len(spans) && j < i+titleSpanWords; j++ {
+			raw := strings.TrimSpace(title[spans[i].start:spans[j].end])
+			// An absolute path left in the title is outside the tree (paths
+			// in it were made relative): the classifier refuses it as is.
+			if filepath.IsAbs(raw) {
+				break
+			}
+			if real := resolveOutside(raw, workDir); real != "" && !have[real] {
+				have[real] = true
+				extra = append(extra, real)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return title
+	}
+	return strings.TrimSpace(title + " " + strings.Join(extra, " "))
 }

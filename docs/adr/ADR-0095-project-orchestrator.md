@@ -330,7 +330,11 @@ plan. This section replaces anything it contradicts above.
       Hard-linked in-tree files (pnpm's store lives under the already sensitive node_modules/) are refused. A fifth check: a link that stays in the tree but lands on another file
       (notes.txt -> .git/hooks/pre-commit) is named by its real path, which is never routine; every path-like
       word of a file prompt's title is resolved the same way (Grep and a move's destination carry no
-      locations); the file-word split breaks on anything but letters, digits and `/._-~$`. Kept: files a repository's config points to (scripts mise.toml
+      locations); the file-word split breaks on anything but letters, digits and `/._-~$*?`. A sixth
+      check: a name with spaces or punctuation (`grep x my dir/data`, Claude's unquoted Grep path) split into
+      words that never reached the link, so every run of up to 8 title words is resolved as the exact title text;
+      a file prompt with more than 64 words is marked unverified instead of checked in part (this also bounds
+      the work); `*` and `?` are path characters, so `**/*.go` globs stay routine. Kept: files a repository's config points to (scripts mise.toml
       sources, devbox include plugins, CLAUDE.md `@` imports) are the "files an earlier prompt wrote" residual.
     - Routine is not safe: every routine entry point (`go test`, `pnpm run`, `make`) runs repository code the
       agent may have edited, and file kinds accept any path the sandbox exposes. The sandbox, not the

@@ -216,7 +216,7 @@ func ClassifyPrompt(kind, title string) PromptClass {
 			// Anything but a path character separates words, so a path
 			// glued to punctuation, a control character or a lookalike
 			// is still checked on its own.
-			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~$", r))
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-~$*?", r))
 		}) {
 			if outsideTree(strings.Trim(w, "`'\",:;()")) {
 				return PromptClass{Reason: "the " + kind + " touches " + w + ", outside the working tree"}

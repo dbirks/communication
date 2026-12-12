@@ -302,7 +302,14 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 		"cfg":       ".claude",
 		"readme.md": "CLAUDE.md",
 		"l":         t.TempDir(),
+		"a+b":       t.TempDir(),
+		"my dir":    t.TempDir(),
 	}
+	outFile := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outFile, []byte("needle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links["notes v2.txt"] = outFile
 	for name, target := range links {
 		if err := os.Symlink(target, filepath.Join(work, name)); err != nil {
 			t.Fatal(err)
@@ -331,6 +338,10 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 		{acp.ToolKindRead, "Read l/id", nil},
 		{acp.ToolKindSearch, "grep TODO l/", nil},
 		{acp.ToolKindMove, "Move src/a.go -> l/a.go", nil},
+		{acp.ToolKindSearch, `grep "needle" notes v2.txt`, nil},
+		{acp.ToolKindSearch, `grep "needle" a+b/data`, nil},
+		{acp.ToolKindSearch, `grep -n "needle" my dir/data`, nil},
+		{acp.ToolKindSearch, "grep x " + strings.Repeat("a ", 70), nil},
 	} {
 		title := prompt(c.kind, c.title, c.locs...)
 		if domain.ClassifyPrompt(string(c.kind), title).Routine {
@@ -345,6 +356,8 @@ func TestPermissionPromptLinksInsideTree(t *testing.T) {
 		{acp.ToolKindEdit, "Edit src/a.go", []string{"src/a.go"}},
 		{acp.ToolKindEdit, "Write src/new/b.go", []string{"src/new/b.go"}},
 		{acp.ToolKindSearch, "grep TODO src/", nil},
+		{acp.ToolKindSearch, "Find `**/*.go`", nil},
+		{acp.ToolKindSearch, "Find `src` `**/*.go`", nil},
 	} {
 		title := prompt(c.kind, c.title, c.locs...)
 		if !domain.ClassifyPrompt(string(c.kind), title).Routine {
