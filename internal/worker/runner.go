@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dbirks/communication/internal/agent/acp"
 	"github.com/dbirks/communication/internal/domain"
@@ -677,6 +678,31 @@ func bounded(s string, max int) string {
 		return s
 	}
 	return s[:max] + "…"
+}
+
+// boundedHeadTail bounds a tool's output preview to max bytes but keeps its
+// end: a command's result (go test's ok/FAIL lines, an exit status) is last,
+// so a head-only cut hid exactly what a reader (the orchestrator, ADR-0095)
+// needs. A quarter of the budget keeps the start, the rest the end, and both
+// cuts fall on UTF-8 boundaries.
+func boundedHeadTail(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	const gap = "\n…\n"
+	if max <= len(gap)+8 {
+		return bounded(s, max)
+	}
+	head := (max - len(gap)) / 4
+	tail := max - len(gap) - head
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	from := len(s) - tail
+	for from < len(s) && !utf8.RuneStart(s[from]) {
+		from++
+	}
+	return s[:head] + gap + s[from:]
 }
 
 // --------------------------------------------------------- event builders

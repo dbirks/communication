@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeOrchTokens struct {
@@ -221,5 +222,27 @@ func TestExecEnvKeepsFixedLaunchEnv(t *testing.T) {
 		if kv == "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=0" {
 			t.Fatalf("secret replaced the fixed entry: %v", got)
 		}
+	}
+}
+
+// TestBoundedHeadTailKeepsResult: a long tool output keeps its end (go test's
+// ok/FAIL lines), stays within the byte budget and never splits a rune.
+func TestBoundedHeadTailKeepsResult(t *testing.T) {
+	out := strings.Repeat("go: downloading example.com/mod v1.0.0\n", 200) +
+		"ok  \tgithub.com/dbirks/communication/internal/domain\t0.04s\nFAIL\tgithub.com/dbirks/communication/internal/x\t1.2s\n"
+	got := boundedHeadTail(out, 512)
+	if len(got) > 512 {
+		t.Fatalf("preview is %d bytes, budget 512", len(got))
+	}
+	if !strings.HasPrefix(got, "go: downloading") || !strings.Contains(got, "\n…\n") ||
+		!strings.HasSuffix(got, "FAIL\tgithub.com/dbirks/communication/internal/x\t1.2s\n") {
+		t.Fatalf("preview lost the head or the result:\n%s", got)
+	}
+	if short := "ok\n"; boundedHeadTail(short, 512) != short {
+		t.Fatal("a short output must pass unchanged")
+	}
+	wide := strings.Repeat("é", 400) // 800 bytes of two-byte runes
+	if g := boundedHeadTail(wide, 101); !utf8.ValidString(g) || len(g) > 101 {
+		t.Fatalf("cut split a rune or overran: %q", g)
 	}
 }
