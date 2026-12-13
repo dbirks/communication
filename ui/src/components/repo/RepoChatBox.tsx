@@ -128,7 +128,9 @@ export function RepoChatBox({ projectId, repositoryName, prefill }: RepoChatBoxP
   };
 
   return (
-    <div data-testid="repo-chat-box">
+    // `relative` so the profile Menu below positions against this box, not the
+    // page: ds/Menu positions its panel absolutely against panel.parentElement.
+    <div className="relative" data-testid="repo-chat-box">
       <div
         className={`flex items-stretch gap-2 rounded-[14px] border border-line-strong bg-surface p-[5px] shadow-[var(--shadow-prompt)] ${
           phoneWidth ? "flex-wrap" : "flex-nowrap"

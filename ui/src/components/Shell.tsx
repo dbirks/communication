@@ -9,11 +9,19 @@
  * └────────┴──────────────────────────────────────────────────┘
  * ```
  *
- * `h-dvh overflow-hidden` on the root with `min-h-0 flex-1 overflow-auto` on
- * `<main>` is the whole scrolling contract: the rail and the bar never move,
+ * `h-dvh overflow-hidden` on the root with `relative min-h-0 flex-1 overflow-auto`
+ * on `<main>` is the whole scrolling contract: the rail and the bar never move,
  * and the page owns its own scroll position — which is what a person
  * supervising agents wants (the bar's scope and pill stay put while the
  * transcript runs).
+ *
+ * `relative` on `<main>` is not decoration: a scroll pane must be the
+ * containing block of its absolutely positioned descendants (every page's
+ * Tailwind `sr-only` text is `position:absolute`). Without it, that text sits
+ * at its static position in the initial containing block and stretches the
+ * document, so a wheel over the sub-nav scrolls the whole page, shell bar
+ * included. With it, sr-only text stays inside the scrolling main, never the
+ * document.
  *
  * Below 768px (`useIsNarrow`) the rail does not mount at all: the bar's phone
  * variant carries the scope as a 36px tile button and the scope arrives in
@@ -143,7 +151,9 @@ export default function Shell({ children }: ShellProps) {
           scopeOpen={scopeSheetOpen}
           onScopeOpen={() => setScopeSheetOpen(true)}
         />
-        <main className="min-h-0 flex-1 overflow-auto">
+        {/* `relative` so this scroll pane contains its pages' absolutely
+            positioned (sr-only) descendants — see the file header. */}
+        <main className="relative min-h-0 flex-1 overflow-auto">
           {/* gh-69: navigation clears a caught render error through `resetKey`
               instead of a `key={location.pathname}` remount — keying the
               subtree threw away every already-painted page merely to reset one

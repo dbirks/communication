@@ -312,7 +312,11 @@ export function ProjectTabs({ projectId, active, flags = {} }: ProjectTabsProps)
       <nav
         ref={navRef}
         aria-label="Project sections"
-        className="-mb-px flex min-w-0 flex-1 gap-[4px] overflow-x-auto overscroll-x-contain"
+        // A scroll pane must contain its absolutely positioned descendants
+        // (Tailwind's sr-only is position:absolute); without a position class
+        // the sr-only text resolves to the initial containing block and
+        // stretches the document.
+        className="relative -mb-px flex min-w-0 flex-1 gap-[4px] overflow-x-auto overscroll-x-contain"
         data-testid="project-tabs"
       >
         {PROJECT_TABS.map(({ key, label }) => {

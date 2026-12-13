@@ -468,6 +468,26 @@ UI to show what the API serves, or an honest empty state.
   never staged by hand — if the live model will not emit the block, or the
   asked turn cannot answer on the lab's launcher (a never-asks launcher
   fails `ask` closed, ADR-0069), this leg stays RED and names the cause.
+- `document-scroll` (`document-scroll.spec.ts`): the scroll-contract regression,
+  asserts only — it captures no screen and records no defect. The shell owns the
+  viewport (`h-dvh overflow-hidden`) and every screen scrolls inside its own
+  pane, so the DOCUMENT must never grow past the window. Leg 1 walks `/` plus
+  every section parsed from `MANAGE_SECTIONS` (`ui/src/lib/routes.ts` — a seventh
+  destination joins the day it lands) at both emulator widths, waiting for each
+  section's `manage-<section>` testid and, on `/manage/runners`, for
+  `[data-testid=capability-matrix-table]`: the 2026-12-12 offender was that
+  table's `<caption className="sr-only">`, which renders only once
+  `GET /api/v1/launchers` succeeds, so measuring earlier would go green over a
+  re-broken pane. `expectDocumentFits` then polls (`intervals: [250, 500, 1000]`,
+  so the stability gate is two reads a real distance apart) for
+  `documentElement.scrollHeight ≤ innerHeight + 1` and, on Manage routes, also
+  `main.scrollHeight ≤ main.clientHeight + 1` — the screen owns its panes there,
+  so a `<main>` that grows is the bug one level up. Leg 2 hovers
+  `[data-testid=manage-nav]` on `/manage/runners`, wheels 600px and requires
+  BOTH `window.scrollY` and `main.scrollTop` to stay 0 (the wheel may move the
+  sub-nav or the content pane, never the shell). Every failure names the route,
+  the viewport and both numbers; the message is what Playwright prints on a poll
+  timeout.
 
 Journeys share the pass's lab serially (`workers: 1`); names are
 pass-stamped (`EMU_PASS_ID`) so passes never collide. Cleanup is only for

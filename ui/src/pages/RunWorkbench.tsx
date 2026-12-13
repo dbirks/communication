@@ -1003,7 +1003,10 @@ export default function RunWorkbench({ projectId: projectIdProp }: { projectId?:
                     role="region"
                     tabIndex={0}
                     aria-label="Node detail"
-                    className="w-full overflow-y-auto px-3 py-3 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                    // A scroll pane must contain its absolutely positioned
+                    // descendants (sr-only text, e.g. AttemptDetail's), or
+                    // they stretch the document instead of this pane.
+                    className="relative w-full overflow-y-auto px-3 py-3 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
                     style={{ width: dockWidth }}
                     data-testid="workbench-dock-pane"
                   >

@@ -68,8 +68,11 @@ export function CapabilityMatrix() {
             shown — nothing here is a pass.
           </p>
         ) : null}
+        {/* A scroll pane must contain its absolutely positioned descendants
+            (sr-only text is position:absolute); without `relative` the table
+            caption's box resolves to the initial containing block and stretches the page. */}
         {launchers.data ? (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table
               className="w-full min-w-[520px] border-collapse text-[12.5px]"
               data-testid="capability-matrix-table"

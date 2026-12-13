@@ -397,9 +397,13 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
       {/* A scrolling region must be reachable by keyboard (axe
           scrollable-region-focusable): a transcript of plain text has no
           focusable child, so the scroller itself takes focus. */}
+      {/* `relative` is required: a scroll pane must be the containing block of
+          its absolutely positioned descendants (sr-only text is position:absolute),
+          otherwise they resolve against the initial containing block and stretch
+          the document, so the wheel scrolls the page instead of the pane. */}
       <div
         ref={messagesRef}
-        className="min-h-0 flex-1 overflow-y-auto px-[20px] pt-[20px] pb-[12px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        className="relative min-h-0 flex-1 overflow-y-auto px-[20px] pt-[20px] pb-[12px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
         data-capture-keep-scroll
         tabIndex={0}
         role="region"

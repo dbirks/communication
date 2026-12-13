@@ -1596,7 +1596,9 @@ export function StudioPage() {
           <IconX size={15} stroke={1.5} aria-hidden />
         </button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {/* A scroll pane must be positioned, or its absolutely positioned descendants
+          (sr-only text) resolve against the initial containing block and stretch the page. */}
+      <div className="relative min-h-0 flex-1 overflow-y-auto">
         <StudioInspector
           model={model}
           nodeId={selectedId}

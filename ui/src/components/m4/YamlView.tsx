@@ -127,7 +127,8 @@ export function YamlView({
             role="region"
             tabIndex={0}
             aria-label={label ? `Pipeline document: ${label}` : "Pipeline document"}
-            className="max-h-[460px] overflow-auto rounded-[3px] border border-line bg-surface font-mono text-[11.5px] leading-[17px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            // relative: positioned ancestor so the sr-only PointerButton inside cannot stretch the document
+            className="relative max-h-[460px] overflow-auto rounded-[3px] border border-line bg-surface font-mono text-[11.5px] leading-[17px] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             <code>
               {lines.slice(0, visible).map((line, index) => {

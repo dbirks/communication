@@ -78,7 +78,14 @@ export default function Manage() {
       data-testid="manage"
     >
       <SubNav active={active} narrow={narrow} />
-      <div className="min-w-0 overflow-auto p-4 md:p-[26px_32px_40px]" data-testid="manage-content">
+      {/* A scroll pane must be `relative`: it is the containing block for its
+          absolutely positioned descendants (Tailwind `sr-only` text such as the
+          Runners page's CapabilityMatrix caption), and
+          without it they sit at their static position and stretch the document. */}
+      <div
+        className="relative min-w-0 overflow-auto p-4 md:p-[26px_32px_40px]"
+        data-testid="manage-content"
+      >
         <Content section={active} itemId={params.itemId} />
       </div>
     </div>

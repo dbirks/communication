@@ -950,11 +950,15 @@ export function AssistantPanel({
   );
 
   const body = (
+    // A scroll pane must be the containing block of its absolutely positioned
+    // descendants (MessageList's sr-only step-status spans are position:absolute);
+    // without `relative` they resolve against the initial containing block and
+    // stretch the document, so the wheel scrolls the page instead of the pane.
     <div
       ref={bodyRef}
       data-testid="assistant-body"
       onScroll={onBodyScroll}
-      className="min-h-0 flex-1 overflow-y-auto"
+      className="relative min-h-0 flex-1 overflow-y-auto"
     >
       <div className={pageMode ? "mx-auto w-full max-w-[720px] px-[16px] py-[8px]" : "w-full"}>
         <MessageList

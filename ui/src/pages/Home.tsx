@@ -59,7 +59,8 @@ export default function Home() {
   return (
     <div
       data-testid="home-all"
-      className="h-full overflow-auto bg-surface px-[16px] pt-[48px] pb-[36px] min-[768px]:px-[36px] min-[768px]:pb-[48px]"
+      // Positioned so absolutely positioned descendants (e.g. sr-only helpers) anchor here.
+      className="relative h-full overflow-auto bg-surface px-[16px] pt-[48px] pb-[36px] min-[768px]:px-[36px] min-[768px]:pb-[48px]"
     >
       <div className="mx-auto w-full max-w-[760px]">
         <h2

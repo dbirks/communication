@@ -99,7 +99,9 @@ export function PromptBox({
         className="block w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-[22px] text-ink outline-none placeholder:text-faint disabled:text-disabled-fg"
       />
       <div className="mt-[10px] flex items-center gap-[8px]">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[6px]">{chips}</div>
+        {/* `relative` because a chip's `Menu` panel is this row's child and is
+            absolutely positioned against `panel.parentElement` (see ds/Menu). */}
+        <div className="relative flex min-w-0 flex-1 flex-wrap items-center gap-[6px]">{chips}</div>
         {trailing}
         {/* `data-round` opts the button out of the phone touch-target floor in
             tokens.css (APP-SHELL-PHONE) so it stays a 32px circle at every

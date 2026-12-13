@@ -4,9 +4,10 @@
  * What is pinned here is the navigation contract and nothing else: the six
  * destinations in CONTRACT's order, each linking to `routes.manage(section)`,
  * the selected one carrying `aria-current="page"`, an unknown section landing
- * on the app's own `NotFound`, and every section mounting for its own URL. The
- * sections' own reads are mocked to a neutral fixture each — a section's data
- * rules are tested in its file.
+ * on the app's own `NotFound`, every section mounting for its own URL, and the
+ * content column being a positioned scroll pane. The sections' own reads are
+ * mocked to a neutral fixture each — a section's data rules are tested in its
+ * file.
  */
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -194,5 +195,18 @@ describe("each section mounts for its URL", () => {
     renderManage(`/manage/projects/${PROJECT_ID}`);
     await waitFor(() => expect(screen.getByTestId("manage-project-detail")).toBeTruthy());
     expect(screen.getByTestId("detail-name").textContent).toBe("Project One");
+  });
+});
+
+describe("the content column", () => {
+  // A scroll pane must be the containing block of its absolutely positioned
+  // descendants — on Runners, CapabilityMatrix's `sr-only` <caption> is one — or they sit
+  // at their static position in the initial containing block and stretch the
+  // document (observed: /manage/runners was 1956px tall inside an 800px
+  // viewport, so the wheel scrolled the whole shell).
+  it("is positioned so its absolutely positioned descendants cannot stretch the document", async () => {
+    renderManage("/manage/runners");
+    const content = await screen.findByTestId("manage-content");
+    expect(content.className).toContain("relative");
   });
 });
