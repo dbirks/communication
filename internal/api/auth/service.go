@@ -28,11 +28,36 @@ import (
 // may trigger).
 const discoveryTimeout = 10 * time.Second
 
+// IdentityStore is everything the login service asks of its datastore. It is
+// the seam `*postgres.IdentityStore` satisfies in production and a fake
+// satisfies in tests, so the auth path — including the local profile's session
+// exchange — is testable without a database.
+//
+// The method set is exactly what this package calls; adding a store call to a
+// handler means adding it here, which is the point: the seam keeps the list of
+// database touches the identity path makes reviewable in one place.
+type IdentityStore interface {
+	DefaultOrganization(ctx context.Context) (postgres.Organization, error)
+	UpsertOIDCUser(ctx context.Context, orgID, issuer, subject,
+		displayName, email, avatarURL string, makeAdmin bool) (postgres.User, error)
+	CreateSession(ctx context.Context, tokenHash []byte,
+		userID, csrf string, expires time.Time) error
+	SessionUser(ctx context.Context, tokenHash []byte) (postgres.User, string, error)
+	DeleteSession(ctx context.Context, tokenHash []byte) error
+	SaveLoginState(ctx context.Context, st postgres.LoginState) error
+	TakeLoginState(ctx context.Context, state string) (postgres.LoginState, error)
+	ListOrgUsers(ctx context.Context, orgID string) ([]postgres.User, error)
+	SaveUserAvatar(ctx context.Context, userID, contentType string,
+		body []byte) (postgres.UserAvatar, error)
+	EnsureUserAvatarURL(ctx context.Context, userID string) (bool, error)
+	GetUserAvatar(ctx context.Context, userID string) (postgres.UserAvatar, error)
+}
+
 // Service is the OIDC login service and session Authenticator. A zero Value is
 // not usable; build one with New.
 type Service struct {
 	cfg    Config
-	store  *postgres.IdentityStore
+	store  IdentityStore
 	log    *slog.Logger
 	client *http.Client
 
@@ -40,6 +65,30 @@ type Service struct {
 	// providers holds one entry per configured identity provider, in
 	// configuration order — the order the login chooser prints (ADR-0083).
 	providers []*providerState
+
+	// local holds the local profile's launch-secret state; nil unless
+	// cfg.Local != nil (ADR-0096 L-D4).
+	local *localState
+}
+
+// localState is one live one-use launch secret plus the mint-token hash that may
+// replace it. The secret itself is never kept: only its sha256, which is what a
+// redemption can be compared against.
+type localState struct {
+	mu sync.Mutex
+	// secretHash is sha256 of the live launch secret, and nil once it has been
+	// redeemed: consuming it is clearing this field under mu, so a second
+	// exchange of the same URL loses the race even when two requests arrive at
+	// once.
+	secretHash []byte
+	// expiresAt bounds the redemption window, so a printed URL that was never
+	// opened stops being a login after LocalLaunchSecretTTL.
+	expiresAt time.Time
+	// mintHash is sha256 of the bearer token `POST /auth/local/mint` accepts, or
+	// nil when re-minting is off.
+	mintHash []byte
+	// now is the clock the window is read against; tests replace it.
+	now func() time.Time
 }
 
 // providerState is one provider plus the discovered endpoints, which are cached
@@ -55,11 +104,20 @@ type providerState struct {
 // New builds a Service. Discovery has not happened yet: it happens on first
 // use and is retried after a failure, so a replica that starts before its
 // identity provider still serves health, readiness and existing sessions.
-func New(cfg Config, store *postgres.IdentityStore, logger *slog.Logger) *Service {
+//
+// store may be nil, and the claim holds only for the local profile: there every
+// route that touches the store checks it first (localPrincipal) or sits behind
+// RequireAuth, which resolves no session at all from a nil store and answers 401.
+// A team-mode Service with a nil store is not supported — handleLogin calls
+// store.SaveLoginState unguarded, which panics and is recovered as a 500.
+//
+// The local profile's launch secret is hashed here, at creation, which is also what
+// starts its redemption window (ADR-0096 L-D4).
+func New(cfg Config, store IdentityStore, logger *slog.Logger) *Service {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{
+	s := &Service{
 		cfg:   cfg,
 		store: store,
 		log:   logger,
@@ -68,6 +126,10 @@ func New(cfg Config, store *postgres.IdentityStore, logger *slog.Logger) *Servic
 			Transport: http.DefaultTransport,
 		},
 	}
+	if cfg.Local != nil {
+		s.local = newLocalState(cfg.Local)
+	}
+	return s
 }
 
 // Config returns a copy of the configuration in use.
@@ -227,11 +289,25 @@ func (s *Service) Authenticate(r *http.Request) (*api.Principal, error) {
 // callback for a deployment whose IdP application must register a distinct
 // redirect URI per provider. `/auth/callback` (no id) stays the primary
 // redirect URI — the stored login state already names the provider.
+//
+// The local profile (ADR-0096 L-D4) registers a different public surface: the
+// OIDC routes are absent, not merely unable to work, so a local server exposes no
+// IdP handshake to probe at all. `GET /auth/local` exchanges the one-use launch
+// secret for the same session cookie, and `POST /auth/local/mint` asks a running
+// server for a fresh one. The session routes (/auth/logout, /api/v1/me, the user
+// list and avatars) are shared by both profiles: from here on a local session is
+// an ordinary session.
 func (s *Service) Register(server *api.Server) {
-	server.Handle("GET /auth/login", server.ThrottleAuth(http.HandlerFunc(s.handleLogin)))
-	server.Handle("GET /auth/providers", http.HandlerFunc(s.handleProviders))
-	server.Handle("GET /auth/callback", server.ThrottleAuth(http.HandlerFunc(s.handleCallback)))
-	server.Handle("GET /auth/callback/{provider}", server.ThrottleAuth(http.HandlerFunc(s.handleCallback)))
+	if s.cfg.LocalEnabled() {
+		server.Handle("GET /auth/local", server.ThrottleAuth(http.HandlerFunc(s.handleLocalLogin)))
+		server.Handle("POST /auth/local/mint", http.HandlerFunc(s.handleLocalMint))
+		server.Handle("GET /auth/providers", http.HandlerFunc(s.handleProviders))
+	} else {
+		server.Handle("GET /auth/login", server.ThrottleAuth(http.HandlerFunc(s.handleLogin)))
+		server.Handle("GET /auth/providers", http.HandlerFunc(s.handleProviders))
+		server.Handle("GET /auth/callback", server.ThrottleAuth(http.HandlerFunc(s.handleCallback)))
+		server.Handle("GET /auth/callback/{provider}", server.ThrottleAuth(http.HandlerFunc(s.handleCallback)))
+	}
 	server.HandleAuthed("POST /auth/logout", http.HandlerFunc(s.handleLogout))
 	server.HandleAuthed("GET /api/v1/me", http.HandlerFunc(s.handleMe))
 	server.HandleAuthed("GET /api/v1/users", http.HandlerFunc(s.handleUsers))
@@ -246,10 +322,34 @@ type providerListItem struct {
 	Label string `json:"label"`
 }
 
+// localProvidersResponse is GET /auth/providers in the local profile: no
+// buttons, and the flag that tells the sign-in page to explain relaunching
+// `communication local` instead of drawing a sign-in button (ADR-0096 L-D4,
+// research R2).
+//
+// The team-mode answer stays the bare array api/openapi.yaml pins today, so this
+// object shape is served only by a local server — whose public contract is
+// ADR-0096, not the team OpenAPI document. A client therefore reads a missing
+// `local` as "team mode".
+type localProvidersResponse struct {
+	Providers []providerListItem `json:"providers"`
+	Local     bool               `json:"local"`
+}
+
 // handleProviders lists the sign-in options. With one provider the SPA draws
 // exactly the button it drew before ADR-0083; with several it draws one per
-// entry, in configuration order.
+// entry, in configuration order. In the local profile it lists none and says so.
 func (s *Service) handleProviders(w http.ResponseWriter, r *http.Request) {
+	// A provider list is deployment configuration: it changes on a restart, so
+	// a cache that outlives one would show a button that 400s.
+	w.Header().Set("Cache-Control", "no-store")
+	if s.cfg.LocalEnabled() {
+		api.WriteJSON(w, http.StatusOK, localProvidersResponse{
+			Providers: []providerListItem{},
+			Local:     true,
+		})
+		return
+	}
 	states, err := s.providerStates()
 	if err != nil {
 		s.serverError(w, r, "providers", err)
@@ -259,9 +359,6 @@ func (s *Service) handleProviders(w http.ResponseWriter, r *http.Request) {
 	for _, ps := range states {
 		out = append(out, providerListItem{ID: ps.prov.ID, Label: ps.prov.label()})
 	}
-	// A provider list is deployment configuration: it changes on a restart, so
-	// a cache that outlives one would show a button that 400s.
-	w.Header().Set("Cache-Control", "no-store")
 	api.WriteJSON(w, http.StatusOK, out)
 }
 
@@ -524,26 +621,40 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sessionToken, err := randomToken(32)
-	if err != nil {
+	if err := s.startSession(ctx, w, user.ID); err != nil {
 		s.serverError(w, r, "callback", err)
 		return
 	}
-	csrf, err := randomToken(32)
-	if err != nil {
-		s.serverError(w, r, "callback", err)
-		return
-	}
-	ttl := s.cfg.SessionTTLOrDefault()
-	if err := s.store.CreateSession(ctx, sessionHash(sessionToken), user.ID, csrf,
-		time.Now().Add(ttl)); err != nil {
-		s.serverError(w, r, "callback", fmt.Errorf("auth: create session: %w", err))
-		return
-	}
-	http.SetCookie(w, s.sessionCookie(sessionToken, ttl))
 	s.log.InfoContext(ctx, "oidc login succeeded",
 		"user_id", user.ID, "is_org_admin", user.IsOrgAdmin)
 	http.Redirect(w, r, stored.ReturnTo, http.StatusFound)
+}
+
+// startSession opens a session for an already-identified user: it mints the
+// cookie token and the CSRF token, stores the session row and sets the cookie.
+// This is the tail the OIDC callback has always run, extracted so the local
+// profile's launch-secret exchange opens a session through the identical path
+// (ADR-0096 L-D4): the same cookie flags, the same expiry, one writer of that
+// logic.
+func (s *Service) startSession(ctx context.Context, w http.ResponseWriter, userID string) error {
+	if s.store == nil {
+		return errors.New("auth: no session store configured")
+	}
+	sessionToken, err := randomToken(32)
+	if err != nil {
+		return err
+	}
+	csrf, err := randomToken(32)
+	if err != nil {
+		return err
+	}
+	ttl := s.cfg.SessionTTLOrDefault()
+	if err := s.store.CreateSession(ctx, sessionHash(sessionToken), userID, csrf,
+		time.Now().Add(ttl)); err != nil {
+		return fmt.Errorf("auth: create session: %w", err)
+	}
+	http.SetCookie(w, s.sessionCookie(sessionToken, ttl))
+	return nil
 }
 
 // handleLogout deletes the session and expires the cookie. The row is gone
@@ -625,6 +736,11 @@ func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) {
 // know, and a login whose issuer is not recorded per user is not described by
 // picking one at random. "" is already the "unknown" answer the page handles.
 func (s *Service) issuerHost() string {
+	if s.cfg.LocalEnabled() {
+		// No identity provider behind a local session: the Profile page's "Signed
+		// in with …" line has nothing honest to name, and "" is that answer.
+		return ""
+	}
 	issuer := strings.TrimSpace(s.cfg.Issuer)
 	if issuer == "" {
 		states, err := s.providerStates()
@@ -936,11 +1052,13 @@ func idTokenFromToken(tok *oauth2.Token) (string, bool) {
 }
 
 // Secret-bearing patterns that must never reach a log: a compact JWS (an ID or
-// access token) and one-time OIDC values echoed inside a query string or JSON
-// body by an upstream error.
+// access token) and one-time values echoed inside a query string or JSON body by
+// an upstream error. `secret` is the local profile's launch secret (ADR-0096
+// L-D4), which rides a query string by design, so it belongs on this list the
+// same way an OIDC code does.
 var (
 	jwtRe         = regexp.MustCompile(`[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
-	querySecretRe = regexp.MustCompile(`(?i)(code|state|nonce|id_token|access_token|refresh_token|client_secret|session)=([^&\s"']+)`)
+	querySecretRe = regexp.MustCompile(`(?i)(code|state|nonce|id_token|access_token|refresh_token|client_secret|session|secret)=([^&\s"']+)`)
 
 	// maxErrLen caps a logged upstream error so a token response body cannot be
 	// reproduced in full even after redaction.

@@ -40,6 +40,15 @@ type Config struct {
 	// single-user local development host. Sourced from
 	// COMMUNICATION_ALLOW_FILE_GIT_URLS (see AllowFileGitURLsFromEnv).
 	AllowFileGitURLs bool
+	// LoopbackPort turns on the local profile's Host/remote-address guard
+	// (ADR-0096 L-D4): when non-zero, every route of this server — the SPA shell,
+	// health, /auth/*, everything — is refused with 421 Misdirected Request unless
+	// the request arrived over a loopback address and its Host header names a
+	// loopback host on exactly this port. It is not env-tunable: the only writer is
+	// the local command, which binds 127.0.0.1 itself and therefore knows the port
+	// it bound. Zero (team mode) is no guard at all, because a team replica sits
+	// behind a proxy whose Host header is the deployment's public name.
+	LoopbackPort int
 	// Logger receives access logs and panic traces; nil discards them.
 	Logger *slog.Logger
 }
@@ -107,8 +116,17 @@ func New(cfg Config, ready Readiness, auth Authenticator, ui fs.FS) *Server {
 	s.Handle("GET /api/v1/system/health", http.HandlerFunc(s.handleHealth))
 	s.Handle("GET /api/v1/system/readiness", http.HandlerFunc(s.handleReadiness))
 
-	s.handler = s.recoverMiddleware(s.requestIDMiddleware(
+	// The innermost-to-outermost chain: request id, replica, access log, security
+	// headers, mux. The local profile's Host guard goes outside all of them but
+	// inside recovery, so a refused request is never logged (a rebinding probe is
+	// free to send), never gets an id header, and cannot reach a handler that would
+	// trust the Host it was given.
+	chain := http.Handler(s.requestIDMiddleware(
 		s.replicaMiddleware(s.accessLogMiddleware(s.securityHeaders(s.mux)))))
+	if cfg.LoopbackPort > 0 {
+		chain = restrictLoopback(cfg.LoopbackPort, chain)
+	}
+	s.handler = s.recoverMiddleware(chain)
 	return s
 }
 

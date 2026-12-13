@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -435,6 +436,163 @@ func RequireCSRF(publicURL string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// restrictLoopback is the local profile's Host and remote-address guard
+// (ADR-0096 L-D4 §3): a server that holds a logged-in session for one OS user
+// must answer only the loopback name it bound, only over loopback. It sits
+// outside every other middleware, so it covers the SPA shell, health, /auth/* and
+// any future route rather than only the authed ones — DNS rebinding attacks a
+// running server, not a one-time login, and the local session lives for days.
+//
+// A refusal is 421 Misdirected Request: the client addressed a host this server
+// is not authoritative for. It is written with no body and no handler ran, so
+// nothing an attacker could name is echoed. The local profile's own auth handlers
+// repeat the port-independent half of this check (RequestOverLoopback) so a Service
+// mounted on a server that forgot the guard is not an open exchange.
+//
+// X-Forwarded-Host and friends are never consulted. A local server is not behind
+// a proxy; trusting a forwarded host here would be the exact bypass this guard
+// exists to close.
+func restrictLoopback(port int, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !requestIsLoopback(r, port) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// defaultHostPort is the port a client omits from Host because it is the scheme's
+// default. A local server speaks plain HTTP, so that default is 80 — which is also
+// a port `communication local --port 80` can bind, and the one port browsers write
+// without a port. Reading a port-less Host as "not our port" bricked the app on
+// exactly that deployment.
+const defaultHostPort = 80
+
+// RequestOverLoopback is the port-independent half of the local guard: the peer
+// address and the addressed name, without the match against the bound port. It is
+// exported for the local profile's own handlers, which cannot know the port their
+// Server bound but must not answer a request that arrived from off-loopback or
+// under a hostile name regardless of how the Server was configured — the guard is
+// opt-in (Config.LoopbackPort) and the Service is not.
+func RequestOverLoopback(r *http.Request) bool {
+	_, ok := loopbackPeerPort(r)
+	return ok
+}
+
+// loopbackPeerPort applies both halves of the local guard that do not depend on
+// the bound port: the name the client addressed (Host, which a rebinding attack can
+// make resolve here but cannot make one of these three names) and the address it
+// arrived from. It reports the port the client addressed, so requestIsLoopback can
+// match it against the one this server bound.
+func loopbackPeerPort(r *http.Request) (port int, ok bool) {
+	if r == nil || !remoteAddrIsLoopback(r.RemoteAddr) {
+		return 0, false
+	}
+	name, port, ok := splitHostPortDefault(r.Host)
+	if !ok || !isLoopbackHostName(name) {
+		return 0, false
+	}
+	return port, true
+}
+
+// requestIsLoopback is the whole guard: RequestOverLoopback plus the port match,
+// which is what stops a second local service on another port from being confused
+// with this one.
+func requestIsLoopback(r *http.Request, port int) bool {
+	got, ok := loopbackPeerPort(r)
+	return ok && got == port
+}
+
+// splitHostPortDefault splits a Host header value into its name and the port the
+// client addressed, reading a port-less Host as the scheme default (80; see
+// defaultHostPort). Anything it cannot parse unambiguously — an empty Host, a
+// bracket-less IPv6 literal (ambiguous with a port and not what RFC 9110 asks
+// for), a non-numeric or out-of-range port — is refused rather than guessed.
+func splitHostPortDefault(host string) (name string, port int, ok bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", 0, false
+	}
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return "", 0, false
+		}
+		name, rest := host[:end], host[end+1:]
+		if rest == "" {
+			return name, defaultHostPort, true
+		}
+		if rest[0] != ':' {
+			return "", 0, false
+		}
+		port, ok = parsePort(rest[1:])
+		return name, port, ok
+	}
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		if strings.IndexByte(host[:i], ':') >= 0 {
+			return "", 0, false
+		}
+		port, ok = parsePort(host[i+1:])
+		return host[:i], port, ok
+	}
+	return host, defaultHostPort, true
+}
+
+// parsePort reads a decimal port: ASCII digits only, 1..65535. No sign, no spaces,
+// no leading-plus cleverness — Host is attacker-supplied.
+func parsePort(s string) (int, bool) {
+	if s == "" || len(s) > 5 {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, n >= 1 && n <= 65535
+}
+
+// isLoopbackHostName matches the three hosts a local server answers to, exactly.
+// A 127.0.0.53-style address, an /etc/hosts entry or the nip.io tricks that all
+// resolve to loopback are refused: what matters is the name the browser believes
+// it is talking to, and a name beyond these three is a different origin with its
+// own cookie jar. The port is matched by requestIsLoopback, which is what stops a
+// second local service on another port from being confused with this one.
+func isLoopbackHostName(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	// A zone id is a link-local routing hint, never part of an identity.
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
+// remoteAddrIsLoopback reports the peer address, not the addressed name: a
+// listener bound to 127.0.0.1 already guarantees it, and checking anyway costs one
+// parse and covers a server that was handed a listener it did not choose.
+func remoteAddrIsLoopback(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // selfOrigin reconstructs scheme://host as the browser saw it, trusting

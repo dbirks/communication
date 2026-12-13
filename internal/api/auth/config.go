@@ -30,6 +30,18 @@ const DefaultSessionTTL = 12 * time.Hour
 // LoginStateTTL bounds an in-flight OIDC handshake (ADR-0012 §6).
 const LoginStateTTL = 10 * time.Minute
 
+// DefaultLocalSessionTTL is the session lifetime of the local profile when
+// LocalConfig.SessionTTL is unset (ADR-0096 L-D4). It is deliberately far
+// longer than DefaultSessionTTL: a local install has no IdP to come back to, so
+// a short session means a locked-out browser and a re-run of the command.
+// Team mode keeps the 12 hour default untouched.
+const DefaultLocalSessionTTL = 30 * 24 * time.Hour
+
+// DefaultLocalDisplayName is the display name used when LocalConfig.DisplayName
+// is empty; the users row requires one and it is the only name a local install
+// ever shows.
+const DefaultLocalDisplayName = "Local user"
+
 // Environment variable names read by ConfigFromEnv. They are part of the M1
 // configuration contract.
 const (
@@ -76,11 +88,34 @@ type Config struct {
 	// single-issuer fields above", which are then synthesized into one `generic`
 	// provider with id `default`.
 	Providers []Provider
+	// Local is the local-profile identity of ADR-0096 L-D4: no OIDC at all, one
+	// stable principal, a one-use launch secret exchanged for the same session
+	// cookie the OIDC callback mints. nil means team mode — the identity path of
+	// ADR-0012/0083, unchanged.
+	//
+	// This field is the seam: it is reachable only from Go code, never from
+	// ConfigFromEnv, so no environment variable can turn a team replica into a
+	// server that signs in whoever presents a string.
+	Local *LocalConfig
 }
 
+// LocalEnabled reports whether this configuration is the local profile
+// (ADR-0096 L-D4).
+func (c Config) LocalEnabled() bool { return c.Local != nil }
+
 // SessionTTLOrDefault returns the configured session lifetime, applying the
-// 12 hour default.
+// 12 hour default. In the local profile the field that matters is
+// LocalConfig.SessionTTL and the default is DefaultLocalSessionTTL, because a
+// local browser has no IdP to be sent back to; Config.SessionTTL is not
+// consulted there, so a caller that copies team-mode defaults into a local
+// Config cannot silently shorten a local session to 12 hours.
 func (c Config) SessionTTLOrDefault() time.Duration {
+	if c.Local != nil {
+		if c.Local.SessionTTL > 0 {
+			return c.Local.SessionTTL
+		}
+		return DefaultLocalSessionTTL
+	}
 	if c.SessionTTL <= 0 {
 		return DefaultSessionTTL
 	}
@@ -88,7 +123,42 @@ func (c Config) SessionTTLOrDefault() time.Duration {
 }
 
 // Validate reports configuration that would make the login path unsound.
+//
+// The local profile (ADR-0096 L-D4) is the ONLY configuration that passes with
+// no issuer and no client id, and it has requirements of its own: a PublicURL
+// (the CSRF origin check needs it), a launch secret, a subject, an identity key,
+// and CookieSecure off — a Secure cookie over plain http on loopback is a login
+// the browser silently drops. A Local config that also names OIDC providers is
+// refused rather than guessed at: local mode has no IdP to draw buttons for.
 func (c Config) Validate() error {
+	if c.Local != nil {
+		var missing []string
+		if strings.TrimSpace(c.PublicURL) == "" {
+			missing = append(missing, EnvPublicURL)
+		}
+		if strings.TrimSpace(c.Local.Secret) == "" {
+			missing = append(missing, "local launch secret")
+		}
+		if strings.TrimSpace(c.Local.Subject) == "" {
+			missing = append(missing, "local subject")
+		}
+		if strings.TrimSpace(c.Local.Issuer) == "" {
+			missing = append(missing, "local issuer")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("auth: missing required configuration: %s",
+				strings.Join(missing, ", "))
+		}
+		if len(c.Providers) > 0 {
+			return errors.New("auth: local mode cannot configure OIDC providers")
+		}
+		if c.CookieSecure {
+			return errors.New("auth: local mode requires CookieSecure false: " +
+				"the local server speaks plain http on loopback and a Secure cookie " +
+				"would never reach the browser")
+		}
+		return c.validateURLs()
+	}
 	var missing []string
 	if len(c.Providers) == 0 {
 		// The pre-ADR-0083 single-issuer contract, unchanged.
@@ -137,7 +207,14 @@ func (c Config) Validate() error {
 // LoginProviders returns the providers this deployment signs people in with:
 // the configured list, or one synthesized `default` provider built from the
 // single-issuer environment fields (ADR-0083 "Configuration").
+//
+// The local profile has none: it signs exactly one principal in with a launch
+// secret (ADR-0096 L-D4), so the answer is the empty list rather than a provider
+// with an empty issuer that could never be discovered.
 func (c Config) LoginProviders() []Provider {
+	if c.Local != nil {
+		return nil
+	}
 	if len(c.Providers) > 0 {
 		out := make([]Provider, len(c.Providers))
 		copy(out, c.Providers)
