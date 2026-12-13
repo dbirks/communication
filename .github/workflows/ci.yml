@@ -8,6 +8,7 @@
 #   actions/setup-node@v7                   latest release v7.1.0
 #   pnpm/action-setup@v6                    latest release v6.1.0
 #   actions/upload-artifact@v7              latest release v7.0.2
+#   actions/cache (restore/save)@v6.1.0     latest release v6.1.0 (re-checked 2026-12-13)
 #   docker/login-action@v4                  latest release v4.6.0
 #   docker/setup-buildx-action@v4           latest release v4.4.1
 #   docker/setup-qemu-action@v4             latest release v4.4.0
@@ -356,6 +357,55 @@ jobs:
             echo "COMMUNICATION_TEST_S3_SECRET_KEY=$secret"
             echo 'COMMUNICATION_TEST_S3_BUCKET=communication-artifacts-ci'
           } >> "$GITHUB_ENV"
+      # The two embedded-PostgreSQL proofs (TestLifecycleRunsEmbeddedPostgreSQL
+      # in internal/local/pg, TestLocalEndToEndWithEmbeddedPostgreSQL in
+      # cmd/communication) skip unless COMMUNICATION_TEST_EMBEDDED_PG=1, and the
+      # gate under the test step refuses a skip — so this job runs them for real
+      # and publishes the flag the way the SeaweedFS step above publishes its
+      # endpoint: the precondition is env-shaped, because the test reads it.
+      # Both proofs start their own PostgreSQL 18.6.1 on a free loopback port, so
+      # they coexist with this job's postgres:5432 service and run under the same
+      # -race -p 1 pass as every other package. The flag is published here rather
+      # than on the test step's `env:` because the restore step's cache key needs
+      # the sibling scratch base from the same place, and one step owns both.
+      #
+      # The scratch base is $HOME/.cache/embedded-pg-ci and NOT $RUNNER_TEMP:
+      # RUNNER_TEMP lives under /tmp, and the L1 proof points `communication
+      # local`'s artifact root inside its own data dir, which
+      # internal/artifacts.RejectTempRoot refuses anywhere under the temp tree
+      # (ADR-0019 P9 — a temp dir is agent-writable, so an artifact root there is
+      # forgeable). A temp-tree base would make that test fail to boot rather
+      # than skip. Same shape as the local default (~/.cache/...), which is also
+      # why the tests take a *base* directory and build their own l1-pg / l1-cmd
+      # subtrees under it.
+      - name: Embedded PostgreSQL cache location
+        id: embedded_pg
+        run: |
+          set -euo pipefail
+          base="$HOME/.cache/embedded-pg-ci"
+          mkdir -p "$base/l1-pg/cache" "$base/l1-cmd/cache"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          # The bundle version is pinned by the library, not by this workflow:
+          # go.mod's embedded-postgres/v2 version carries the 18.6.1 asset list
+          # and its SHA256 digests, so the key is read from go.mod rather than
+          # duplicated here where it could drift. A stale entry is refused by the
+          # library (validCache compares the .complete digest), never trusted.
+          ver="$(sed -n 's|^[[:space:]]*github.com/fergusstrange/embedded-postgres/v2 v\([^ ]*\).*|v\1|p' go.mod)"
+          test -n "$ver" || { echo "no embedded-postgres/v2 require line in go.mod" >&2; exit 1; }
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          { echo 'COMMUNICATION_TEST_EMBEDDED_PG=1'; echo "COMMUNICATION_TEST_EMBEDDED_PG_CACHE=$base"; } >> "$GITHUB_ENV"
+      # Only the two bundle caches are cached, never the run trees: those hold a
+      # ~50 MB PostgreSQL cluster per run that the L1 proof deliberately leaves
+      # behind, and caching them would evict everything else in the cache for
+      # bytes no later run needs.
+      - name: restore embedded PostgreSQL bundle cache
+        id: embedded_pg_cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ${{ steps.embedded_pg.outputs.base }}/l1-pg/cache
+            ${{ steps.embedded_pg.outputs.base }}/l1-cmd/cache
+          key: embedded-pg-${{ runner.os }}-${{ steps.embedded_pg.outputs.version }}
       # -p 1: several packages migrate the same database, so package test
       # binaries must not run concurrently against it.
       #
@@ -380,6 +430,19 @@ jobs:
         run: |
           set -euo pipefail
           go test -race -p 1 -json ./... | tee go-test.json
+      # Save IMMEDIATELY after the test pass, BEFORE the skip gate that can go
+      # red (same rule as the release-assets cache above), and only on a cache
+      # miss. On a green pass both directories exist because the gate below
+      # refuses the skips that would have left them empty; a red test step skips
+      # this step and the next cold run pays the download again.
+      - name: save embedded PostgreSQL bundle cache
+        if: steps.embedded_pg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ${{ steps.embedded_pg.outputs.base }}/l1-pg/cache
+            ${{ steps.embedded_pg.outputs.base }}/l1-cmd/cache
+          key: ${{ steps.embedded_pg_cache.outputs.cache-primary-key }}
       # Any {"Action":"skip"} carrying a Test field is a test that registered
       # and did not run: listed, annotated, and fatal. A skip event with no
       # Test field is Go's per-package verdict for a package with no test files

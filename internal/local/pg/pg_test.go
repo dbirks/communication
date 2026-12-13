@@ -694,15 +694,35 @@ func deadPID(t *testing.T) int {
 	return 0
 }
 
-// scratchDir is the gated test's scratch base, outside /tmp (shared per-user
-// quota). The PostgreSQL bundle cache under it is deliberately left behind.
-func scratchDir(t *testing.T) string {
+// embeddedPGScratchBase is the scratch base for the gated tests, per test name.
+// COMMUNICATION_TEST_EMBEDDED_PG_CACHE overrides it — CI points it at a
+// directory an actions/cache step warms, so the ~40 MB PostgreSQL bundle is
+// fetched once per cache key instead of once per run. The default is the pi-orch
+// scratch path, so a local run is unchanged. The override must stay outside the
+// temp tree like the default is: it doubles as the ancestor of the L1 command
+// test's data dir, and internal/artifacts refuses an artifact root under /tmp
+// (RejectTempRoot, ADR-0019 P9). It is a base directory, never a data dir: each
+// gated test gets its own subdirectory under it.
+func embeddedPGScratchBase(t *testing.T, name string) string {
 	t.Helper()
+	if base := strings.TrimSpace(os.Getenv("COMMUNICATION_TEST_EMBEDDED_PG_CACHE")); base != "" {
+		if !filepath.IsAbs(base) {
+			t.Fatalf("COMMUNICATION_TEST_EMBEDDED_PG_CACHE=%q is not an absolute path", base)
+		}
+		return filepath.Join(base, name)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skipf("no home directory for the scratch cache: %v", err)
 	}
-	dir := filepath.Join(home, ".cache", "pi-orch", "communication", "scratch", "l1-pg")
+	return filepath.Join(home, ".cache", "pi-orch", "communication", "scratch", name)
+}
+
+// scratchDir is the gated test's scratch base, outside /tmp (shared per-user
+// quota). The PostgreSQL bundle cache under it is deliberately left behind.
+func scratchDir(t *testing.T) string {
+	t.Helper()
+	dir := embeddedPGScratchBase(t, "l1-pg")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create scratch dir: %v", err)
 	}

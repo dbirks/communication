@@ -1001,6 +1001,25 @@ func freeLocalPort(t *testing.T) int {
 // stopped and the instance files retired underneath it.
 const localWaitStop = 90 * time.Second
 
+// embeddedPGScratchDir is the scratch home for a gated test, per test name.
+// COMMUNICATION_TEST_EMBEDDED_PG_CACHE overrides the base (CI points it at the
+// directory the workflow's cache step warms, so the ~40 MB PostgreSQL bundle is
+// fetched once per cache key); the default stays the pi-orch scratch path under
+// $HOME, so a local run is unchanged. The override must be outside the temp
+// tree: this directory doubles as HOME and the ancestor of the data dir, whose
+// artifacts root internal/artifacts refuses under /tmp (RejectTempRoot,
+// ADR-0019 P9).
+func embeddedPGScratchDir(t *testing.T, name string) string {
+	t.Helper()
+	if base := strings.TrimSpace(os.Getenv("COMMUNICATION_TEST_EMBEDDED_PG_CACHE")); base != "" {
+		if !filepath.IsAbs(base) {
+			t.Fatalf("COMMUNICATION_TEST_EMBEDDED_PG_CACHE=%q is not an absolute path", base)
+		}
+		return filepath.Join(base, name)
+	}
+	return filepath.Join(os.Getenv("HOME"), ".cache", "pi-orch", "communication", "scratch", name)
+}
+
 // --- the end-to-end run against a real embedded PostgreSQL -----------------
 
 // TestLocalEndToEndWithEmbeddedPostgreSQL is L1's acceptance gate: the command
@@ -1021,7 +1040,7 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 		t.Skip("communication local refuses to run as root, and so does this test")
 	}
 
-	home := filepath.Join(os.Getenv("HOME"), ".cache", "pi-orch", "communication", "scratch", "l1-cmd")
+	home := embeddedPGScratchDir(t, "l1-cmd")
 	// The bundle cache lives under HOME/cache and survives; the run tree (the data
 	// dir, ≈50 MB of cluster) does not.
 	cache := filepath.Join(home, "cache")
