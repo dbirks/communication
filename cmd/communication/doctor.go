@@ -82,6 +82,19 @@ func (s *stringListFlag) Set(v string) error {
 	return nil
 }
 
+// doctorUsage heads the flag defaults; it names the lanes so `--help` says
+// which probe costs money and which one is free (L-D5).
+const doctorUsage = `Usage: communication doctor [flags]
+
+Lanes:
+  (default)   environment probes: runtime, kernel, landlock, tools, nono sandbox
+  --pipelines pipeline-schema/CEL self-check (in-process, no model call)
+  --acp <id>  end-to-end ACP session check (spends two real turns per agent)
+  --agents    agent discovery from local probes only (no model call)
+
+Flags:
+`
+
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -92,8 +105,22 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	var acpIDs stringListFlag
 	fs.Var(&acpIDs, "acp", "run an end-to-end ACP check for a launcher id (repeatable or comma-separated: claude,codex)")
 	pipelines := fs.Bool("pipelines", false, "run the pipeline-schema/CEL self-check lane (compile the shipped schema, evaluate one expression per allowlisted CEL name, report the cel_env_digest)")
+	agents := fs.Bool("agents", false, "run the agent-discovery lane: report every catalog agent's harness, ACP adapter and sign-in state from local probes only (no model call); mutually exclusive with --acp/--pipelines")
+	fs.Usage = func() {
+		fmt.Fprint(stderr, doctorUsage)
+		fs.PrintDefaults()
+	}
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+
+	// The --agents lane is its own report document, so it is dispatched before
+	// the check-report lanes and refuses to be mixed with them.
+	if agentsLaneRefused(*agents, *pipelines, acpIDs, *acpCmd, stderr) {
+		return 2
+	}
+	if *agents {
+		return runDoctorAgents(ctx, *jsonOutput, stdout, stderr)
 	}
 
 	ids, bad := resolveACPIDs(acpIDs, *acpCmd, stderr)
