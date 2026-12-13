@@ -23,8 +23,12 @@ modes:
   serve     run the control plane API server
   worker    run the execution worker (register, heartbeat, drain on SIGTERM)
   dev       run serve and one worker in one process (dev only, not HA)
+  local     run everything on this machine: embedded PostgreSQL, API, one
+            worker and the UI on 127.0.0.1, no account and no Docker
+            ("communication local --help" for the flags)
   migrate   apply database migrations
   doctor    report on the local environment and supported agent tools
+  pipeline  trial a workflow document in memory, labelled TRIAL ("communication pipeline try")
   pod-wait  (inside an attempt pod) hold the container open for exec sessions
   pod-verify (inside an attempt pod) print the nono enforcement verdict as JSON
   pod-exec  (inside an attempt pod) start the agent session from the delivered
@@ -62,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "doctor":
 		ctx := context.Background()
 		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "pipeline":
+		return runPipeline(args[1:], stdout, stderr)
 	case "migrate":
 		ctx := context.Background()
 		return runMigrate(ctx, args[1:], stdout, stderr)
@@ -74,6 +80,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "dev":
 		ctx := context.Background()
 		return runDev(ctx, args[1:], stdout, stderr)
+	case "local":
+		ctx := context.Background()
+		return runLocal(ctx, args[1:], stdout, stderr)
 	case "pod-wait":
 		return runPodWait(stdout, stderr)
 	case "pod-verify":

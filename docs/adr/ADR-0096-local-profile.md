@@ -89,8 +89,13 @@ Two constraints from the code shape the decision:
    binary's expected schema version, and the local mode's readiness probe reports the same
    `schema_version`/`expected_schema_version` pair `serve` does.
 6. A **single-instance lock file** in the data dir makes a second `communication local` refuse to start
-   against the same data dir, and an **orphan sweep at startup** stops a PostgreSQL left running by a
-   killed predecessor (same data dir, stale lock, its own postmaster pidfile).
+   against the same data dir. There is **no orphan sweep**: recovery of a cluster left behind by a killed
+   predecessor is two observed behaviours, not a routine. `internal/local/pg` removes a `postmaster.pid`
+   that no live postmaster serving this data dir owns (a live one is a conflict, refused), and the embedded
+   library runs the server under a supervisor that takes the postmaster down when its owner dies — a
+   `kill -9` of `communication local` was observed to leave no postmaster holding the cluster. What that
+   test did leave behind, and nothing here cleans up, is the 0600 `pgpass` file under `pg/run/`: an
+   instance file inside a 0700 directory the user owns.
 7. Measured on the research host (Arch x86_64, shared disk, indicative): cold first start including
    download, unpack and `initdb` **15.2 s**; warm restart **0.21 s**; unpacked server cache **~124 MB**
    (bin 18 MB + lib 85 MB) plus supervisor 7.6 MB; cluster 39 MB after `initdb`, 47 MB after migrations;
@@ -169,8 +174,11 @@ Two constraints from the code shape the decision:
    `COMMUNICATION_OIDC_PROVIDERS_FILE`, the `generic`/`tsidp`/`entra` adapters and every ADR-0012/0083 default
    stay **unchanged** for `serve`/`worker`; the local path is additive and reachable only from `local`.
 3. Local mode is **a Go value, never an environment value**: `auth.Config` gains a `Local *LocalConfig` field
-   that `ConfigFromEnv` never parses, so no stray env var can turn a team `serve` into a launch-secret server,
-   and `runServe` exits 2 on a config carrying one (r-l1-auth § 2).
+   that `ConfigFromEnv` never parses, so no stray env var can turn a team `serve` into a launch-secret server.
+   The seam that does carry one is refused rather than trusted: `runServe` passes no `Auth` at all, and
+   `serveOverrides.authConfig` refuses a `Local` config that did not come with the loopback port it is served
+   on (`serveOverrides.LoopbackPort > 0`, the same value that arms the Host guard of § 4.5), so `serve` exits
+   2 before it listens on anything but `communication local` (r-l1-auth § 2).
 4. Local sessions last **30 days** (team mode's 12 h `DefaultSessionTTL` is unchanged), so the ordinary flow
    never re-authenticates. When a fresh link is needed anyway — expired session, `--no-open`, another browser
    — a second `communication local` run does **not** start a second server: it asks the running instance over
@@ -188,7 +196,13 @@ Two constraints from the code shape the decision:
 7. Exactly **one stable local principal** exists (a fixed subject id persisted in the data dir, identity
    keyed on a synthetic `local://communication` issuer so `UpsertOIDCUser` and the audit trail keep working),
    and it owns the one **local project** the mode creates. Membership, orgs and roles keep their meaning in
-   the data model; locally there is simply one of each and no UI to change it.
+   the data model; locally there is simply one of each and no UI to change it. Its **organization-admin
+   grant comes from the seed**, not from configuration: `runLocal` creates the principal through
+   `UpsertOIDCUser(..., makeAdmin = true)` before the listener serves, and deliberately *unsets*
+   `COMMUNICATION_BOOTSTRAP_ADMIN_SUBJECTS` rather than setting it to the `default:local` that
+   `r-l1-compose` § 1's right column names — a bootstrap entry is qualified to the `default` OIDC provider,
+   which § 4.2 does not mount here, so it could only be a dead entry or a grant inherited from someone
+   else's shell. Observed through `GET /api/v1/me` reporting `is_org_admin` for the local session.
 8. **Artifact/HTML previews are disabled locally at first** — the preview origin is a second privileged
    surface (ADR-0020) and a single-user local install has no reason to open it. `runLocal` neutralizes
    `COMMUNICATION_PREVIEW_BASE_URL` instead of inheriting it (r-l1-auth R7).
@@ -270,8 +284,8 @@ Additional rows that must be observed, not assumed, before this ADR can be calle
 - Negative (auth surface): with `COMMUNICATION_OIDC_ISSUER` and `COMMUNICATION_OIDC_CLIENT_ID` **set in the
   environment**, `local` still answers 404/405 for `GET /auth/login` and `GET /auth/callback`, `[]` for
   `/auth/providers`, and `GET /auth/local?secret=…` remains the only mint (§ 4.2). `local` mode cannot be
-  reached from the environment: `ConfigFromEnv()` on a pristine env has `Local == nil`, and `runServe` with
-  `Local` set exits 2 (§ 4.3).
+  reached from the environment: `ConfigFromEnv()` on a pristine env has `Local == nil`, and `runServeWith`
+  given a `Local` config with no `LoopbackPort` exits 2 (§ 4.3).
 - Negative (Host/DNS rebinding): `Host: evil.example`, `Host: 127.0.0.1.<nip.io style name>`,
   `Host: localhost:<wrong port>` and a non-loopback `RemoteAddr` each answer 421, on the SPA shell and on
   `/api/v1/*` alike, with `X-Forwarded-Host` ignored (§ 4.5).

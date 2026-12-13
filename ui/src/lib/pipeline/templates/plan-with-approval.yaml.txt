@@ -169,11 +169,18 @@ spec:
           - maintainer
         deadlineSeconds: 86400
         onTimeout: fail
-    # 4. The artifact a reviewer can find after the run closes.
+    # 4. The artifact a reviewer can find after the run closes — the APPROVED one.
+    #    The `when` is what makes the gate mean anything: a human.approval row
+    #    closes as a business outcome either way (contract § 5.3 — a rejection
+    #    succeeds the gate row with decision 'rejected' and the run still reaches
+    #    completed), so without this guard a plan a maintainer rejected was still
+    #    published. The expression is the same shape the runtime's own
+    #    gate_sibling testdata routes on: nodes.<gate id>.outputs.decision.
     - id: publish_plan
       kind: artifact.publish
       dependsOn:
         - approve
+      when: nodes.approve.outputs.decision == 'approved'
       config:
         name: plan.md
         kind: markdown

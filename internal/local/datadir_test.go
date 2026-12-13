@@ -86,10 +86,19 @@ func TestResolvePaths(t *testing.T) {
 		"Workspaces": filepath.Join(root, "workspaces"),
 		"Logs":       filepath.Join(root, "logs"),
 		"LockFile":   filepath.Join(root, "communication.lock"),
+
+		"Artifacts":     filepath.Join(root, "artifacts"),
+		"Keyring":       filepath.Join(root, "secrets", "keyring"),
+		"Repos":         filepath.Join(root, "repos"),
+		"SandboxHome":   filepath.Join(root, "sandbox-home"),
+		"SandboxPolicy": filepath.Join(root, "sandbox-policy"),
 	}
 	for name, got := range map[string]string{
 		"Root": l.Root, "PGData": l.PGData, "PGRuntime": l.PGRuntime,
 		"Secrets": l.Secrets, "Workspaces": l.Workspaces, "Logs": l.Logs, "LockFile": l.LockFile,
+
+		"Artifacts": l.Artifacts, "Keyring": l.Keyring, "Repos": l.Repos,
+		"SandboxHome": l.SandboxHome, "SandboxPolicy": l.SandboxPolicy,
 	} {
 		if got != want[name] {
 			t.Errorf("Layout.%s = %q, want %q", name, got, want[name])
@@ -144,7 +153,8 @@ func TestPrepareCreatesEverythingAt0700(t *testing.T) {
 	if err := l.Prepare(); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	for _, dir := range []string{l.Root, l.PGData, l.PGRuntime, l.PGCache, l.Secrets, l.Workspaces, l.Logs} {
+	for _, dir := range []string{l.Root, l.PGData, l.PGRuntime, l.PGCache, l.Secrets, l.Workspaces, l.Logs,
+		l.Artifacts, l.Keyring, l.Repos, l.SandboxHome, l.SandboxPolicy} {
 		fi, err := os.Stat(dir)
 		if err != nil {
 			t.Fatalf("stat %s: %v", dir, err)
@@ -159,6 +169,53 @@ func TestPrepareCreatesEverythingAt0700(t *testing.T) {
 	// Idempotent.
 	if err := l.Prepare(); err != nil {
 		t.Fatalf("second Prepare: %v", err)
+	}
+}
+
+// TestPrepareLaysOutServeWorkerDirs is the contract `communication local` reads:
+// the directories the in-process serve/worker stack is pointed at exist at 0700,
+// they are siblings under Root rather than nested in one another (the worker
+// refuses foreign entries inside a storage root, ADR-0017 D4's AssertNothingBut),
+// and the keyring lives under the 0700 secrets tree because it holds the master
+// key for every stored credential.
+func TestPrepareLaysOutServeWorkerDirs(t *testing.T) {
+	l := mustResolve(t, filepath.Join(t.TempDir(), "data"))
+	if err := l.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if want := filepath.Join(l.Root, "artifacts"); l.Artifacts != want {
+		t.Errorf("Artifacts = %q, want %q", l.Artifacts, want)
+	}
+	if want := filepath.Join(l.Secrets, "keyring"); l.Keyring != want {
+		t.Errorf("Keyring = %q, want it under Secrets at %q", l.Keyring, want)
+	}
+	for _, dir := range []string{l.Artifacts, l.Keyring, l.Repos, l.SandboxHome, l.SandboxPolicy} {
+		if perm := modeOf(t, dir); perm != 0o700 {
+			t.Errorf("%s mode = %o, want 700", dir, perm)
+		}
+	}
+	// No storage root lives inside another one.
+	roots := []string{l.Workspaces, l.Repos, l.Artifacts, l.SandboxHome, l.SandboxPolicy}
+	for _, a := range roots {
+		for _, b := range roots {
+			if a == b {
+				continue
+			}
+			if rel, err := filepath.Rel(a, b); err == nil && rel != ".." && !strings.HasPrefix(rel, "..") {
+				t.Errorf("%s is nested inside %s", b, a)
+			}
+		}
+	}
+	// Keyring tightening is not optional: LoadKeyring refuses a keyring directory
+	// that group or other can reach.
+	if err := os.Chmod(l.Keyring, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if perm := modeOf(t, l.Keyring); perm != 0o700 {
+		t.Errorf("Keyring mode = %o after Prepare, want 700", perm)
 	}
 }
 

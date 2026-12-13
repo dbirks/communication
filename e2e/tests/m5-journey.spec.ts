@@ -252,7 +252,8 @@ async function newestAttemptNumber(page: Page, timeout: number): Promise<number>
  * .yaml` with its `model.chat` node replaced by a `process.exec` node that
  * prints the plan as the JSON the node's `outputs` schema declares. Everything
  * else — node ids, bindings, the approval's summary interpolation, the
- * artifact-publish node — is the sample's, byte for byte in shape. `__SLUG__`
+ * artifact-publish node and its `when:` decision guard — is the sample's, byte
+ * for byte in shape. `__SLUG__`
  * is rewritten the way the library's own template picker rewrites
  * `metadata.name`, because a document whose name disagrees with the definition
  * the server created is a document the author did not clone.
@@ -362,6 +363,11 @@ spec:
   - id: publish_plan
     kind: artifact.publish
     dependsOn: [approve]
+    # The guard is what makes the gate mean anything: a rejection closes the
+    # human.approval row as a BUSINESS outcome (contract § 5.3 — succeeded with
+    # decision 'rejected', run still completed), so without this line a plan a
+    # maintainer rejected was still published.
+    when: nodes.approve.outputs.decision == 'approved'
     config:
       name: plan.md
       kind: markdown
@@ -1259,8 +1265,8 @@ test.describe("M5 clone, customize, stall, take control, retry, evidence", () =>
    * `ui/src/components/m4/ApprovalCard.test.tsx` and
    * `ui/src/pages/Approval.test.tsx`; everything asserted below is a live
    * engine fact or copy that already shipped. The journey's own run cannot
-   * carry this arm (its gate was approved in step 6, and its dependants are
-   * unguarded, so a rejection there would say nothing about the guard),
+   * carry this arm (its gate was approved in step 6, so nothing on that run
+   * ever exercises the guard its `publish_plan` now carries),
    * `GATE_TWIN`'s 60 s floor races the person, and a rejection answered
    * `409 run_not_retriable` never re-opens a gate — hence REJECT_TWIN, this
    * test's third scratch pipeline.

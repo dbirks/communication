@@ -549,9 +549,76 @@ func newServeServer(handler http.Handler, onShutdown func(), readTimeout, idleTi
 	return srv
 }
 
+// serveOverrides is the seam `communication local` uses to bring the production
+// serve stack up with an identity configuration the environment cannot express
+// (ADR-0096 L-D4: local auth is a Go value, never an env var) and with the
+// loopback Host guard bound to the port the command chose. The zero value is
+// exactly today's `communication serve`: identity from auth.ConfigFromEnv and no
+// Host guard, so every caller that is not the local command — main, dev, every
+// test — is unaffected by construction.
+type serveOverrides struct {
+	// Auth replaces auth.ConfigFromEnv() when non-nil. It is validated the same
+	// way ConfigFromEnv validates, so a hand-built config that would make the
+	// login path unsound is still a startup refusal.
+	Auth *auth.Config
+	// LoopbackPort is the port the server bound: non-zero turns on the local
+	// profile's Host/remote-address guard (api.Config.LoopbackPort).
+	LoopbackPort int
+}
+
+// authConfig resolves the identity configuration this serve run must use. A Local
+// arm is only accepted from the one caller that can also arm the loopback Host
+// guard it presumes (ADR-0096 § 4.5): `runServe` passes no override at all, and
+// `runLocal` always passes the port it bound. A `Local` config arriving without
+// LoopbackPort is therefore a composition that has no business answering a login,
+// and it is a startup refusal rather than an impossibility by construction — the
+// seam is exported to this package's tests today and to someone else tomorrow.
+func (o serveOverrides) authConfig() (auth.Config, error) {
+	if o.Auth == nil {
+		return auth.ConfigFromEnv()
+	}
+	if o.Auth.Local != nil && o.LoopbackPort <= 0 {
+		return auth.Config{}, errors.New("auth: a local profile configuration requires the loopback port " +
+			"it is served on (serveOverrides.LoopbackPort): only communication local may run one")
+	}
+	cfg := *o.Auth
+	if err := cfg.Validate(); err != nil {
+		return auth.Config{}, err
+	}
+	if err := validateOverrideURLs(cfg); err != nil {
+		return auth.Config{}, err
+	}
+	return cfg, nil
+}
+
+// validateOverrideURLs reproduces the URL half of ConfigFromEnv, which the
+// exported Config.Validate runs for the local arm and at the end of ConfigFromEnv
+// (internal/api/auth/config.go:325) but not for a hand-built team arm: a value
+// without a scheme would produce a broken redirect. It is the private rule, copied
+// rather than reached into, and it can drift; keep it next to auth.validateURLs.
+func validateOverrideURLs(c auth.Config) error {
+	for _, e := range []struct{ name, value string }{
+		{"COMMUNICATION_OIDC_ISSUER", c.Issuer},
+		{"COMMUNICATION_OIDC_BROWSER_ISSUER", c.BrowserIssuer},
+		{"COMMUNICATION_PUBLIC_URL", c.PublicURL},
+	} {
+		if strings.TrimSpace(e.value) != "" && !strings.Contains(e.value, "://") {
+			return fmt.Errorf("auth: %s must be an absolute URL, got %q", e.name, e.value)
+		}
+	}
+	return nil
+}
+
 // runServe implements the "serve" mode. Exit codes: 0 clean shutdown,
 // 2 configuration error, 1 runtime error.
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runServeWith(ctx, args, stdout, stderr, serveOverrides{})
+}
+
+// runServeWith is "serve" with the local profile's two overrides applied. Every
+// refusal, route and shutdown behaviour is runServe's: the difference is where
+// auth.Config came from and whether the loopback Host guard is on.
+func runServeWith(ctx context.Context, args []string, stdout, stderr io.Writer, ov serveOverrides) int {
 	for _, a := range args {
 		if a == "-h" || a == "--help" || a == "help" {
 			fmt.Fprint(stdout, serveUsage)
@@ -569,7 +636,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "COMMUNICATION_PUBLIC_URL is not set")
 		return 2
 	}
-	authCfg, err := auth.ConfigFromEnv()
+	authCfg, err := ov.authConfig()
 	if err != nil {
 		// The login path cannot work without these, and a replica that starts
 		// and then 503s every sign-in is harder to diagnose than one that
@@ -729,6 +796,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			Logger:           log,
 			AllowFileGitURLs: allowFileGitURLs,
 			Limits:           rateLimits,
+			LoopbackPort:     ov.LoopbackPort,
 		},
 		Readiness:       dbReadiness{pool: pool, url: databaseURL},
 		UI:              webUI,

@@ -35,6 +35,17 @@ type Layout struct {
 	Logs       string // Root/logs
 	LockFile   string // Root/communication.lock
 
+	// The directories the serve/worker stack needs and that the team deployment
+	// mounts as volumes. They are siblings under Root, never nested
+	// in one another, because the worker refuses a workspace root that holds
+	// foreign entries (ADR-0017 D4's AssertNothingBut) and measures the repos
+	// tree as its own volume.
+	Artifacts     string // Root/artifacts      (COMMUNICATION_ARTIFACT_ROOT)
+	Keyring       string // Root/secrets/keyring (COMMUNICATION_SECRET_KEYRING)
+	Repos         string // Root/repos           (COMMUNICATION_REPOS_ROOT)
+	SandboxHome   string // Root/sandbox-home    (COMMUNICATION_SANDBOX_HOME)
+	SandboxPolicy string // Root/sandbox-policy  (COMMUNICATION_SANDBOX_POLICY_DIR)
+
 	// Force lets Prepare and Lock adopt a non-empty Root that carries no
 	// marker file. The command maps --force to it. It never allows "/" or the
 	// user home directory as a data dir.
@@ -43,7 +54,8 @@ type Layout struct {
 
 // dirs are the directories Prepare creates, in creation order.
 func (l Layout) dirs() []string {
-	return []string{l.Root, l.PGData, l.PGRuntime, l.PGCache, l.Secrets, l.Workspaces, l.Logs}
+	return []string{l.Root, l.PGData, l.PGRuntime, l.PGCache, l.Secrets, l.Keyring,
+		l.Workspaces, l.Artifacts, l.Repos, l.SandboxHome, l.SandboxPolicy, l.Logs}
 }
 
 // DefaultRoot returns the platform user data dir for Communication:
@@ -105,6 +117,12 @@ func Resolve(root string) (Layout, error) {
 		Workspaces: filepath.Join(root, "workspaces"),
 		Logs:       filepath.Join(root, "logs"),
 		LockFile:   filepath.Join(root, "communication.lock"),
+
+		Artifacts:     filepath.Join(root, "artifacts"),
+		Keyring:       filepath.Join(root, "secrets", "keyring"),
+		Repos:         filepath.Join(root, "repos"),
+		SandboxHome:   filepath.Join(root, "sandbox-home"),
+		SandboxPolicy: filepath.Join(root, "sandbox-policy"),
 	}, nil
 }
 
@@ -235,7 +253,8 @@ func (l Layout) Prepare() error {
 	// present: a group/world-readable data dir would expose the generated DB
 	// password and every workspace in it. PGCache is left alone — it is shared
 	// between data dirs and holds no secrets.
-	for _, dir := range []string{l.Root, l.Secrets, l.PGData, l.PGRuntime, l.Workspaces, l.Logs} {
+	for _, dir := range []string{l.Root, l.Secrets, l.Keyring, l.PGData, l.PGRuntime, l.Workspaces,
+		l.Artifacts, l.Repos, l.SandboxHome, l.SandboxPolicy, l.Logs} {
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return fmt.Errorf("local: cannot set 0700 on %s: %w", dir, err)
 		}

@@ -145,10 +145,12 @@ func TestNilApproveDefaultsToApprove(t *testing.T) {
 // TestApprovalRejectRecordsRejectionAndTheRunStillCompletes answers the sample
 // gate "reject". The honest engine outcome (contract § 5.3, advancer.closeGate)
 // is that a rejection is a BUSINESS outcome, not an execution failure: the gate
-// row succeeds with decision 'rejected', and because plan-with-approval puts no
-// `when` guard on publish_plan, the rejected plan is still published and the run
-// completes. This test pins that shape rather than one the runtime does not
-// produce; the graph that DOES read the decision is
+// row succeeds with decision 'rejected' and the run completes. What the run must
+// NOT do is publish the rejected plan — plan-with-approval guards publish_plan
+// with `when: nodes.approve.outputs.decision == 'approved'`, so the rejected arm
+// skips it. (Before that guard the sample published whatever the reviewer had
+// just refused; `communication pipeline try --reject` is what showed it.) The
+// graph that DOES read the decision through a sibling branch is
 // TestGateRejectionSkipsTheApprovedBranch.
 func TestApprovalRejectRecordsRejectionAndTheRunStillCompletes(t *testing.T) {
 	res, err := trial.Run(context.Background(), loadFile(t, sampleGate), trial.Options{
@@ -169,9 +171,14 @@ func TestApprovalRejectRecordsRejectionAndTheRunStillCompletes(t *testing.T) {
 	if approved(res) {
 		t.Fatalf("a rejected gate reported an approved run%s", trace(res))
 	}
-	if !stepWith(res, "publish_plan", trial.EventSucceeded) {
-		t.Fatalf("the sample has no `when` guard on the rejection, so publishing it is the"+
-			" honest shape of this plan; publish_plan left no step%s", trace(res))
+	if stepWith(res, "publish_plan", trial.EventSucceeded) {
+		t.Fatalf("publish_plan ran despite the rejection%s", trace(res))
+	}
+	if got := stepDetail(res, "publish_plan", trial.EventSkipped); got != "condition_default" {
+		t.Fatalf("the guarded publish node did not report its skipped-by-false-guard reason (got %q)%s", got, trace(res))
+	}
+	if _, ok := res.Outputs["plan"]; !ok {
+		t.Fatalf("the run's plan binding is the deliverable either way: %#v%s", res.Outputs, trace(res))
 	}
 }
 
