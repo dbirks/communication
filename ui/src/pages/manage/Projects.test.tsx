@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { useLocation } from "react-router";
 import ProjectsSection from "./Projects";
 import ProjectDetail from "./ProjectDetail";
 import { mockFetch, meFixture, type RouteStub } from "../../test/fakes";
@@ -54,6 +55,12 @@ function baseRoutes(overrides: RouteStub[] = []): RouteStub[] {
   ];
 }
 
+/** Where the router actually ended up — the proof a navigation happened. */
+function WhereAreWe() {
+  const location = useLocation();
+  return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+}
+
 function renderAt(path: string, element: ReactNode, stubs = baseRoutes()) {
   const { requests } = mockFetch(stubs);
   const queryClient = new QueryClient({
@@ -65,6 +72,7 @@ function renderAt(path: string, element: ReactNode, stubs = baseRoutes()) {
         <Routes>
           <Route path="/manage/projects" element={element} />
           <Route path="/manage/projects/:itemId" element={element} />
+          <Route path="/p/:projectId" element={<WhereAreWe />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -100,15 +108,24 @@ describe("Projects list", () => {
     await waitFor(() => expect(screen.getByTestId("create-project-dialog")).toBeTruthy());
   });
 
-  it("posts the typed name to the create route and lands on the project", async () => {
+  it("posts the typed name to the create route and lands the new project on its Home", async () => {
+    const alpha: Project = {
+      id: "p-1",
+      slug: "alpha",
+      name: "Alpha",
+      description: "",
+      created_at: "2026-10-14T18:00:00Z",
+      version: 1,
+      my_role: "maintainer",
+    };
     const { requests } = renderAt(
       "/manage/projects?new=1",
       <ProjectsSection />,
-      baseRoutes([{ path: "/api/v1/projects", method: "POST", status: 200, body: projectOne }]),
+      baseRoutes([{ path: "/api/v1/projects", method: "POST", status: 201, body: alpha }]),
     );
     await waitFor(() => expect(screen.getByTestId("create-project-name")).toBeTruthy());
     fireEvent.change(screen.getByTestId("create-project-name"), {
-      target: { value: "Project One" },
+      target: { value: "Alpha" },
     });
     fireEvent.click(screen.getByTestId("create-project-submit"));
     await waitFor(() =>
@@ -116,6 +133,10 @@ describe("Projects list", () => {
         requests.filter((r) => r.url === "/api/v1/projects" && r.method === "POST"),
       ).toHaveLength(1),
     );
+    // Creating a project is the start of working in it, so the person lands on
+    // the project's Home (`/p/p-1`) — not on its Manage detail page.
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/p/p-1"));
+    expect(screen.queryByTestId("manage-project-detail")).toBeNull();
   });
 });
 

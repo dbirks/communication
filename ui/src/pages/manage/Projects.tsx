@@ -75,10 +75,13 @@ export default function ProjectsSection() {
         }
       />
 
+      {/* A new project is meant to be used, not configured, so the create flow
+       * lands on its Home (`/p/:id`) where the first run happens; configuring
+       * stays one click away on the project's Manage row. */}
       {adding ? (
         <NewProjectDialog
           onClose={closeForm}
-          onCreated={(project) => navigate(routes.manage("projects", project.id))}
+          onCreated={(project) => navigate(routes.scopeHome(project.id))}
         />
       ) : null}
 

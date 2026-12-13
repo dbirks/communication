@@ -30,12 +30,17 @@ test.describe("admin project & manage journeys", () => {
     await page.getByTestId("create-project-description").fill("Managed by emulator verification");
     await page.getByTestId("create-project-submit").click();
 
-    await expect(page).toHaveURL(/\/manage\/projects\/[^/]+$/);
+    // Creating a project lands on its Home, not on its Manage detail page.
+    await expect(page).toHaveURL(/\/p\/[^/]+$/);
+    await expect(page.getByTestId("project-home")).toBeVisible();
+    const projectId = new URL(page.url()).pathname.split("/").pop() ?? "";
+    expect(projectId).toBeTruthy();
+
+    // Configure: the project's Manage detail page is where its repositories live.
+    await page.goto(`${EMU_BASE_URL}/manage/projects/${projectId}`);
     await expect(page.getByTestId("manage-project-detail")).toBeVisible();
     await expect(page.getByTestId("detail-name")).toHaveText(projectName);
     await emu.screen("manage", "project-detail");
-
-    const projectId = page.url().split("/manage/projects/")[1];
 
     // Add repository on Project Detail
     await page.getByTestId("detail-add-repository").click();

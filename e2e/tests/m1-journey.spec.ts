@@ -36,7 +36,7 @@ const MOBILE_URL = `https://example.invalid/${MOBILE_REPO}.git`;
 let context: BrowserContext;
 let page: Page;
 let projectId = ""; // {uuid}, filled by the create step
-let projectPath = ""; // /manage/projects/{uuid}
+let projectPath = ""; // /manage/projects/{uuid} — the create step lands on /p/{uuid} and navigates here
 
 test.beforeAll(async ({ browser }) => {
   context = await browser.newContext();
@@ -66,12 +66,11 @@ test("create the Customer Platform project", async () => {
   // Idempotent re-run: on an existing project the 409 shows `create-project-conflict`;
   // close the dialog and open the existing Customer Platform row instead.
   const conflict = page.getByTestId("create-project-conflict");
-  if (
-    await conflict
-      .waitFor({ timeout: 5_000 })
-      .then(() => true)
-      .catch(() => false)
-  ) {
+  const reused = await conflict
+    .waitFor({ timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (reused) {
     await page.getByTestId("create-project-cancel").click();
     const repoCell = page.getByTestId("project-repos-customer-platform");
     await expect(repoCell).toBeVisible();
@@ -79,10 +78,19 @@ test("create the Customer Platform project", async () => {
       .locator('xpath=ancestor::*[starts-with(@data-testid, "manage-projects-table-row-")][1]//a')
       .click();
   }
+  // A fresh create lands on the project's Home (`/p/<id>`): a new project is
+  // meant to be used, not configured. The reused-project branch followed the
+  // list row, which still points at the Manage detail page. Both addresses
+  // carry the id as their last segment.
+  await page.waitForURL(/\/(p|manage\/projects)\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  if (!reused) await expect(page).toHaveURL(/\/p\/[0-9a-f-]{36}$/);
+  projectId = new URL(page.url()).pathname.split("/").pop() ?? "";
+  expect(projectId).toMatch(/^[0-9a-f-]{36}$/);
+  // This journey configures repositories, which live on the project's Manage
+  // detail page — so it goes there explicitly from the Home it just landed on.
+  projectPath = `/manage/projects/${projectId}`;
+  await gotoApp(page, projectPath);
   await expect(page.getByTestId("detail-name")).toHaveText("Customer Platform");
-  projectPath = new URL(page.url()).pathname;
-  expect(projectPath).toMatch(/^\/manage\/projects\/[0-9a-f-]{36}$/);
-  projectId = projectPath.split("/").pop() ?? "";
 });
 
 test("add the frontend and backend repositories", async () => {

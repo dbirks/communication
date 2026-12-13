@@ -145,12 +145,11 @@ test.describe("M2 shared conversation and control handoff", () => {
     await nameField.fill(PROJECT_NAME);
     await alice.getByTestId("create-project-submit").click();
     const conflict = alice.getByTestId("create-project-conflict");
-    if (
-      await conflict
-        .waitFor({ timeout: 5_000 })
-        .then(() => true)
-        .catch(() => false)
-    ) {
+    const reused = await conflict
+      .waitFor({ timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (reused) {
       await alice.getByTestId("create-project-cancel").click();
       const repoCell = alice.getByTestId(
         `project-repos-${PROJECT_NAME.toLowerCase().replace(/ +/g, "-")}`,
@@ -160,11 +159,19 @@ test.describe("M2 shared conversation and control handoff", () => {
         .locator('xpath=ancestor::*[starts-with(@data-testid, "manage-projects-table-row-")][1]//a')
         .click();
     }
-    await expect(alice.getByTestId("detail-name")).toHaveText(PROJECT_NAME);
+    // A fresh create lands on the project's Home (`/p/<id>`); the reused-project
+    // branch followed the list row, which points at the Manage detail page. Both
+    // addresses carry the id as their last segment.
+    await alice.waitForURL(/\/(p|manage\/projects)\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+    if (!reused) await expect(alice).toHaveURL(/\/p\/[0-9a-f-]{36}$/);
     const projectId = new URL(alice.url()).pathname.split("/").pop() ?? "";
     projectPath = `/p/${projectId}`;
 
     const projectUrl = `${BASE_URL}${projectPath}`;
+    // The repository is configured on the project's Manage detail page, so the
+    // journey navigates there explicitly from the Home the create landed on.
+    await gotoApp(alice, `/manage/projects/${projectId}`);
+    await expect(alice.getByTestId("detail-name")).toHaveText(PROJECT_NAME);
     const repoRow = alice.getByTestId(`detail-repo-${REPO_NAME}`);
     const repoToggle = alice.getByTestId("detail-add-repository");
     const repoNameField = alice.getByTestId("repo-name");

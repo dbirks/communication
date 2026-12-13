@@ -15,7 +15,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import ProjectsSection from "./Projects";
@@ -38,6 +38,12 @@ const otherProject: Project = {
   description: "",
   my_role: "viewer",
 };
+
+/** Where the router actually ended up — the proof a navigation happened. */
+function WhereAreWe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.pathname}</output>;
+}
 
 function projectDetailRoutes(project: Project): RouteStub[] {
   return [
@@ -94,9 +100,11 @@ function renderAt(
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/manage/projects" element={section} />
-          {/* Creating a project lands the person on its own page, which is what
-            the route under `/manage/projects/:itemId` mounts. */}
+          {/* Creating a project lands the person on its Home (`/p/:id`), so the
+            harness mounts that address too; the project's Manage detail page is
+            reached by an explicit navigation from there. */}
           <Route path="/manage/projects/:itemId" element={<ProjectDetail />} />
+          <Route path="/p/:projectId" element={<WhereAreWe />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -145,7 +153,7 @@ describe("/manage/projects — the list", () => {
     expect(empty.textContent).toContain("No projects yet");
   });
 
-  it("creates a project with the CSRF header and opens it", async () => {
+  it("creates a project with the CSRF header and lands on its Home", async () => {
     const { requests } = renderAt("/manage/projects", [
       { path: "/api/v1/projects", method: "GET", body: { items: [] } },
       { path: "/api/v1/projects", method: "POST", status: 201, body: projectFixture },
@@ -166,8 +174,13 @@ describe("/manage/projects — the list", () => {
     });
     fireEvent.click(screen.getByTestId("create-project-submit"));
 
-    // Navigation to the new project proves the 201 was handled and the list invalidated.
-    expect((await screen.findByTestId("detail-name")).textContent).toBe("Widgets");
+    // Navigation to the new project's Home proves the 201 was handled and the
+    // list invalidated: a new project is meant to be used, not configured, so
+    // the create flow leaves the Manage detail page one click away, behind it.
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(routes.scopeHome(projectFixture.id)),
+    );
+    expect(screen.queryByTestId("manage-project-detail")).toBeNull();
 
     const [request] = requestsTo(requests, "/api/v1/projects", "POST");
     expect(request.headers.get("content-type")).toBe("application/json");

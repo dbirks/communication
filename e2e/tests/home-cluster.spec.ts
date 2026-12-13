@@ -951,6 +951,7 @@ test.describe(`${TARGET_TITLE} proof — § 2 click path, § 5 read-only verify`
         .filter({ hasText: PROJECT_NAME });
       if ((await existing.count()) > 0) {
         await existing.first().locator('[data-testid$="-link"]').click();
+        // The list row links to the project's Manage detail page.
         await page.waitForURL(/\/manage\/projects\/[0-9a-f-]{36}$/, { timeout: NAV_TIMEOUT_MS });
         console.log(`reusing existing project: ${PROJECT_NAME}`);
       } else {
@@ -963,17 +964,17 @@ test.describe(`${TARGET_TITLE} proof — § 2 click path, § 5 read-only verify`
           }
           await nameField.fill(PROJECT_NAME);
           await page.getByTestId("create-project-submit").click();
-          // Creating lands on the project's own Manage detail page, where its
-          // repositories are configured.
-          await waitForNavAfterWrite(
-            page,
-            /\/manage\/projects\/[0-9a-f-]{36}$/,
-            "create the project",
-          );
+          // Creating lands on the project's Home (`/p/<id>`): a new project is
+          // meant to be used, not configured. Its repositories are configured on
+          // the Manage detail page, which the step below opens explicitly.
+          await waitForNavAfterWrite(page, /\/p\/[0-9a-f-]{36}$/, "create the project");
         });
       }
-      const detailPath = new URL(page.url()).pathname;
-      projectId = detailPath.split("/").pop() ?? "";
+      // Fresh create is on `/p/<id>`, a reused project on the Manage detail page
+      // the list row opened; both carry the id as their last path segment.
+      const landingPath = new URL(page.url()).pathname;
+      expect(landingPath).toMatch(/\/(?:p|manage\/projects)\/[0-9a-f-]{36}$/);
+      projectId = landingPath.split("/").pop() ?? "";
       expect(projectId).toMatch(/^[0-9a-f-]{36}$/);
       // `/p/<id>` stays the project's canonical scope path (route contract C1);
       // every scoped section below is built from it.
