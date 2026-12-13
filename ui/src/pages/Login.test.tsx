@@ -33,6 +33,20 @@ const oneProvider: RouteStub = {
   body: [{ id: "default", label: "OIDC" }],
 };
 
+// A `communication local` server (ADR-0096 / L-D4) has no OIDC and answers the
+// object form, with local:true.
+const localServer: RouteStub = {
+  path: "/auth/providers",
+  method: "GET",
+  body: { providers: [], local: true },
+};
+
+const oneProviderObject: RouteStub = {
+  path: "/auth/providers",
+  method: "GET",
+  body: { providers: [{ id: "work", label: "Microsoft" }], local: false },
+};
+
 const twoProviders: RouteStub = {
   path: "/auth/providers",
   method: "GET",
@@ -98,6 +112,42 @@ describe("the sign-in screen", () => {
     // The single-provider button is gone: there is a choice to make.
     expect(screen.queryByTestId("sign-in")).toBeNull();
     expect(screen.getByText("Choose the provider your account lives at.")).toBeTruthy();
+  });
+
+  it("shows the local-server card with no sign-in button when the server is local", async () => {
+    renderApp({ path: "/login", routes: [unauthenticated, localServer] });
+    expect(await screen.findByTestId("login-local", undefined, { timeout: 5_000 })).toBeTruthy();
+    // Same card: brand row and heading survive, the action does not.
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getByText("Communication")).toBeTruthy();
+    expect(screen.queryByTestId("sign-in")).toBeNull();
+    expect(screen.getByText("communication local")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This is Communication running on your computer. Sign-in uses the link printed by the command that started it.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Run it again in a terminal to get a fresh sign-in link; it opens this page signed in.",
+      ),
+    ).toBeTruthy();
+    // The team screen's OIDC line is not shown here.
+    expect(
+      screen.queryByText("You sign in through your organization's OpenID Connect provider."),
+    ).toBeNull();
+  });
+
+  it("draws the normal button for an object response that is not local", async () => {
+    renderApp({ path: "/login", routes: [unauthenticated, oneProviderObject] });
+    // The list is not local, so the team screen draws its one button — with the
+    // label the object's provider carries, not the loading state's OIDC.
+    const signIn = (await screen.findByText("Sign in with Microsoft", undefined, {
+      timeout: 5_000,
+    })) as HTMLElement;
+    expect(signIn.getAttribute("data-testid")).toBe("sign-in");
+    expect(signIn.getAttribute("href")).toBe("/auth/login?return_to=%2F&provider=work");
+    expect(screen.queryByTestId("login-local")).toBeNull();
   });
 
   it("keeps a usable sign-in action when the provider list cannot be read", async () => {
