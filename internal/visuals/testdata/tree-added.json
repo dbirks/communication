@@ -1,0 +1,19 @@
+{
+  "schema": "visual-doc/v1",
+  "lens": "tree",
+  "title": "Visuals package layout",
+  "summary": "What the first visuals commit adds. Parent folders are implied by their children.",
+  "tree": {
+    "root": "communication",
+    "entries": [
+      { "path": "internal/visuals", "type": "dir", "state": "added", "note": "New package: typed documents plus the validator." },
+      { "path": "internal/visuals/doc.go", "type": "file", "state": "added" },
+      { "path": "internal/visuals/validate.go", "type": "file", "state": "added" },
+      { "path": "internal/visuals/validate_test.go", "type": "file", "state": "added" },
+      { "path": "internal/visuals/fuzz_test.go", "type": "file", "state": "added" },
+      { "path": "internal/visuals/testdata/graph-flow.json", "type": "file", "state": "added" },
+      { "path": "internal/visuals/testdata/tree-added.json", "type": "file", "state": "added" },
+      { "path": "internal/api/visuals.go", "type": "file", "state": "proposed", "note": "Endpoint lands with the storage migration." }
+    ]
+  }
+}

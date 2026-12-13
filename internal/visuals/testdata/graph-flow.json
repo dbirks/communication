@@ -1,0 +1,42 @@
+{
+  "schema": "visual-doc/v1",
+  "lens": "graph",
+  "title": "Checkout auth flow",
+  "summary": "How a checkout request reaches the token service.\nThe refresh step is proposed, not built.",
+  "graph": {
+    "kind": "auth",
+    "direction": "LR",
+    "groups": [
+      { "id": "edge-tier", "label": "Edge" },
+      { "id": "api", "label": "API" }
+    ],
+    "nodes": [
+      {
+        "id": "login",
+        "label": "Login form",
+        "group": "edge-tier",
+        "state": "existing",
+        "note": "Posts the credential exchange.\nSends no tokens itself.",
+        "refs": [{ "path": "internal/api/auth.go", "line": 42 }]
+      },
+      {
+        "id": "token",
+        "label": "Token service",
+        "group": "api",
+        "state": "existing",
+        "refs": [{ "path": "internal/api/auth.go" }]
+      },
+      {
+        "id": "refresh",
+        "label": "Silent refresh",
+        "group": "api",
+        "state": "proposed",
+        "note": "Drawn dashed until the next revision says existing."
+      }
+    ],
+    "edges": [
+      { "id": "login-token", "from": "login", "to": "token", "label": "exchanges", "state": "existing" },
+      { "id": "token-refresh", "from": "token", "to": "refresh", "label": "would call", "state": "proposed" }
+    ]
+  }
+}
