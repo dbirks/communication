@@ -4041,8 +4041,20 @@ func (a APIConversationStore) CreateAgentProfile(ctx context.Context, c api.Call
 	if in.APMCollectionPins != nil {
 		collections = CollectionPinsFromAPI(in.APMCollectionPins)
 	}
-	profile, err := s.CreateAgentProfileAttached(ctx, prjAPICaller(c), in.Name, in.LauncherID, in.Model,
-		in.PermissionMode, in.SandboxEnforcement, collections)
+	// The struct form, not the positional wrapper: this is the ONE seam the HTTP
+	// request's own facts pass through, and ADR-0096 § 2.4's deployment fact is one
+	// of them. Riding CreateAgentProfileAttached would drop it — the handler's
+	// refusal would then be about a fact the write never saw, and a local writer
+	// (L2-B2) would be refused for its own mode.
+	profile, err := s.CreateAgentProfileFrom(ctx, prjAPICaller(c), AgentProfileCreate{
+		Name:               in.Name,
+		LauncherID:         in.LauncherID,
+		Model:              in.Model,
+		PermissionMode:     in.PermissionMode,
+		SandboxEnforcement: in.SandboxEnforcement,
+		Collections:        collections,
+		Local:              in.Local,
+	})
 	if err != nil {
 		return api.AgentProfileView{}, cnvProfileAPIErr(err)
 	}

@@ -372,7 +372,45 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // binding_id backs the FK's SET NULL action (00040's index is partial on live
 // rows and the FK action cannot use it), and the trigger function pins its
 // search_path at creation).
-const migHeadVersion = 42
+// Head bump for 00043 (ADR-0097 § 3: agent visuals — visual_documents, the
+// identity and head pointer of a document one conversation owns, with its
+// title/lens read off the parsed body and a (project, conversation, updated_at)
+// index for the "Shows" rail; visual_revisions, the immutable append-only
+// history keyed (document_id, revision) whose body is the REDACTED bytes as
+// stored and whose stale flag is the only column a later write may change; and
+// agent_profiles.visuals_enabled, NOT NULL DEFAULT false, so every existing
+// profile and every team deployment stays exactly as opted out as it is today.
+// Rollback is TestVisualMigration00043RollsBack, and it drops revisions before
+// documents before the column, because the documents are what the revisions
+// belong to).
+//
+// Head bump for 00044 (ADR-0096 § 2–3, the local profile's contract): the
+// permission_mode CHECK gains os_user beside a pair CHECK that admits it only
+// next to sandbox_enforcement 'permissive-dev' or 'disabled' — the mode claims no
+// boundary, so a row pairing it with 'required' is a contradiction and the
+// database says so, exactly as 00025 does for autonomous_within_sandbox; workers
+// gains local_profile, NOT NULL DEFAULT false, so every worker row alive today is
+// a non-local worker unchanged (the claim guard that reads it is L2-B2); and
+// repositories gains kind/local_vcs/execution_policy with
+// repositories_local_folder_pair, which is L-D3's in-place folder recorded on the
+// entity ADR-0067 already binds conversations to — a local_folder row must carry
+// its opt-in policy and its explicit vcs answer, and a git row must carry neither.
+// Down reverses the order and, per ADR-0013, refuses rather than deletes — on two
+// different axes, and the file now says so precisely: restoring the four-value CHECK
+// makes Postgres refuse the reset while any profile still carries os_user (observed
+// as a violated agent_profiles_permission_mode_check), and because a DROP COLUMN
+// validates nothing at all the Down section opens with a DO block that RAISEs
+// EXCEPTION while any repositories row is a local_folder — without it the reset
+// silently erased a live folder's recorded policy and a later up returned the row as
+// a kind='git' repository whose git_url is a path. workers.local_profile is dropped
+// unguarded and that claim is small: a worker re-states its own registration facts,
+// so no user choice goes with it. Rollback is
+// TestLocalProfileMigration00044RoundTrip (which proves the os_user refusal under a
+// single live row) and
+// TestLocalProfileMigration00044DownRefusesFolderRows (which proves the folder
+// refusal, that the refused reset deleted nothing, and that the same Down goes
+// through once the folder row is gone.)
+const migHeadVersion = 44
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.

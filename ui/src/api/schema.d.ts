@@ -1141,6 +1141,7 @@ export interface paths {
      * Create an agent profile
      * @description A launch descriptor: a name unique in the organization plus the launcher it drives. `permission_mode` is **not** a field here — `ask` is the column default and the only mode an unverified launcher may have, because auto-approving ACP permission prompts is not a substitute for sandbox isolation (`04-agent-runtime.md` "Permission policy", ADR-0009); `preapproved_within_sandbox` needs sandbox evidence for that launcher in `docs/compatibility/`, not a request body.
      *     ADR-0069's `autonomous_within_sandbox` (the never-asks launcher's mode, e.g. `pi`) is still nobody's to *choose*: no body member names it, and it is honest only beside `sandbox_enforcement: required`. What the server does instead (ADR-0069 amendment 2026-11-11) is resolve it. A launcher whose registry entry records no verified prompting mode can never honour `ask` — every turn of such a profile fails closed at launch ("permission mode ask needs a prompting mode for launcher pi; none is verified") — and the organization admin who creates the profile **is** this deployment's operator, so their create lands `permission_mode: autonomous_within_sandbox` with `sandbox_enforcement: required`, recorded as the profile's version 1 like any other write. A caller **without** the library role is refused `422` with code `launcher_needs_operator` rather than handed a profile that can never run: the mode is still only ever declared by the operator, and only beside `required`.
+     *     ADR-0096 § 2 adds a fifth mode, `os_user` ("Runs as your OS user"), and this route is one of the things that REFUSES it: `os_user` is the local profile's own policy, so a team `POST` never resolves it, and a write that arrives carrying it is refused `422` with code `permission_mode_invalid` — refused, never degraded into a mode that would claim a boundary the run does not have. `communication local` is where the value gets resolved, for the folders its operator opted in; on this server the vocabulary stays exactly as ADR-0069 and ADR-0019 define it.
      *     A new profile stages **no** APM package: the triple is NULL until an operator records a digest with `PATCH` below, so a profile can never be created in the unverifiable state probe A5b describes.
      *     Organization library role — the same fail-closed predicate that governs publishing the shared pipeline library (ADR-0030). A member without it gets `403` (the organization's profiles are list-visible, so role is not existence information here); a duplicate name is `409`.
      */
@@ -1222,7 +1223,7 @@ export interface paths {
     put?: never;
     /**
      * Restore an agent profile version
-     * @description "Restore version n" (ADR-0058): a new write whose snapshot equals version n's snapshot, landed as the profile's next version — history is append-only, so the restore gains a version rather than rewriting one. The write carries the caller's current optimistic-concurrency token and a stale token answers `409`; the client re-reads the version history and retries. The restore is a write, so it answers with the profile as the restore landed it (the new version). A snapshot naming a permission mode the product does not record — or `autonomous_within_sandbox` while the profile's sandbox axis is not `required` (ADR-0069) — is refused `422` with code `permission_mode_invalid`.
+     * @description "Restore version n" (ADR-0058): a new write whose snapshot equals version n's snapshot, landed as the profile's next version — history is append-only, so the restore gains a version rather than rewriting one. The write carries the caller's current optimistic-concurrency token and a stale token answers `409`; the client re-reads the version history and retries. The restore is a write, so it answers with the profile as the restore landed it (the new version). A snapshot naming a permission mode the product does not record — or `autonomous_within_sandbox` while the profile's sandbox axis is not `required` (ADR-0069) — is refused `422` with code `permission_mode_invalid`. A snapshot naming `os_user` is refused with that same code for the same reason: a restore MOVES the permission axis, so ADR-0096 § 2.4's local-only rule covers it exactly as it covers a create.
      */
     post: operations["restoreAgentProfileVersion"];
     delete?: never;
@@ -4095,10 +4096,15 @@ export interface components {
       /** @description Registry id (M2 seeds `claude` and `codex`) — the executable argv the worker spawns, no shell expansion. */
       launcher_id: string;
       /**
-       * @description `ask` sends every ACP permission prompt to the current controller. `preapproved_within_sandbox` may only be set once an enforced sandbox is verified for that launcher (`04` "Permission policy", ADR-0009); both M2 seeds are `ask`. `deny` rejects prompts outright. `autonomous_within_sandbox` (ADR-0069) is the mode of a launcher that never asks (pi-acp sends no `session/request_permission`): it makes **no** review claim — nothing is asked and no verdict row is produced — and may only be set beside `sandbox_enforcement: required`, because its promise is "runs without asking; the sandbox is the boundary". No request body names a mode; the create route in `POST /api/v1/agent-profiles` writes it for a launcher whose registry entry records no verified prompting mode (ADR-0069 amendment 2026-11-11), which is the operator's own action, not a client choosing it            it makes **no** review claim — nothing is asked and no verdict row is produced — and may only be set beside `sandbox_enforcement: required`, because its promise is "runs without asking; the sandbox is the boundary".
+       * @description `ask` sends every ACP permission prompt to the current controller. `preapproved_within_sandbox` may only be set once an enforced sandbox is verified for that launcher (`04` "Permission policy", ADR-0009); both M2 seeds are `ask`. `deny` rejects prompts outright. `autonomous_within_sandbox` (ADR-0069) is the mode of a launcher that never asks (pi-acp sends no `session/request_permission`): it makes **no** review claim — nothing is asked and no verdict row is produced — and may only be set beside `sandbox_enforcement: required`, because its promise is "runs without asking; the sandbox is the boundary". `os_user` (ADR-0096 § 2, labelled "Runs as your OS user") is the local profile's fifth value: the agent process runs as the same OS user as Communication, with that user's filesystem reach. It is a value of this axis ONLY — `required`, `permissive-dev` and `disabled` keep their names and their fail-closed meanings — and, as the inverse of ADR-0069's pair, it may only be set beside `sandbox_enforcement: permissive-dev` or `disabled`, because a mode that claims no boundary beside an axis that claims one would read an unsandboxed run as a sandboxed one. `os_user` is available only in `communication local`: a team deployment refuses it `422` with code `permission_mode_invalid` rather than degrading it. No request body names a mode; the create route in `POST /api/v1/agent-profiles` writes it for a launcher whose registry entry records no verified prompting mode (ADR-0069 amendment 2026-11-11), which is the operator's own action, not a client choosing it.
        * @enum {string}
        */
-      permission_mode: "ask" | "preapproved_within_sandbox" | "deny" | "autonomous_within_sandbox";
+      permission_mode:
+        | "ask"
+        | "preapproved_within_sandbox"
+        | "deny"
+        | "autonomous_within_sandbox"
+        | "os_user";
       /** Format: date-time */
       created_at: string;
       /** @description The profile's current version (ADR-0058, migration 00014): the optimistic-concurrency token the row carries and that writes must echo, and the latest entry of the version history. Always present — a profile is never versionless. */
@@ -4205,7 +4211,8 @@ export interface components {
           | "ask"
           | "preapproved_within_sandbox"
           | "deny"
-          | "autonomous_within_sandbox";
+          | "autonomous_within_sandbox"
+          | "os_user";
         apm_package_ref?: string | null;
         /** @enum {string|null} */
         apm_target?: "claude" | "codex" | "agent-skills" | null;
@@ -4717,7 +4724,7 @@ export interface components {
        * @description ADR-0095: the orchestrator conversation that answered; null unless `decided_by_kind` is `orchestrator`.
        */
       decided_by_conversation_id?: string | null;
-      /** @description The deciding permission mode (`deny`, `preapproved_within_sandbox`, or — defensively, ADR-0069 — `autonomous_within_sandbox`, whose launcher is expected to send no prompt at all); null unless `decided_by_kind` is `policy`. */
+      /** @description The deciding permission mode (`deny`, `preapproved_within_sandbox`, or — defensively, ADR-0069 — `autonomous_within_sandbox`, whose launcher is expected to send no prompt at all); null unless `decided_by_kind` is `policy`. `os_user` never appears here: the mode makes no review claim and its launcher asks nothing, so there is no verdict for it to have decided (ADR-0096 § 2.1). */
       decided_by_policy?: string | null;
       /** @description The `option_id` chosen; null unless `status` is `decided`. */
       decision_option_id?: string | null;
@@ -8291,7 +8298,7 @@ export interface components {
         "application/problem+json": components["schemas"]["Problem"];
       };
     };
-    /** @description `422` on an agent-profile write: a well-formed body the contract or the columns refuse. The `code` member is the machine-readable half and is stable; the `detail` prose beside it is not. Codes (ADR-0030): `apm_pin_incomplete` (the three APM members were not set or cleared together), `apm_package_ref_invalid` (not an apm git dependency string with a `#<ref>`), `apm_target_invalid` (not `claude`/`codex`), `apm_lock_digest_invalid` (not `sha256:<64 lowercase hex>`), `profile_name_invalid`, `launcher_id_invalid`, `launcher_needs_operator` (the launcher has no verified prompting mode, so its profile can only run `autonomous_within_sandbox`, and that is the organization admin's declaration — ADR-0069 amendment 2026-11-11). Adding a code is additive; renaming one is not. */
+    /** @description `422` on an agent-profile write: a well-formed body the contract or the columns refuse. The `code` member is the machine-readable half and is stable; the `detail` prose beside it is not. Codes (ADR-0030): `apm_pin_incomplete` (the three APM members were not set or cleared together), `apm_package_ref_invalid` (not an apm git dependency string with a `#<ref>`), `apm_target_invalid` (not `claude`/`codex`), `apm_lock_digest_invalid` (not `sha256:<64 lowercase hex>`), `profile_name_invalid`, `launcher_id_invalid`, `launcher_needs_operator` (the launcher has no verified prompting mode, so its profile can only run `autonomous_within_sandbox`, and that is the organization admin's declaration — ADR-0069 amendment 2026-11-11), and `permission_mode_invalid` (a mode outside the recorded five; or `autonomous_within_sandbox` beside an enforcement axis that is not `required`, ADR-0069; or `os_user` — ADR-0096 § 2's local execution policy, which a team deployment refuses outright rather than degrading, and which is honest only beside `permissive-dev` or `disabled`). Adding a code is additive; renaming one is not. */
     AgentProfileAPMProblem: {
       headers: {
         "X-Communication-Replica": components["headers"]["XCommunicationReplica"];

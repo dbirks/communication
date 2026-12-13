@@ -36,6 +36,29 @@ func profSend(t *testing.T, s *Server, method, target string, body any) *httptes
 	return do(t, s, req)
 }
 
+// profDeploymentStore is the conversation fake with ADR-0096 § 2.4's deployment
+// fact on it — the optional seam (profileDeploymentReporter) that no production
+// store reports today. Embedding keeps every ConversationStore/ProfileStore answer
+// identical to cnvFakeStore's, so the only thing this changes is what the create
+// route is allowed to believe about its own server.
+type profDeploymentStore struct {
+	*cnvFakeStore
+	deployment profileDeployment
+}
+
+func (s *profDeploymentStore) ProfileDeployment() profileDeployment { return s.deployment }
+
+// profMountDeployment mounts the real routes over a store that reports a
+// deployment — the same RegisterConversations a replica runs, with one fact
+// changed.
+func profMountDeployment(t *testing.T, store *profDeploymentStore, auth Authenticator) *Server {
+	t.Helper()
+	s := New(Config{ReplicaName: "replica-a", Version: "dev", PublicURL: "http://localhost:8080",
+		Logger: discardLogger()}, fakeReadiness{expected: 3}, auth, nil)
+	RegisterConversations(s, store, store, &cnvFakeStream{})
+	return s
+}
+
 // profDecodeProblemCode reads the 422 document the way a client does: the code
 // member, not the prose.
 func profDecodeProblemCode(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
@@ -556,6 +579,154 @@ func TestCreateAgentProfileNeverAsksLauncher(t *testing.T) {
 		}
 		if len(store.profileCreated) != 0 {
 			t.Errorf("store saw %+v; the mode is never client input", store.profileCreated)
+		}
+	})
+}
+
+// TestAgentProfileOsUserRefusedOnTeamDeployment is ADR-0096 § 2.4's guard 1 at the
+// HTTP edge: `os_user` — "runs as your OS user" — is the local profile's own
+// execution policy, so the team server REFUSES it, never degrades it. The proof is
+// the route's own answer, not a helper's: a store is mounted that reports a
+// deployment resolving `os_user` while saying it is NOT the local profile (the
+// mis-wiring guard 1 exists for), and the POST must come back the named 422 with
+// the store untouched. Delete the guard call in createProfile and that subtest
+// turns into a 201 with an os_user create in the store, which is the point — the
+// branch is reachable and it is load-bearing. The gate that does not depend on any
+// of this is the store's own, under real Postgres:
+// internal/store/postgres/local_policy_test.go.
+func TestAgentProfileOsUserRefusedOnTeamDeployment(t *testing.T) {
+	// A route that refused without auditing would be the only coded profile refusal
+	// with no audit row (ADR-0014 §3), so the denial is asserted beside the answer.
+	t.Run("the route refuses a resolved os_user pair on a deployment that is not local", func(t *testing.T) {
+		for _, local := range []bool{false, true} {
+			store := &profDeploymentStore{
+				cnvFakeStore: cnvNewFakeStore(),
+				deployment: profileDeployment{
+					Local: local,
+					// The pair a local wiring would resolve for `pi`, named by the
+					// deployment seam rather than by a body — which is what makes
+					// this the resolution of L2-B2 driven a step early.
+					NeverAsksMode:        ProfileModeOsUser,
+					NeverAsksEnforcement: "permissive-dev",
+				},
+			}
+			s := profMountDeployment(t, store, profAdminCaller("admin"))
+			rec := profSend(t, s, http.MethodPost, profURL, map[string]string{
+				"name": "Local Pi", "launcher_id": "pi",
+			})
+
+			if !local {
+				if rec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("POST (os_user resolved, deployment says team) = %d, want 422 (%s)", rec.Code, rec.Body)
+				}
+				code, typ := profDecodeProblemCode(t, rec)
+				if code != ProfileCodePermissionModeInvalid ||
+					typ != "https://communication.dev/errors/"+ProfileCodePermissionModeInvalid {
+					t.Errorf("problem = code %q type %q, want the named permission_mode_invalid document", code, typ)
+				}
+				if !strings.Contains(rec.Body.String(), "os_user is only available in communication local") {
+					t.Errorf("detail must name where the mode IS available: %s", rec.Body)
+				}
+				if len(store.profileCreated) != 0 {
+					t.Errorf("store saw %+v; the route must refuse before the write", store.profileCreated)
+				}
+				if len(store.denied) != 1 || store.denied[0].action != "profile.create" || store.denied[0].subject != "" {
+					t.Errorf("denials = %+v, want one org-less profile.create audit row", store.denied)
+				}
+				continue
+			}
+
+			// The same resolution on a deployment that DOES say local lands: guard 1
+			// is about the deployment, not about the mode, and it admits the mode
+			// rather than substituting a team one for it.
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST (os_user resolved, deployment says local) = %d, want 201 (%s)", rec.Code, rec.Body)
+			}
+			if len(store.denied) != 0 {
+				t.Errorf("denials = %+v, want none for an admitted write", store.denied)
+			}
+			in := store.profileCreated[0]
+			if in.PermissionMode != ProfileModeOsUser || !in.Local {
+				t.Errorf("the write carried (%q, local=%v), want (os_user, local=true)", in.PermissionMode, in.Local)
+			}
+		}
+	})
+
+	t.Run("the resolution and the guard are one decision", func(t *testing.T) {
+		// resolveProfileCreate is what createProfile calls; these are its arms, read
+		// off the input it produced rather than off a hand-built struct — the pair is
+		// resolved BY the deployment, so a test that named the axes itself would be
+		// testing a shape the route never builds.
+		var in AgentProfileCreateInput
+		h := &cnvHandlers{profiles: &profDeploymentStore{
+			cnvFakeStore: cnvNewFakeStore(),
+			deployment:   profileDeployment{NeverAsksMode: ProfileModeOsUser, NeverAsksEnforcement: "permissive-dev"},
+		}}
+		in.LauncherID = "pi"
+		problem := h.resolveProfileCreate(&in)
+		if problem == nil {
+			t.Fatal("os_user resolved without the local fact was not refused")
+		}
+		if problem.Code != ProfileCodePermissionModeInvalid {
+			t.Errorf("code = %q, want %q", problem.Code, ProfileCodePermissionModeInvalid)
+		}
+		if in.PermissionMode != ProfileModeOsUser || in.Local {
+			t.Errorf("resolved input = %+v, want os_user carried with the team's local=false", in)
+		}
+
+		// A team deployment resolving its own pair is nobody's business here: the
+		// default seam answer is ADR-0069's, unchanged by this migration.
+		plain := &cnvHandlers{profiles: cnvNewFakeStore()}
+		team := AgentProfileCreateInput{LauncherID: "pi"}
+		if problem := plain.resolveProfileCreate(&team); problem != nil {
+			t.Errorf("autonomous_within_sandbox on a team server was refused by the local guard: %v", problem)
+		}
+		if team.PermissionMode != "autonomous_within_sandbox" || team.SandboxEnforcement != "required" || team.Local {
+			t.Errorf("team pi create resolved %+v, want ADR-0069's pair and no local claim", team)
+		}
+		// And a prompting launcher resolves nothing at all.
+		claude := AgentProfileCreateInput{LauncherID: "claude"}
+		if problem := plain.resolveProfileCreate(&claude); problem != nil || claude.PermissionMode != "" {
+			t.Errorf("claude create resolved %+v (problem %v), want the column defaults", claude, problem)
+		}
+	})
+
+	t.Run("neither the mode nor the deployment is a body member", func(t *testing.T) {
+		for _, body := range []string{
+			`{"name":"Self Declared","launcher_id":"claude","permission_mode":"os_user"}`,
+			`{"name":"Self Local","launcher_id":"claude","local":true}`,
+		} {
+			store := cnvNewFakeStore()
+			s := cnvMount(t, store, nil, profAdminCaller("admin"))
+			req := httptest.NewRequest(http.MethodPost, profURL, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://localhost:8080")
+			req.Header.Set(HeaderCSRFToken, "csrf-token-value")
+			rec := do(t, s, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("POST %s = %d, want 400 (%s)", body, rec.Code, rec.Body)
+			}
+			if len(store.profileCreated) != 0 {
+				t.Errorf("store saw %+v; neither axis is client input", store.profileCreated)
+			}
+		}
+	})
+
+	t.Run("a never-asks launcher on a team server never resolves os_user", func(t *testing.T) {
+		store := cnvNewFakeStore()
+		s := cnvMount(t, store, nil, profAdminCaller("admin"))
+		rec := profSend(t, s, http.MethodPost, profURL, map[string]string{
+			"name": "Pi Team", "launcher_id": "pi",
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST (pi) = %d, want 201 (%s)", rec.Code, rec.Body)
+		}
+		in := store.profileCreated[0]
+		if in.PermissionMode == ProfileModeOsUser {
+			t.Error("a team create resolved os_user; ADR-0069's amendment still lands autonomous_within_sandbox")
+		}
+		if in.Local {
+			t.Error("a team create claimed the local deployment; the fact is Go-only and false here")
 		}
 	})
 }

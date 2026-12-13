@@ -2656,6 +2656,15 @@ paths:
         never run: the mode is still only ever declared by the operator, and only
         beside `required`.
 
+        ADR-0096 § 2 adds a fifth mode, `os_user` ("Runs as your OS user"), and
+        this route is one of the things that REFUSES it: `os_user` is the local
+        profile's own policy, so a team `POST` never resolves it, and a write that
+        arrives carrying it is refused `422` with code `permission_mode_invalid` —
+        refused, never degraded into a mode that would claim a boundary the run does
+        not have. `communication local` is where the value gets resolved, for the
+        folders its operator opted in; on this server the vocabulary stays exactly
+        as ADR-0069 and ADR-0019 define it.
+
         A new profile stages **no** APM package: the triple is NULL until an
         operator records a digest with `PATCH` below, so a profile can never be
         created in the unverifiable state probe A5b describes.
@@ -2810,7 +2819,10 @@ paths:
         restore landed it (the new version). A snapshot naming a permission mode
         the product does not record — or `autonomous_within_sandbox` while the
         profile's sandbox axis is not `required` (ADR-0069) — is refused `422`
-        with code `permission_mode_invalid`.
+        with code `permission_mode_invalid`. A snapshot naming `os_user` is refused
+        with that same code for the same reason: a restore MOVES the permission
+        axis, so ADR-0096 § 2.4's local-only rule covers it exactly as it covers a
+        create.
       security:
         - sessionCookie: []
       parameters:
@@ -8693,7 +8705,12 @@ components:
         `profile_name_invalid`, `launcher_id_invalid`,
         `launcher_needs_operator` (the launcher has no verified prompting mode,
         so its profile can only run `autonomous_within_sandbox`, and that is the
-        organization admin's declaration — ADR-0069 amendment 2026-11-11).
+        organization admin's declaration — ADR-0069 amendment 2026-11-11), and
+        `permission_mode_invalid` (a mode outside the recorded five; or
+        `autonomous_within_sandbox` beside an enforcement axis that is not
+        `required`, ADR-0069; or `os_user` — ADR-0096 § 2's local execution policy,
+        which a team deployment refuses outright rather than degrading, and which is
+        honest only beside `permissive-dev` or `disabled`).
         Adding a code is additive; renaming one is not.
       headers:
         X-Communication-Replica:
@@ -10159,7 +10176,7 @@ components:
             the worker spawns, no shell expansion.
         permission_mode:
           type: string
-          enum: [ask, preapproved_within_sandbox, deny, autonomous_within_sandbox]
+          enum: [ask, preapproved_within_sandbox, deny, autonomous_within_sandbox, os_user]
           description: >
             `ask` sends every ACP permission prompt to the current controller.
             `preapproved_within_sandbox` may only be set once an enforced
@@ -10170,14 +10187,22 @@ components:
             it makes **no** review claim — nothing is asked and no verdict row
             is produced — and may only be set beside `sandbox_enforcement:
             required`, because its promise is "runs without asking; the sandbox
-            is the boundary". No request body names a mode; the create route in
+            is the boundary". `os_user` (ADR-0096 § 2, labelled "Runs as your OS
+            user") is the local profile's fifth value: the agent process runs as
+            the same OS user as Communication, with that user's filesystem reach.
+            It is a value of this axis ONLY — `required`, `permissive-dev` and
+            `disabled` keep their names and their fail-closed meanings — and, as
+            the inverse of ADR-0069's pair, it may only be set beside
+            `sandbox_enforcement: permissive-dev` or `disabled`, because a mode
+            that claims no boundary beside an axis that claims one would read an
+            unsandboxed run as a sandboxed one. `os_user` is available only in
+            `communication local`: a team deployment refuses it `422` with code
+            `permission_mode_invalid` rather than degrading it. No request body
+            names a mode; the create route in
             `POST /api/v1/agent-profiles` writes it for a launcher whose registry
             entry records no verified prompting mode (ADR-0069 amendment
             2026-11-11), which is the operator's own action, not a client
-            choosing it            it makes **no** review claim — nothing is asked and no verdict row
-            is produced — and may only be set beside `sandbox_enforcement:
-            required`, because its promise is "runs without asking; the sandbox
-            is the boundary".
+            choosing it.
         created_at:
           type: string
           format: date-time
@@ -10485,7 +10510,7 @@ components:
               pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
             permission_mode:
               type: string
-              enum: [ask, preapproved_within_sandbox, deny, autonomous_within_sandbox]
+              enum: [ask, preapproved_within_sandbox, deny, autonomous_within_sandbox, os_user]
             apm_package_ref:
               type: ["string", "null"]
             apm_target:
@@ -11390,7 +11415,9 @@ components:
             The deciding permission mode (`deny`, `preapproved_within_sandbox`,
             or — defensively, ADR-0069 — `autonomous_within_sandbox`, whose
             launcher is expected to send no prompt at all); null unless
-            `decided_by_kind` is `policy`.
+            `decided_by_kind` is `policy`. `os_user` never appears here: the mode
+            makes no review claim and its launcher asks nothing, so there is no
+            verdict for it to have decided (ADR-0096 § 2.1).
         decision_option_id:
           type: ["string", "null"]
           description: The `option_id` chosen; null unless `status` is `decided`.

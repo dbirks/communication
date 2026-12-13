@@ -162,12 +162,19 @@ describe("duplicateName", () => {
   });
 });
 
-describe("permissionModeLabel (ADR-0069)", () => {
+describe("permissionModeLabel (ADR-0069, ADR-0096 § 2.1)", () => {
   it("says the boundary for the mode that makes no review claim", () => {
     // The enum is the wire's; what a reader needs is the mode's one promise.
     expect(permissionModeLabel("autonomous_within_sandbox")).toBe(
       "autonomous (sandbox is the boundary)",
     );
+  });
+
+  it("says whose account for the mode that claims no boundary", () => {
+    // ADR-0096 § 2.1 names this label itself, and it is the sentence that has to
+    // appear where the folder is chosen: the agent runs as the user's own OS
+    // account, with that account's reach. The wire name alone would hide it.
+    expect(permissionModeLabel("os_user")).toBe("Runs as your OS user");
   });
 
   it("prints every other recorded mode's own name", () => {

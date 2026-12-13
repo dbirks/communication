@@ -84,7 +84,9 @@ const (
 	// profile row's sandbox_enforcement is not `required` — the mode's whole
 	// claim is that the sandbox is the boundary (ADR-0069), so the pair is
 	// refused at the write, not discovered at launch (mirrors the DB CHECKs
-	// from migration 00025).
+	// from migration 00025) — or it is os_user on a deployment that is not
+	// `communication local`, which is the mode's own claim (ADR-0096 § 2.5);
+	// migration 00044 mirrors that pair again.
 	ProfileCodePermissionModeInvalid = "permission_mode_invalid"
 	// ProfileCodeLauncherNeedsOperator: the requested launcher's registry entry
 	// has no verified prompting mode, so the only mode its profile can honestly
@@ -101,8 +103,27 @@ const (
 const (
 	ProfileModeAsk                     = "ask"
 	ProfileModeAutonomousWithinSandbox = "autonomous_within_sandbox"
-	ProfileSandboxEnforcementRequired  = "required"
+	// ProfileModeOsUser is ADR-0096 § 2 (L-D2): "runs as your OS user". It is a
+	// value of the PERMISSION axis only — `required`/`permissive-dev`/`disabled`
+	// keep their names and their fail-closed meanings (§ 2.5) — and it is
+	// reachable only from the local profile, so every writer outside it refuses
+	// it rather than degrading it.
+	ProfileModeOsUser                      = "os_user"
+	ProfileSandboxEnforcementRequired      = "required"
+	ProfileSandboxEnforcementPermissiveDev = "permissive-dev"
+	ProfileSandboxEnforcementDisabled      = "disabled"
 )
+
+// agentProfileOsUserEnforcements is the pair ADR-0096 § 2.5 requires of
+// os_user: the mode claims NO boundary, so it may only stand beside an
+// enforcement axis that makes no boundary claim either. A row pairing os_user
+// with `required` contradicts itself, and migration 00044's
+// agent_profiles_os_user_needs_unsandboxed_enforcement CHECK refuses it in the
+// database exactly as this map refuses it in the writer.
+var agentProfileOsUserEnforcements = map[string]bool{
+	ProfileSandboxEnforcementPermissiveDev: true,
+	ProfileSandboxEnforcementDisabled:      true,
+}
 
 // AgentProfileProblem is a refused profile write that knows *why* in a
 // machine-readable way: the sentinel ErrProfileValidation-family error plus the
@@ -128,27 +149,40 @@ func profileRefused(code, detail string) error {
 	return &AgentProfileProblem{Code: code, Detail: detail, Wrapped: ErrProfileValidation}
 }
 
-// agentProfilePermissionModes is the Go restatement of migration 00003/00025's
-// permission_mode CHECK — the four recorded modes of 04 "Permission policy"
-// plus ADR-0069's autonomous_within_sandbox. The HTTP surface never lets a
-// request body choose among them (the create path writes the `ask` column
-// default); the one write that DOES move a mode is a version restore, and
-// that path checks here so the refusal carries a code, not a database error.
+// agentProfilePermissionModes is the Go restatement of migration 00003/00025/
+// 00044's permission_mode CHECK — the four recorded modes of 04 "Permission
+// policy", ADR-0069's autonomous_within_sandbox, and ADR-0096 § 2's os_user.
+// The HTTP surface never lets a request body choose among them (the create path
+// writes the `ask` column default); the one write that DOES move a mode is a
+// version restore, and that path checks here so the refusal carries a code, not
+// a database error.
 var agentProfilePermissionModes = map[string]bool{
 	"ask":                        true,
 	"preapproved_within_sandbox": true,
 	"deny":                       true,
 	"autonomous_within_sandbox":  true,
+	ProfileModeOsUser:            true,
 }
 
-// checkAgentProfilePermissionMode states ADR-0069's pair rule: the mode must
-// be recorded, and autonomous_within_sandbox is only ever honest beside
-// sandbox_enforcement `required`. Migration 00025 enforces both again in the
-// database; a refusal that never reaches Postgres names the code.
-func checkAgentProfilePermissionMode(mode, sandboxEnforcement string) error {
+// checkAgentProfilePermissionMode states the pair rules of the recorded modes:
+// the mode must be one of them; autonomous_within_sandbox is only ever honest
+// beside sandbox_enforcement `required` (ADR-0069); and os_user is only honest
+// on a local deployment (ADR-0096 § 2.4/§ 2.5, the `local` argument) and only
+// beside an enforcement axis that claims no boundary. Migrations 00025 and 00044
+// enforce all three again in the database; a refusal that never reaches Postgres
+// names the code.
+func checkAgentProfilePermissionMode(mode, sandboxEnforcement string, local bool) error {
 	if !agentProfilePermissionModes[mode] {
 		return profileRefused(ProfileCodePermissionModeInvalid,
-			"permission_mode must be one of ask, preapproved_within_sandbox, deny, autonomous_within_sandbox.")
+			"permission_mode must be one of ask, preapproved_within_sandbox, deny, autonomous_within_sandbox, os_user.")
+	}
+	if mode == ProfileModeOsUser && !local {
+		return profileRefused(ProfileCodePermissionModeInvalid,
+			"os_user is only available in communication local: this deployment is not the local profile, so no profile row here may claim a run with the operator's own OS privileges (ADR-0096 § 2.4).")
+	}
+	if mode == ProfileModeOsUser && !agentProfileOsUserEnforcements[sandboxEnforcement] {
+		return profileRefused(ProfileCodePermissionModeInvalid,
+			"os_user requires the profile's sandbox_enforcement to be 'permissive-dev' or 'disabled': the mode claims no sandbox boundary, and this profile's axis claims one (ADR-0096 § 2.5).")
 	}
 	if mode == "autonomous_within_sandbox" && sandboxEnforcement != "required" {
 		return profileRefused(ProfileCodePermissionModeInvalid,
@@ -361,6 +395,11 @@ func (s *CnvStore) cnvPool() (*pgxpool.Pool, error) {
 // parameter — a new profile stages nothing until a PATCH records a verified pin,
 // so the create path cannot write a pin nobody has digested yet.
 //
+// It is the TEAM create: ADR-0096 § 2.4's deployment fact is false here, so a
+// permission_mode of os_user is refused with code permission_mode_invalid rather
+// than written. `communication local` writes through CreateAgentProfileFrom, the
+// one create path that carries the fact.
+//
 // permissionMode/sandboxEnforcement are the launch axes the SERVER resolved
 // (ADR-0069 amendment 2026-11-11): "" means "write nothing, take the column
 // default" — `ask` and `required`, what a prompting launcher gets and the only
@@ -380,6 +419,41 @@ func (s *CnvStore) CreateAgentProfile(ctx context.Context, c Caller, name, launc
 	return s.CreateAgentProfileAttached(ctx, c, name, launcherID, model, permissionMode, sandboxEnforcement, nil)
 }
 
+// AgentProfileCreate is the create path's write input, the struct form of the
+// positional arguments CreateAgentProfile and CreateAgentProfileAttached take.
+// It exists for ADR-0096 § 2.4's first guard: the deployment fact that makes
+// `os_user` honest is not derivable from a launcher, a name or a caller, so it
+// has to be CARRIED, and a growing positional list is the wrong place to carry
+// it. `Local` is that carrier.
+//
+// Every team writer keeps the zero value false, and the one writer that could
+// truthfully set it is the HTTP seam: APIConversationStore.CreateAgentProfile
+// builds THIS struct (not the positional wrapper) so
+// api.AgentProfileCreateInput.Local arrives here instead of being dropped —
+// behaviour-identical while every deployment reports "team", and the difference
+// between a refusal the store can honour and one it cannot. The local profile's
+// writer — B2 — is the code that sets the fact true.
+type AgentProfileCreate struct {
+	Name               string
+	LauncherID         string
+	Model              string
+	PermissionMode     string
+	SandboxEnforcement string
+	// Collections is ADR-0084's ordered attachment list; nil means the create
+	// named no collections at all.
+	Collections []APMCollectionPin
+	// Local says whether the write arrives on a `communication local`
+	// deployment, the only one allowed to record os_user (ADR-0096 § 2.4).
+	Local bool
+}
+
+// CreateAgentProfileFrom is the create path with the deployment fact in hand.
+// CreateAgentProfile and CreateAgentProfileAttached are its team-mode wrappers.
+func (s *CnvStore) CreateAgentProfileFrom(ctx context.Context, c Caller, in AgentProfileCreate) (CnvProfile, error) {
+	return s.createAgentProfile(ctx, c, in.Name, in.LauncherID, in.Model,
+		in.PermissionMode, in.SandboxEnforcement, in.Collections, in.Local)
+}
+
 // CreateAgentProfileAttached is the create path with ADR-0084's attachment list:
 // nil means "this body named no collections", which is the pre-ADR-0084 create
 // byte for byte. A non-nil list is validated against the database BEFORE the row
@@ -391,7 +465,17 @@ func (s *CnvStore) CreateAgentProfile(ctx context.Context, c Caller, name, launc
 // What a create still cannot do is record a DIGEST: an attachment arrives
 // UNLOCKED (ADR-0054 amendment 2), and the launch gate refuses it until an
 // operator locks the flattened set. That is the honest state, not a half pin.
+//
+// It is the TEAM create: ADR-0096 § 2.4's local fact is false here, so an
+// `os_user` mode on this path is refused with code permission_mode_invalid. A
+// local deployment writes through CreateAgentProfileFrom with Local true.
 func (s *CnvStore) CreateAgentProfileAttached(ctx context.Context, c Caller, name, launcherID, model, permissionMode, sandboxEnforcement string, collections []APMCollectionPin) (CnvProfile, error) {
+	return s.createAgentProfile(ctx, c, name, launcherID, model, permissionMode, sandboxEnforcement, collections, false)
+}
+
+// createAgentProfile is the one create path; `local` is ADR-0096 § 2.4's
+// deployment fact, see AgentProfileCreate.Local.
+func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launcherID, model, permissionMode, sandboxEnforcement string, collections []APMCollectionPin, local bool) (CnvProfile, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvProfile{}, err
 	}
@@ -412,12 +496,24 @@ func (s *CnvStore) CreateAgentProfileAttached(ctx context.Context, c Caller, nam
 	if enforcement == "" {
 		enforcement = ProfileSandboxEnforcementRequired
 	}
-	if err := checkAgentProfilePermissionMode(mode, enforcement); err != nil {
+	if err := checkAgentProfilePermissionMode(mode, enforcement, local); err != nil {
 		return CnvProfile{}, err
 	}
 	if mode != ProfileModeAsk && !c.IsOrgAdmin {
-		return CnvProfile{}, profileRefused(ProfileCodeLauncherNeedsOperator,
-			"This launcher has no verified prompting mode, so its profile runs as autonomous_within_sandbox — a mode only the organization's admin (the operator) may declare (ADR-0069).")
+		// The CODE is the same — a mode that is not the `ask` default is an
+		// operator's declaration, and a non-admin is not the operator — but the
+		// SENTENCE names the mode actually refused. The launcher-registry story is
+		// ADR-0069's, and it is simply false of os_user, which arrives from a local
+		// folder opt-in and claims nothing about prompting.
+		why := "This launcher has no verified prompting mode, so its profile runs as " +
+			"autonomous_within_sandbox — a mode only the organization's admin (the operator) " +
+			"may declare (ADR-0069)."
+		if mode == ProfileModeOsUser {
+			why = "os_user runs the agent with the operator's own OS privileges, so it is a " +
+				"mode only the organization's admin (the operator of this installation) may " +
+				"declare (ADR-0096 § 2.4)."
+		}
+		return CnvProfile{}, profileRefused(ProfileCodeLauncherNeedsOperator, why)
 	}
 	pool, err := s.cnvPool()
 	if err != nil {
@@ -496,11 +592,21 @@ func (s *CnvStore) CreateAgentProfileAttached(ctx context.Context, c Caller, nam
 	// the mode is the operator-declared one, the note says WHY, so a reader of
 	// the history can tell "an admin chose autonomous_within_sandbox for a
 	// never-asks launcher" from a row that arrived through the seed/SQL route.
+	// The WHY differs by mode, and the difference is the point of the note: an
+	// autonomous pair is the launcher registry's answer (ADR-0069) and an os_user
+	// pair is the local operator's folder opt-in (ADR-0096 § 2), so the sentence
+	// that travels with the version says which authority spoke.
 	var versionNote *string
 	if mode != ProfileModeAsk {
-		note := fmt.Sprintf(
-			"created with permission_mode %q and sandbox_enforcement %q: the server resolved both from the launcher registry, never from the request body (ADR-0069 amendment 2026-11-11)",
-			mode, enforcement)
+		why := "the server resolved both from the launcher registry, never from the request body " +
+			"(ADR-0069 amendment 2026-11-11)"
+		if mode == ProfileModeOsUser {
+			why = "the deployment resolved both from the local profile's folder opt-in, never from " +
+				"the request body (ADR-0096 § 2); the mode claims no sandbox boundary, so the " +
+				"enforcement axis beside it claims none either"
+		}
+		note := fmt.Sprintf("created with permission_mode %q and sandbox_enforcement %q: %s",
+			mode, enforcement, why)
 		versionNote = &note
 	}
 	if _, err := tx.Exec(ctx, `

@@ -142,13 +142,18 @@ export function enforcementWord(enforcement: "required" | "permissive-dev" | "di
 }
 
 /**
- * The permission axis in words (ADR-0069). `autonomous_within_sandbox` is the
- * mode of a launcher that never asks, and its whole claim is the boundary — so
+ * The permission axis in words (ADR-0069, ADR-0096 § 2.1). `autonomous_within_sandbox`
+ * is the mode of a launcher that never asks, and its whole claim is the boundary — so
  * the label says the claim instead of the enum: `autonomous (sandbox is the
- * boundary)`. Every other recorded mode prints its own wire name: the app has no
- * better words for `preapproved_within_sandbox` than the contract's, and
+ * boundary)`. `os_user` is ADR-0096's local policy and the ADR names its own label,
+ * “Runs as your OS user”, shown where the folder is chosen and again on the chat: the
+ * wire name is the enum, the words are the promise that the agent process has this
+ * account's filesystem reach. Every other recorded mode prints its own wire name: the
+ * app has no better words for `preapproved_within_sandbox` than the contract's, and
  * inventing some would dress up a review story the row does not carry.
  */
 export function permissionModeLabel(mode: string): string {
-  return mode === "autonomous_within_sandbox" ? "autonomous (sandbox is the boundary)" : mode;
+  if (mode === "autonomous_within_sandbox") return "autonomous (sandbox is the boundary)";
+  if (mode === "os_user") return "Runs as your OS user";
+  return mode;
 }

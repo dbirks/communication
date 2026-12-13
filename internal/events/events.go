@@ -2314,3 +2314,38 @@ type IssueTriggerFiredPayload struct {
 	IssueNumber  int    `json:"issue_number"`
 	IssueURL     string `json:"issue_url"`
 }
+
+// ------------------------------------------------- ADR-0097: visuals ----
+
+// TypeVisualCreated and TypeVisualRevised are ADR-0097 § 3's two journal rows,
+// appended in the same transaction that lands the document row and the revision
+// row (the "a row never without its event" rule of ADR-0016 § 9). They are
+// declared here rather than beside the store that writes them because this file
+// is the registry the UI's full-journal vocabulary keys on
+// (`ui/src/api/events.ts`) and the ADR names it as the home of both names and
+// payload types — the `TypeProjectOrchestratorChanged` pattern above.
+// `visual.created` and `visual.revised` both satisfy the envelope schema's
+// `^[a-z_]+(\.[a-z_]+)+$` type pattern (api/schemas/event-envelope.schema.json).
+const (
+	TypeVisualCreated = "visual.created"
+	TypeVisualRevised = "visual.revised"
+)
+
+// VisualEventPayload is the payload of both visual events. It carries the
+// summary a reader needs to decide whether to fetch a body — and never the body
+// itself (ADR-0097 § 3: a body travels only over the read routes, never inside
+// an event frame, so a subscriber that journals every frame cannot become a
+// second, unredacted copy of a document).
+type VisualEventPayload struct {
+	DocumentID     string `json:"document_id"`
+	ConversationID string `json:"conversation_id"`
+	ProjectID      string `json:"project_id"`
+	Revision       int    `json:"revision"`
+	Lens           string `json:"lens"`
+	Title          string `json:"title"`
+	TurnID         string `json:"turn_id,omitempty"`
+	// RedactionCount is ADR-0097 § 3's "the count of replacements is
+	// journalled": a reader of the journal can see that a body was scrubbed
+	// without the journal carrying what was scrubbed or where.
+	RedactionCount int `json:"redaction_count"`
+}

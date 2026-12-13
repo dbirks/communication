@@ -107,6 +107,101 @@ const (
 	ProfileCodeLauncherNeedsOperator = "launcher_needs_operator"
 )
 
+// ProfileModeOsUser is ADR-0096 § 2 (L-D2)'s local execution policy, labelled
+// "Runs as your OS user": the agent process runs as the same OS user as
+// Communication, with that user's filesystem reach. It is a value of the
+// PERMISSION axis, never a relabelled sandbox_enforcement mode (§ 2.5), and it
+// is refused by everything that is not the local profile (§ 2.4). This package
+// names it so the refusal below is about a named value, not a string literal.
+const ProfileModeOsUser = "os_user"
+
+// osUserLocalOnlyDetail is guard 1's sentence (ADR-0096 § 2.4). One spelling, so
+// the handler's own refusal and the store's coded refusal say the same thing.
+const osUserLocalOnlyDetail = "os_user is only available in communication local " +
+	"(ADR-0096 § 2.4): the mode claims your own account's reach, and a team " +
+	"deployment does not have one operator to accept that."
+
+// profileDeployment is what the create route must know about the server it runs
+// on, and must never learn from a request body: the pair this deployment resolves
+// for a launcher that cannot prompt, and the ADR-0096 § 2.4 fact beside it that
+// says whether `os_user` is honest HERE.
+type profileDeployment struct {
+	// Local is ADR-0096 § 2.4's deployment fact.
+	Local bool
+	// NeverAsksMode/NeverAsksEnforcement are the pair recorded for a launcher with
+	// no verified prompting mode. A deployment resolves this and nothing else in a
+	// create; the team answer is ADR-0069's amendment pair, the local answer (from
+	// L2-B2, where the local worker's own enforcement travels with it) is
+	// `os_user` + that worker's axis.
+	NeverAsksMode        string
+	NeverAsksEnforcement string
+}
+
+// profileDeploymentReporter is the seam the create route reads its deployment
+// facts through: an OPTIONAL interface on the profile store, the one object this
+// route already consults that is built per deployment. Under every production
+// writer today nothing implements it, so the answer is `teamProfileDeployment()`
+// — not local, ADR-0069's pair — and a body naming either axis is still a 400.
+// L2-B2, which adds api.Config.LocalProfile, is the code that makes a real store
+// report otherwise; until then the only store that reports otherwise is a test
+// one, which is exactly what makes the guard below testable through the route
+// rather than around it.
+type profileDeploymentReporter interface {
+	ProfileDeployment() profileDeployment
+}
+
+// teamProfileDeployment is the honest default: a team replica, resolving the
+// never-asks launcher to the only autonomous mode that claims a boundary.
+func teamProfileDeployment() profileDeployment {
+	return profileDeployment{
+		NeverAsksMode:        "autonomous_within_sandbox",
+		NeverAsksEnforcement: "required",
+	}
+}
+
+// profileDeploymentOf reads the deployment facts for a create, defaulting to the
+// team answer when the store carries none.
+func profileDeploymentOf(profiles ProfileStore) profileDeployment {
+	if reporter, ok := profiles.(profileDeploymentReporter); ok {
+		return reporter.ProfileDeployment()
+	}
+	return teamProfileDeployment()
+}
+
+// resolveProfileCreate is the create route's whole deployment-side decision in ONE
+// function: resolve the two server-owned axes for this body, then refuse the pair
+// this deployment cannot record honestly. Folding them is deliberate — the
+// resolution is the only thing that can ever produce an `os_user` create, so the
+// branch that resolves and the branch that refuses belong to one another, and a
+// route test that drives this function drives both. See
+// TestAgentProfileOsUserRefusedOnTeamDeployment, which mounts the real POST route
+// over a store that resolves `os_user` while reporting a non-local deployment: the
+// refusal is what the route answers, so deleting it is a failing test.
+func (h *cnvHandlers) resolveProfileCreate(in *AgentProfileCreateInput) *AgentProfileProblemError {
+	d := profileDeploymentOf(h.profiles)
+	in.Local = d.Local
+	if launcherNeverAsks(in.LauncherID) {
+		in.PermissionMode = d.NeverAsksMode
+		in.SandboxEnforcement = d.NeverAsksEnforcement
+	}
+	return profileLocalModeRefusal(*in)
+}
+
+// profileLocalModeRefusal is guard 1's refusal (ADR-0096 § 2.4): a resolved
+// os_user pair is honest only on a local deployment, so the team server refuses it
+// before the write rather than letting the store's refusal arrive as a database
+// error. Nothing in this package RESOLVES os_user today — the deployment seam
+// above answers the team pair for every real store, and `Local` is false for every
+// team request — which is exactly why the refusal is written down rather than left
+// to absence: the day the local wiring lands (L2-B2/L2-B3), this is the branch
+// that stays.
+func profileLocalModeRefusal(in AgentProfileCreateInput) *AgentProfileProblemError {
+	if in.PermissionMode != ProfileModeOsUser || in.Local {
+		return nil
+	}
+	return &AgentProfileProblemError{Code: ProfileCodePermissionModeInvalid, Detail: osUserLocalOnlyDetail}
+}
+
 // CollectionCodeRevisionInvalid — ADR-0084's attachment refusal — is declared in
 // apm_collections.go with the collection surface's own codes and REUSED here,
 // because it arrives on a PROFILE route: a profile named a collection revision
@@ -149,6 +244,15 @@ type AgentProfileCreateInput struct {
 	// the pair and the caller's role (ADR-0069 amendment 2026-11-11).
 	PermissionMode     string `json:"-"`
 	SandboxEnforcement string `json:"-"`
+	// Local is ADR-0096 § 2.4's deployment fact — is this server `communication
+	// local`? — and it is NOT a request-body field either. It exists so the create
+	// write can say what the deployment is, which no launcher, name or caller role
+	// implies: the route copies its own deployment answer into it
+	// (resolveProfileCreate) and the store re-checks it, so the refusal of `os_user`
+	// is a stated rule rather than an accident of which handler resolved the mode.
+	// The seam answers "team" for every production store today; the local wiring
+	// arrives with L2-B2.
+	Local bool `json:"-"`
 }
 
 // AgentProfileAPMPatch is PATCH /api/v1/agent-profiles/{profileId}'s body. A nil
@@ -292,12 +396,20 @@ func (h *cnvHandlers) createProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	// ADR-0069 amendment 2026-11-11: the admin clicking `New profile` IS the
 	// operator, and `ask` on a launcher that cannot prompt is a profile whose
-	// every turn fails closed. Resolve the honest pair here, server-side; the
-	// store re-checks the pair and the role, and migration 00025's CHECK is the
+	// every turn fails closed. Resolve the honest pair here, server-side, and apply
+	// ADR-0096 § 2.4's guard to whatever this deployment resolved — one call, because
+	// the resolution is the only thing that can make the guard matter. The store
+	// re-checks the pair and the role, and migrations 00025/00044's CHECKs are the
 	// backstop under both.
-	if launcherNeverAsks(body.LauncherID) {
-		body.PermissionMode = "autonomous_within_sandbox"
-		body.SandboxEnforcement = "required"
+	if problem := h.resolveProfileCreate(&body); problem != nil {
+		// The audit row BEFORE the document, on the same rule as
+		// launcher_needs_operator above (ADR-0014 §3: a refused write leaves a row).
+		// profileFail's problem arm answers and returns without writing one, and the
+		// store never saw this request, so the route names its own reason — otherwise
+		// this would be the only coded profile refusal nobody can find in the audit.
+		h.profileDenied(w, r, c, "", "profile.create", "os_user is refused on a non-local deployment")
+		h.profileFail(w, r, c, "", "profile.create", problem)
+		return
 	}
 	profile, err := h.profiles.CreateAgentProfile(r.Context(), c, body)
 	if err != nil {

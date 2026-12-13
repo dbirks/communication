@@ -89,6 +89,13 @@ type AgentProfileWrite struct {
 	ExpectedVersion *int
 	CreatedBy       string
 	Note            *string
+	// Local is ADR-0096 § 2.4's deployment fact, the same one the create path
+	// carries (AgentProfileCreate.Local). A restore MOVES the permission axis,
+	// so it needs the fact too: a frozen snapshot naming os_user is a snapshot
+	// only a local deployment may land, and restoring it anywhere else is the
+	// same permission_mode_invalid refusal as writing it. The team restore path
+	// passes false; the local wiring (B2) passes true.
+	Local bool
 }
 
 // CommitAgentProfileWrite lands one version of one profile inside the caller's
@@ -126,8 +133,10 @@ func CommitAgentProfileWrite(ctx context.Context, q prjQuerier, profileID, orgID
 	// profile's sandbox axis is `required` — the mode claims the sandbox is
 	// the boundary, and a profile whose row says otherwise has no boundary to
 	// claim (the same rule migration 00025 states as a DB CHECK; this names
-	// it as a 422 code before Postgres sees the statement).
-	if err := checkAgentProfilePermissionMode(w.State.PermissionMode, sandboxEnforcement); err != nil {
+	// it as a 422 code before Postgres sees the statement). ADR-0096 § 2 adds
+	// the local pair: os_user is refused unless the deployment says it is
+	// local, and beside an enforcement axis that claims a boundary.
+	if err := checkAgentProfilePermissionMode(w.State.PermissionMode, sandboxEnforcement, w.Local); err != nil {
 		return CnvProfile{}, 0, err
 	}
 
@@ -330,6 +339,9 @@ func (s *CnvStore) RestoreAgentProfileVersion(ctx context.Context, c Caller, pro
 		ExpectedVersion: &current.Version,
 		CreatedBy:       c.UserID,
 		Note:            nil,
+		// Local stays false: this is the team restore path, and a frozen
+		// snapshot naming os_user therefore refuses here (ADR-0096 § 2.4).
+		// The local wiring is L2-B2's.
 	})
 	if err != nil {
 		return CnvProfile{}, 0, err
