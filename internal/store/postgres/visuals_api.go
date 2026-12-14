@@ -28,6 +28,14 @@ type APIVisualsTokens struct {
 
 var _ api.VisualsTokens = APIVisualsTokens{}
 
+// ADR-0097 § 4's flip seam: *VisualStore satisfies the worker's VisualStaleness
+// port with its own method (MarkStaleForChangedPaths is the statement, and the
+// cmd/communication wiring passes it through a one-method adapter that only adds
+// the nil-pool refusal). The assertion lives here because this file is where the
+// two packages' surfaces are declared to meet; the worker itself never imports a
+// driver, and the store never imports the loop.
+var _ worker.VisualStaleness = &VisualStore{}
+
 // Verify implements api.VisualsTokens. Unknown, malformed, expired, revoked and
 // every live-state refusal (archived conversation, profile off or swapped, lease
 // gone, owner demoted) are the same api.ErrUnauthenticated, because

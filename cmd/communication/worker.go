@@ -706,6 +706,11 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer, run
 	visCfg := worker.VisualsConfig{
 		URL:    visURL,
 		Tokens: workerVisualsTokens{s: &postgres.VisualsTokenStore{Pool: pool}},
+		// The ADR-0097 § 4 flip is wired on the store, not the tool: a turn that
+		// changed paths marks the conversation's earlier diagrams stale whether or
+		// not this worker delivers the token, and a worker with no serve URL still
+		// keeps the flag honest.
+		Staleness: workerVisualStaleness{s: &postgres.VisualStore{Pool: pool}},
 	}
 	mainKind := ""
 	if orchURL != "" {
@@ -2283,4 +2288,23 @@ func (w workerVisualsTokens) ExtendVisualsToken(ctx context.Context, turnID stri
 func (w workerVisualsTokens) RevokeVisualsToken(ctx context.Context, turnID string) error {
 	_, err := w.s.RevokeForTurn(ctx, turnID)
 	return err
+}
+
+// workerVisualStaleness adapts postgres.VisualStore to the worker's
+// VisualStaleness port (the worker package never imports postgres): the flip is
+// the store's one statement, and every refusal it makes — no pool, a malformed
+// id triple, an over-cap path list it truncates rather than refuses — comes back
+// as an error the loop logs and the turn ignores. It is wired even when the
+// visuals tool itself is off, because staleness is a fact about a conversation's
+// diagrams and not about this worker's credential delivery.
+type workerVisualStaleness struct {
+	s *postgres.VisualStore
+}
+
+func (w workerVisualStaleness) MarkStaleForChangedPaths(ctx context.Context, projectID, conversationID, turnID string,
+	paths []string) (int, error) {
+	if w.s == nil || w.s.Pool == nil {
+		return 0, errors.New("worker: no store to mark visual staleness on")
+	}
+	return w.s.MarkStaleForChangedPaths(ctx, projectID, conversationID, turnID, paths)
 }

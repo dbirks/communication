@@ -1164,9 +1164,14 @@ func (l *TurnLoop) forgetFolder(conversationID string) *folderTurnRecord {
 // what makes the line about the turn rather than about the machine, and it is computed
 // from the two records only — the product never writes either of them into the
 // directory.
-func (l *TurnLoop) folderTurnEnd(ctx context.Context, c Claim, rec *folderTurnRecord) {
+//
+// It returns the turn's changed paths — the dirty-state delta the two records show
+// (folderDirtyDelta) — so the caller can feed ADR-0097 § 4's staleness flip from the
+// reading this function already took, and nothing re-opens the directory for a second
+// opinion.
+func (l *TurnLoop) folderTurnEnd(ctx context.Context, c Claim, rec *folderTurnRecord) []string {
 	if rec == nil {
-		return
+		return nil
 	}
 	end := readFolderState(ctx, l.units.folderGitRunner(rec.scratch), rec.dir, rec.vcs)
 	text := end.Note()
@@ -1182,6 +1187,47 @@ func (l *TurnLoop) folderTurnEnd(ctx context.Context, c Claim, rec *folderTurnRe
 		l.log.Warn("the in-place folder's end-of-turn record could not be journalled",
 			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
 	}
+	changed := folderDirtyDelta(rec.start, end)
+	l.markTurnStale(ctx, c, changed)
+	return changed
+}
+
+// folderDirtyDelta names the paths whose dirty state moved between the turn's two
+// readings: newly dirty (the agent created, edited or deleted them — a deleted tracked
+// file is dirty with status D) and no-longer-dirty (the turn committed, reverted or
+// removed what the operator had left). It is the honest changed set for ADR-0097 § 4
+// from two status readings, and its limits are stated rather than hidden: a path that
+// was dirty at both readings may have been edited again and is invisible to a delta
+// of names, a rename reaches the record as its new path alone (the recorder consumes
+// the old side exactly as ADR-0096 § 3.4 requires), and both readings carry at most
+// LocalFolderMaxDirtyPaths names, so a directory dirtier than the cap flips less than
+// it moved. Every one of those costs a stale mark, never a false one — the flag is
+// advisory and under-claiming is its safe direction (an unreadable reading returns
+// nothing at all).
+func folderDirtyDelta(start, end LocalFolderState) []string {
+	if start.Unreadable != "" || end.Unreadable != "" {
+		return nil
+	}
+	wasDirty := make(map[string]bool, len(start.Dirty))
+	for _, p := range start.Dirty {
+		wasDirty[p] = true
+	}
+	isDirty := make(map[string]bool, len(end.Dirty))
+	for _, p := range end.Dirty {
+		isDirty[p] = true
+	}
+	var out []string
+	for _, p := range end.Dirty {
+		if !wasDirty[p] {
+			out = append(out, p)
+		}
+	}
+	for _, p := range start.Dirty {
+		if !isDirty[p] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // folderStateDelta says, in as few words as the truth allows, what differs between the

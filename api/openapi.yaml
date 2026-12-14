@@ -18593,14 +18593,15 @@ components:
             Advisory (ADR-0097 § 4): a later turn of this same conversation
             touched a path this revision refs. `false` when the revision refs
             nothing at all, and a read never recomputes the answer here — the
-            recomputation belongs beside the changed-path manifest that proves it.
-
-            DEFERRED, and served as such: nothing computes the flag yet, so every
-            row reads `false` and ADR-0097 § 4's flip is not yet observable. The
-            store's one writer of the column (`MarkStale`) exists, is tested, and
-            has no caller; when the computation lands the flag changes meaning
-            without changing this schema, which is why the field ships now and the
-            proof does not.
+            answer is computed when it is true to compute: the worker ends a
+            turn holding that turn's changed-path manifest (the folder arm's
+            dirty-state delta, the git arm's capture manifest) and hands it to
+            the store's one flip statement, which marks stale every revision of
+            this conversation an earlier turn wrote whose refs name one of those
+            paths. The flag accumulates and is never cleared: a later publish
+            draws the fresh view as a new revision, and a flip that failed is
+            redone by the next changing turn, so this read answers from the
+            stored flag and nothing else.
         created_at:
           type: string
           format: date-time

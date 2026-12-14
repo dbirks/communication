@@ -555,25 +555,24 @@ func (s *VisualStore) ListRevisionSummaries(ctx context.Context, projectID, docu
 	return out, nil
 }
 
-// MarkStale records the staleness answer ADR-0097 § 4 computes on read: a later
-// turn of the same conversation touched a path this revision refs.
+// MarkStale records the staleness answer ADR-0097 § 4 computes at turn end: a
+// later turn of the same conversation touched a path this revision refs.
 //
-// DEFERRED, and recorded as deferred in ADR-0097 and in the schema's `stale`
-// description: nothing calls this yet. The computation needs a turn's
-// changed-path manifest beside it, and until it lands every read serves the stored
-// flag — false for every row the migration wrote — so ADR-0097 § 4's flip and
-// Verification item 1's proof are open, not observed. The write exists so the flag
-// has exactly one owner when the computation does, and so a reader's answer is
-// never computed twice in two places. It is the
-// only write that touches a revision row, and the only column it touches is
-// the advisory flag — the body stays exactly what the publisher stored. The
-// project scope travels in the statement itself (the document row it joins is
-// what names the project), so a caller that guesses another project's document
-// id updates nothing.
+// It is the revision-targeted half of the flip — the single write that marks ONE
+// revision — and it sits beside MarkStaleForChangedPaths, the conversation-wide
+// flip the worker calls when a turn's changed paths are known. The flag has exactly
+// one owner per direction and is never computed twice in two places. It is a
+// write that touches a revision row only in the advisory flag — the body stays
+// exactly what the publisher stored. The project scope travels in the statement
+// itself (the document row it joins is what names the project), so a caller that
+// guesses another project's document id updates nothing.
 //
 // It does not bump the document's updated_at, and that is deliberate:
 // recomputing a cached flag is not activity, and reordering a chat's Shows rail
 // because someone refreshed it would make the list lie about what moved.
+//
+// The flip is no longer deferred: `MarkStaleForChangedPaths` below is the worker's
+// turn-end call, and every read serves the flag it writes.
 func (s *VisualStore) MarkStale(ctx context.Context, projectID, documentID string, revision int) error {
 	if s == nil || s.Pool == nil {
 		return errors.New("postgres: visual store has no pool")
@@ -595,6 +594,93 @@ func (s *VisualStore) MarkStale(ctx context.Context, projectID, documentID strin
 		return ErrNotFound
 	}
 	return nil
+}
+
+// visStaleMaxPaths caps how many changed paths one staleness flip considers. The
+// cap is the statement's, not a policy: a turn that moved more paths than this has
+// a changed set whose tail nobody can name in one index-friendly IN list, and an
+// advisory flag computed from the first 5000 paths is still the honest answer the
+// ADR ships — a dropped tail can cost a stale mark, never a false fresh one.
+const visStaleMaxPaths = 5000
+
+// MarkStaleForChangedPaths is ADR-0097 § 4's flip: given the paths one finished
+// turn changed, it marks stale, in ONE statement, every revision of this
+// conversation whose body was written by an EARLIER turn of the same conversation
+// and whose refs intersect those paths. It is the worker's turn-end call — the
+// folder arm hands it the dirty-state delta it already recorded, the git arm hands
+// it the capture's checkpoint manifest — and like every best-effort turn-end
+// write it fences on nothing: the flag is advisory, an idempotent re-flip is a
+// no-op, and a flip that lands late still describes the same turn that moved the
+// same paths.
+//
+// The refs live inside the jsonb body (`graph.nodes[].refs[].path` and
+// `tree.entries[].path` — edges carry none), so the intersect extracts them in the
+// statement itself: a revision whose refs are empty matches no path and can never
+// go stale, and no derived column can drift from the body it describes. Already-
+// stale rows stay stale and are excluded from the update, so the returned count is
+// the number of revisions THIS call flipped (a repeat flip of the same paths
+// returns 0). The flipping turn must be a turn of this conversation — a turn of
+// another chat, or an unknown id, marks nothing. An empty path set is a no-op.
+func (s *VisualStore) MarkStaleForChangedPaths(ctx context.Context, projectID, conversationID, turnID string, paths []string) (int, error) {
+	if s == nil || s.Pool == nil {
+		return 0, errors.New("postgres: visual store has no pool")
+	}
+	if !prjValidUUID(projectID) || !prjValidUUID(conversationID) || !prjValidUUID(turnID) {
+		return 0, ErrNotFound
+	}
+	projectID, conversationID, turnID = prjCleanUUID(projectID), prjCleanUUID(conversationID), prjCleanUUID(turnID)
+	capped := visCappedPaths(paths)
+	if len(capped) == 0 {
+		return 0, nil
+	}
+	tag, err := s.Pool.Exec(ctx, `
+		UPDATE visual_revisions r SET stale = true
+		FROM visual_documents d,
+		     conversation_turns cur,
+		     conversation_turns pub
+		WHERE d.id = r.document_id
+		  AND cur.id = $3::uuid
+		  AND cur.conversation_id = d.conversation_id
+		  AND pub.id = r.turn_id
+		  AND pub.conversation_id = d.conversation_id
+		  AND pub.created_at < cur.created_at
+		  AND NOT r.stale
+		  AND d.project_id = $1::uuid
+		  AND d.conversation_id = $2::uuid
+		  AND (
+			EXISTS (
+			  SELECT 1 FROM jsonb_array_elements_text(
+				COALESCE(jsonb_path_query_array(r.body, '$."graph"."nodes"[*]."refs"[*]."path"'), '[]'::jsonb)
+			  ) AS ref(path) WHERE ref.path = ANY($4::text[])
+			)
+			OR EXISTS (
+			  SELECT 1 FROM jsonb_array_elements_text(
+				COALESCE(jsonb_path_query_array(r.body, '$."tree"."entries"[*]."path"'), '[]'::jsonb)
+			  ) AS ref(path) WHERE ref.path = ANY($4::text[])
+			)
+		  )`, projectID, conversationID, turnID, capped)
+	if err != nil {
+		return 0, fmt.Errorf("postgres: mark visual revisions stale for changed paths: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// visCappedPaths drops empty entries and duplicates from a changed-path set and
+// truncates it at visStaleMaxPaths, preserving the caller's order.
+func visCappedPaths(paths []string) []string {
+	out := make([]string, 0, min(len(paths), visStaleMaxPaths))
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+		if len(out) == visStaleMaxPaths {
+			break
+		}
+	}
+	return out
 }
 
 // visPrepare runs the canonicalisation, the redaction and the parse every body

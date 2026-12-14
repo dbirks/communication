@@ -241,3 +241,42 @@ func TestAPIVisualStoreErrorMapping(t *testing.T) {
 		t.Errorf("ListVisuals without a store err = %v, want the wiring error", err)
 	}
 }
+
+// TestAPIVisualStoreReadServesStaleness is ADR-0097 § 4's read half through the
+// mount seam: after the turn-end flip, the API's own GetVisual answers carry
+// `stale: true` on the flipped revision and `false` on its untouched sibling —
+// the flag travels unchanged through the adapter, because the flip and the read
+// share the one stored answer and neither package recomputes it.
+func TestAPIVisualStoreReadServesStaleness(t *testing.T) {
+	f := visSetup(t)
+	a := APIVisualStore{S: f.store()}
+
+	turn1 := f.visTurn(t)
+	doc, _, err := a.PublishVisual(f.ctx, f.project, f.conv, turn1, visGraph("Checkout flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual: %v", err)
+	}
+	_, _, err = a.PublishVisual(f.ctx, f.project, f.conv, turn1, visNoRefs("No refs"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(no refs): %v", err)
+	}
+	turn2 := f.visTurn(t)
+
+	n, err := f.store().MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2,
+		[]string{"internal/api/auth.go"})
+	if err != nil || n != 1 {
+		t.Fatalf("MarkStaleForChangedPaths = (%d, %v), want (1, nil)", n, err)
+	}
+
+	_, rev, err := a.GetVisual(f.ctx, f.project, doc.ID, 0)
+	if err != nil {
+		t.Fatalf("GetVisual: %v", err)
+	}
+	if !rev.Stale {
+		t.Error("the API read of the flipped revision serves stale=false")
+	}
+	revs, err := a.ListRevisionSummaries(f.ctx, f.project, doc.ID)
+	if err != nil || len(revs) != 1 || !revs[0].Stale {
+		t.Errorf("the API revision list = %+v (err %v), want the one row serving stale=true", revs, err)
+	}
+}

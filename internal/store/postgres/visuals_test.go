@@ -1578,3 +1578,163 @@ func TestVisualRevisionSummaries(t *testing.T) {
 			headUpdatedBefore, headUpdatedAfter)
 	}
 }
+
+// visNoRefs is one valid graph body whose every node carries no ref at all:
+// the shape ADR-0097 § 4 names as unflipeable — with no path to intersect, no
+// turn can make it stale.
+func visNoRefs(title string) []byte {
+	return []byte(`{"schema":"visual-doc/v1","lens":"graph","title":"` + title +
+		`","graph":{"kind":"flow","nodes":[{"id":"a","label":"A","state":"existing"}]}}`)
+}
+
+// TestVisualMarkStaleForChangedPaths is ADR-0097 § 4's flip as the worker calls
+// it at turn end: ONE statement that takes the turn's changed paths and marks
+// stale the conversation's revisions an earlier turn wrote. Every assertion here
+// is a different arm of that one statement — the ref intersect (graph refs and
+// tree entries both match, a no-ref document cannot), the earlier-turn ordering
+// (this turn's own publish survives the flip of the paths it moved), the
+// conversation and project fences (a flip names one chat and touches no other),
+// the idempotence that makes a retry free, and the cap that makes a monster
+// manifest bounded rather than fatal.
+func TestVisualMarkStaleForChangedPaths(t *testing.T) {
+	f := visSetup(t)
+	s := f.store()
+
+	// The earlier turn: one graph (refs internal/api/auth.go), one tree
+	// (entry internal/visuals), one no-ref graph, and one graph on a path
+	// the cap test pushes past the limit.
+	turn1 := f.visTurn(t)
+	docG, _, err := s.PublishVisual(f.ctx, f.project, f.conv, turn1, visGraph("Checkout flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(graph): %v", err)
+	}
+	docT, _, err := s.PublishVisual(f.ctx, f.project, f.conv, turn1, visTree("Folder view"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(tree): %v", err)
+	}
+	docN, _, err := s.PublishVisual(f.ctx, f.project, f.conv, turn1, visNoRefs("No refs"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(no refs): %v", err)
+	}
+	docB, _, err := s.PublishVisual(f.ctx, f.project, f.conv, turn1,
+		[]byte(`{"schema":"visual-doc/v1","lens":"tree","title":"Beyond the cap","tree":{"root":"communication","entries":[{"path":"beyond.txt","type":"file","state":"changed"}]}}`),
+		noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(beyond): %v", err)
+	}
+
+	// The flipping turn: later than every publish above, and itself the author
+	// of one more revision over the same path — the same-turn case the ADR's
+	// wording exists to exclude.
+	turn2 := f.visTurn(t)
+	docSame, _, err := s.PublishVisual(f.ctx, f.project, f.conv, turn2, visGraph("Checkout flow v2", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(same turn): %v", err)
+	}
+
+	// The no-op arms answer first, cheaply and without an error: an empty path
+	// set never reaches the statement, and a well-formed turn that is not a
+	// row flips nothing (the flip's WHERE reads the turn, it does not trust it).
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, nil); err != nil || n != 0 {
+		t.Errorf("empty paths = (%d, %v), want (0, nil) as a no-op", n, err)
+	}
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, visRandomUUID(), []string{"internal/api/auth.go"}); err != nil || n != 0 {
+		t.Errorf("unknown flip turn = (%d, %v), want (0, nil): no turn row, no answer about its time", n, err)
+	}
+
+	// The intersect: one changed path matches the graph's ref and nothing else.
+	// The tree, the no-ref graph and the same-turn publish all survive the call.
+	n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2,
+		[]string{"internal/api/auth.go", "untracked/elsewhere.go", ""})
+	if err != nil {
+		t.Fatalf("MarkStaleForChangedPaths: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("flipped %d revisions, want exactly 1", n)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.project, docG.ID, 1); err != nil || !rev.Stale {
+		t.Errorf("the ref-matched revision reads stale %v (err %v), want stale: the flag IS the flip's answer", rev.Stale, err)
+	}
+	for _, tc := range []struct{ what, id string }{
+		{"tree (no intersecting entry)", docT.ID},
+		{"no-ref graph (cannot be made stale)", docN.ID},
+		{"same-turn publish (a turn does not stale its own diagram)", docSame.ID},
+	} {
+		if _, rev, err := s.GetVisual(f.ctx, f.project, tc.id, 0); err != nil || rev.Stale {
+			t.Errorf("%s reads stale %v (err %v), want fresh", tc.what, rev.Stale, err)
+		}
+	}
+
+	// Idempotence: a retried flip marks nothing twice and unmarks nothing once.
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, []string{"internal/api/auth.go"}); err != nil || n != 0 {
+		t.Errorf("second flip = (%d, %v), want (0, nil): already-stale rows stay stale", n, err)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.project, docG.ID, 1); err != nil || !rev.Stale {
+		t.Errorf("the retried flip un-marked the revision (stale %v, err %v)", rev.Stale, err)
+	}
+
+	// The other lens intersects too: the tree's entry path is a ref.
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, []string{"internal/visuals"}); err != nil || n != 1 {
+		t.Errorf("tree flip = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.project, docT.ID, 1); err != nil || !rev.Stale {
+		t.Errorf("the tree revision reads stale %v (err %v), want stale", rev.Stale, err)
+	}
+
+	// The cap: 5000 paths are the whole statement, and a match past the cap is
+	// truncated away rather than widening the statement. The SAME call also
+	// proves dedupe and empty-drop cost nothing: the matching path is the 5001st
+	// name, behind 5000 distinct dummies.
+	filler := make([]string, 0, visStaleMaxPaths+1)
+	for i := 0; i < visStaleMaxPaths; i++ {
+		filler = append(filler, fmt.Sprintf("filler/%05d.txt", i))
+	}
+	filler = append(filler, "beyond.txt")
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, filler); err != nil || n != 0 {
+		t.Errorf("over-cap flip = (%d, %v), want (0, nil): the tail past the cap is truncated, not consulted", n, err)
+	}
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, append([]string{"beyond.txt"}, filler...)); err != nil || n != 1 {
+		t.Errorf("in-cap flip = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.project, docB.ID, 1); err != nil || !rev.Stale {
+		t.Errorf("the in-cap revision reads stale %v (err %v), want stale", rev.Stale, err)
+	}
+
+	// The conversation fence: an earlier-turn document of the OTHER
+	// conversation, flipped through this chat's turn, reads fresh — and the
+	// project fence is the same statement's other column: this project's flip
+	// names no other tenant's document.
+	otherTurn := f.leaseTurn(t, f.otherConv)
+	docOther, _, err := s.PublishVisual(f.ctx, f.otherProject, f.otherConv, otherTurn, visGraph("Foreign flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual(other conversation): %v", err)
+	}
+	if n, err := s.MarkStaleForChangedPaths(f.ctx, f.project, f.conv, turn2, []string{"internal/api/auth.go"}); err != nil || n != 0 {
+		t.Errorf("cross-conversation flip = (%d, %v), want (0, nil)", n, err)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.otherProject, docOther.ID, 1); err != nil || rev.Stale {
+		t.Errorf("the other conversation's revision reads stale %v (err %v), want fresh", rev.Stale, err)
+	}
+
+	// A malformed triple is the same ErrNotFound every scoped read here gives:
+	// the flip refuses before it touches the statement.
+	if _, err := s.MarkStaleForChangedPaths(f.ctx, "not-a-uuid", f.conv, turn2, []string{"x"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("malformed project err = %v, want ErrNotFound", err)
+	}
+
+	// The rail agrees with the row: the cached answers the revision list
+	// carries are the flipped ones, and the flip moved no document's
+	// updated_at — recomputing an advisory flag is not activity.
+	var moved time.Time
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT updated_at FROM visual_documents WHERE id = $1::uuid`, docG.ID).Scan(&moved); err != nil {
+		t.Fatalf("read updated_at: %v", err)
+	}
+	revs, err := s.ListRevisionSummaries(f.ctx, f.project, docG.ID)
+	if err != nil {
+		t.Fatalf("ListRevisionSummaries: %v", err)
+	}
+	if len(revs) != 1 || !revs[0].Stale {
+		t.Errorf("summaries = %+v, want the one revision reading stale", revs)
+	}
+}

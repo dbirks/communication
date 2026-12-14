@@ -388,3 +388,25 @@ type VisualsTokens interface {
 	// fatal by ADR-0097 § 2's own rule: the token dies at lease expiry regardless.
 	RevokeVisualsToken(ctx context.Context, turnID string) error
 }
+
+// VisualStaleness is the worker's port on the ADR-0097 § 4 flip: at the end of a
+// turn that changed repository paths, the loop hands the store those paths and the
+// store marks stale every visual revision of the same conversation an earlier turn
+// published or revised that refs one of them. It is a separate port from
+// VisualsTokens on purpose: the credential is the AGENT's door into the store and
+// needs a profile opt-in, while the flip is the WORKER's own turn-end bookkeeping
+// and runs whether or not this turn held a token — a diagram an earlier turn drew
+// goes stale when a later turn moves its ground, and the later turn needs no
+// visuals profile for that to be true.
+//
+// The call is best effort by contract: the caller logs an error and the turn
+// stands (the flag is advisory, and the terminal state is already written when
+// this runs), and the store itself caps the path list, treats an empty set as a
+// no-op and repeats as no-ops.
+type VisualStaleness interface {
+	// MarkStaleForChangedPaths marks stale the earlier-turn revisions of one
+	// conversation whose refs intersect the paths `turnID` changed, and returns how
+	// many rows it flipped. projectID and conversationID travel with the claim: the
+	// flip touches no document outside that conversation in that project.
+	MarkStaleForChangedPaths(ctx context.Context, projectID, conversationID, turnID string, paths []string) (int, error)
+}

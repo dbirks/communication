@@ -284,7 +284,7 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 	// that journalled only its start line would be describing a directory as it was
 	// before anyone edited it.
 	if f := l.forgetFolder(c.ConversationID); f != nil {
-		l.folderTurnEnd(ctx, c, f)
+		l.folderTurnEnd(ctx, c, f) // the folder's staleness flip rides its own delta
 	}
 	u := l.forgetUnit(c.ConversationID)
 	if u == nil {
@@ -336,6 +336,15 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 				l.log.Warn("workspace.committed could not be journalled", slog.String("error", err.Error()))
 			}
 		}
+		// ADR-0097 § 4's staleness flip: the checkpoint's modified-path manifest
+		// is the turn's changed-path set already computed for the capture, and an
+		// uncommitted edit lives in that same manifest. Best effort, logged, never
+		// journalled: the flag is advisory, the turn's terminal row is durable,
+		// and a flip that blinks costs a marker and not the work. An `os_user`
+		// turn without a sandbox takes no flip here — capture skipped, nothing
+		// measured, and the folder arm (which does flip, from its own delta) is
+		// the shape such a turn takes when it touches files at all.
+		l.markTurnStale(cleanupCtx, c, captureChangedPaths(outcomes))
 		// ADR-0035's evidence read, the conversation path's half of it. It lands here
 		// rather than in the ACP runtime because this is the loop's turn-end hook: the
 		// turn's terminal row is already durable (so a lost audit read can cost a label

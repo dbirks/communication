@@ -83,6 +83,55 @@ const visualsTokenDir = ".communication"
 // turn into a traversal.
 var visualsTurnIDPattern = regexp.MustCompile(`^[0-9a-fA-F][0-9a-fA-F-]{4,63}$`)
 
+// visualsStaleTimeout bounds the turn-end staleness flip. It is deliberately its
+// own small budget rather than the caller's context: the flip runs after the turn's
+// terminal write, on a path a killed turn still walks (captureAndRelease's own
+// detached-context rule), and an advisory flag is worth a second or two and not one
+// millisecond more.
+const visualsStaleTimeout = 5 * time.Second
+
+// markTurnStale is the ADR-0097 § 4 flip: it hands the VisualStaleness port the
+// paths this turn changed, and the store marks stale the conversation's visual
+// revisions an earlier turn drew over them. Best effort is the whole contract —
+// the turn's terminal state is already written when this runs, so an error costs
+// the flag and not the turn, is logged, and is never journalled (the flip is
+// bookkeeping about a diagram, not a fact a transcript promised a reader). An
+// unwired port or an empty change set is the silent no-op it must be.
+func (l *TurnLoop) markTurnStale(ctx context.Context, c Claim, paths []string) {
+	if l.visuals.Staleness == nil || len(paths) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), visualsStaleTimeout)
+	defer cancel()
+	n, err := l.visuals.Staleness.MarkStaleForChangedPaths(ctx, c.ProjectID, c.ConversationID, c.TurnID, paths)
+	if err != nil {
+		l.log.Warn("visual staleness flip failed; the flag is advisory and the turn stands",
+			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
+		return
+	}
+	if n > 0 {
+		l.log.Info("visual revisions marked stale by the turn's changes",
+			slog.String("turn_id", c.TurnID), slog.Int("revisions", n))
+	}
+}
+
+// captureChangedPaths flattens the capture outcomes' manifests into the one
+// changed-path set ADR-0097 § 4's flip consumes. The manifest is the name list the
+// checkpoint artifact already carries (`modified_paths`, ADR-0017 D8's capture-only
+// read): dirty paths, untracked additions, deletions, and — via `status`' rename
+// entry — the new side of a moved file, which is the side the tree now names. The
+// old side of a rename reaches the flip whenever the agent's move still shows as a
+// deletion plus an addition; a fully-staged rename is one row of porcelain and one
+// path here, exactly as it is one path in the checkpoint the same capture publishes
+// — the two consumers of this set cannot disagree because they read the same one.
+func captureChangedPaths(outcomes []CaptureOutcome) []string {
+	var out []string
+	for _, res := range outcomes {
+		out = append(out, res.Manifest...)
+	}
+	return out
+}
+
 // ErrVisualsMintRefused is the port's typed "this turn gets no token": the
 // stamped profile's visuals flag is off, the turn is not a live-leased turn of
 // that conversation, the conversation is archived, or the owner lost the project.
@@ -120,6 +169,14 @@ type VisualsConfig struct {
 	// RenewInterval, because the extension is meant to ride the lease, not to
 	// outpace it.
 	Heartbeat time.Duration
+	// Staleness is the ADR-0097 § 4 flip — the turn-end call that marks this
+	// conversation's earlier-turn visual revisions stale when this turn changed a
+	// path they ref. It is deliberately NOT part of `enabled()`: the credential is
+	// the agent's door and gated by the profile flag, the flip is the worker's own
+	// bookkeeping and runs for every turn that changed paths, visual tool wired or
+	// not. nil means this worker never writes the flag — every read then serves
+	// whatever the store already holds.
+	Staleness VisualStaleness
 }
 
 // enabled reports whether the wiring can serve visuals at all. A URL with no

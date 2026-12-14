@@ -354,7 +354,7 @@ The document row is the identity and the head pointer; a revision row is the fac
   inside an event frame. No `visual.deleted`: documents and their revisions are kept with the
   conversation and removed only with it.
 
-### 4. V-D3 — Two lenses, staleness on read, no background refresh
+### 4. V-D3 — Two lenses, staleness flipped at turn end and served on read, no background refresh
 
 - **First lenses: `graph` and `tree`**, nothing else
   (`docs/goals/local-first-and-visuals.md` V-D3; `internal/visuals/doc.go:32-35`). The graph covers
@@ -364,13 +364,22 @@ The document row is the identity and the head pointer; a revision row is the fac
   until a real chat asks for one — adding a lens is additive (`schema` stays `visual-doc/v1`; a
   state-changing edit to the grammar is a new schema value and a superseding ADR).
 - **A revision is `stale` when a later turn in the same conversation changed a path it refs.**
-  Computed **on demand** when a document is read: for each ref path in the requested revision, look
-  for a turn of the same conversation created after it whose capture manifest names that path
-  (manifests already exist per repository turn,
-  `migrations/00004:224-227` written via `internal/store/postgres/unit_artifacts.go:133-140`); any
-  hit marks the revision `stale = true`. Reading never returns a silent "the world moved" claim
-  beyond the flag, and a revision whose refs are empty cannot be stale. The `stale` column caches
-  the last computed answer and is refreshed on read; it is advisory, not enforced.
+  Computed **at the end of the changing turn, not on read**: when a conversation turn finishes,
+  the worker already holds the set of repository-relative paths it changed — the folder arm's
+  dirty-state delta between the turn's two `LocalFolderState` readings (ADR-0096 § 3.4), and the
+  git arm's checkpoint manifest (`modified_paths`, `migrations/00004:224-227` written via
+  `internal/store/postgres/unit_artifacts.go:133-140`). It hands that set to
+  `VisualStore.MarkStaleForChangedPaths`, which in ONE statement marks `stale = true` every
+  revision of that conversation whose body was published or revised by an EARLIER turn of the
+  same conversation and whose refs — `graph.nodes[].refs[].path` and `tree.entries[].path`, the
+  two places the grammar can name a path; edges carry none — intersect it. A revision whose refs
+  are empty therefore cannot be stale, an already-stale row stays stale, the path list is capped
+  at 5000, and the flip is best effort: it is logged on failure, never journalled, and can cost
+  the turn nothing. Reads answer from the stored flag; the routes never recompute it. The flag is
+  advisory, not enforced: a flipped revision keeps its exact body forever, and the flip's honesty
+  is the capture manifest's own honesty — a path already dirty at turn start, or a fully-staged
+  rename's source, is under the folder status reading's limits and can go unmarked (advisory means
+  under-claiming, never over-claiming).
 - **No background refresh, no crawler, no periodic model job.** Nothing in this ADR starts a timer,
   spawns an agent, or fetches a repository. An agent updates a document by publishing a new revision
   during its own turn (that is what the tool is for); a reader asks for freshness by reading. This
@@ -397,13 +406,18 @@ The document row is the identity and the head pointer; a revision row is the fac
 - The `stale` flag is computed, so a document that refs paths touched by a *different* conversation
   is not stale — staleness is per-conversation, matching "what this chat's later work moved".
   Cross-chat staleness is a later question with the evidence registry (open question, below).
-  **DEFERRED as shipped, and the deferral is recorded where a reader meets the field**
-  (`api/openapi.yaml`, `VisualRevision.stale`, and `MarkStale`'s own comment): nothing calls
-  `MarkStale` yet, because the computation needs a turn's changed-path manifest beside it. Every row
-  therefore reads `stale: false`, the write path is tested and has no caller, and § 4's flip and
-  Verification item 1's proof below are *specified, not observed*. A reader must not be shown a
-  computed flag until something computes it, which is why the column ships advisory rather than
-  authoritative.
+  **The flip shipped.** The worker calls `VisualStore.MarkStaleForChangedPaths` at the end of every
+  turn whose changes it measured — the folder arm from its dirty-state delta
+  (`internal/worker/localfolder.go`, `folderDirtyDelta`), the git arm from the capture's checkpoint
+  manifests (`internal/worker/turnloop_units.go`, `captureChangedPaths`) — and the API read serves
+  the stored flag unchanged. The store's tests
+  (`internal/store/postgres/visuals_test.go`, `TestVisualMarkStaleForChangedPaths`) prove the
+  intersect, the same-turn and other-conversation fences, the no-refs case and the idempotence;
+  the worker's tests (`internal/worker/visuals_stale_internal_test.go`) prove both arms hand the
+  port the paths at turn end. What remains unproven is the ADR's own Verification item 1 — a real
+  chat whose later turn edits a ref'd file, the `stale` marker observed in the UI at 1280 and 390
+  — which is an acceptance run, not a deferral: the flag is computed, and a reader is never shown
+  one that nothing computes.
 - Reader ergonomics land in V2 (the "Shows" rail, revision switcher, accessible list fallback,
   1280/390). This ADR commits to the shape they consume: the browser read route of § 2 returns the
   head revision by default, with its `stale` flag, its `revision`, and the ordered list of revisions
