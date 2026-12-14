@@ -838,6 +838,22 @@ func (s *UnitService) folderLaunchEnv(ctx context.Context, launcher acp.Launcher
 	if err != nil {
 		return nil, err
 	}
+	// ADR-0040/ADR-0059's credential channel, same as unit.go's unsandboxed
+	// `os_user` arm (Verify → plainPlanWithEnv): the launcher's per-turn OAuth
+	// token and API key are read from the operator's files at launch and joined
+	// to the CHILD'S environment after LaunchEnv, never argv, never the
+	// agent-home models.json (which references the key by $-interpolation only).
+	// Without this the folder arm launches pi with no OPENAI_API_KEY at all and
+	// the adapter refuses session/new as "not signed in" — the failure ADR-0096
+	// verification item 2 hit on the first real run.
+	tokenKV, err := launcher.OAuthTokenKV()
+	if err != nil {
+		return nil, err
+	}
+	apiKeyKV, err := launcher.ApiKeyKV()
+	if err != nil {
+		return nil, err
+	}
 	extra := append([]string{}, req.ExtraEnv...)
 	extra = append(extra, "COMMUNICATION_CONVERSATION_ID="+req.ConversationID)
 	if req.TurnID != "" {
@@ -845,7 +861,7 @@ func (s *UnitService) folderLaunchEnv(ctx context.Context, launcher acp.Launcher
 	}
 	// Deliberately no COMMUNICATION_WORKSPACE_ID: an in-place turn has no workspace
 	// row, and a variable naming one would identify a record that does not exist.
-	return acp.LaunchEnv(acp.EnvRequest{
+	env, err := acp.LaunchEnv(acp.EnvRequest{
 		Home:    scratch,
 		Scratch: scratch,
 		// The operator's home, exactly as unit.go's unsandboxed arm passes it: this is
@@ -859,6 +875,16 @@ func (s *UnitService) folderLaunchEnv(ctx context.Context, launcher acp.Launcher
 		Auth:        auth,
 		Extra:       extra,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if tokenKV != "" {
+		env = append(env, tokenKV)
+	}
+	if apiKeyKV != "" {
+		env = append(env, apiKeyKV)
+	}
+	return env, nil
 }
 
 // readFolderState records a folder and never fails a turn with it. A turn whose state

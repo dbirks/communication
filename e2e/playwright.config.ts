@@ -8,6 +8,12 @@ import { BASE_URL } from "./tests/env.js";
 
 export default defineConfig({
   testDir: "./tests",
+  // ADR-0096's local-profile suite is NOT a CI suite: it needs a release-built
+  // binary, a private fresh HOME, the pi + pi-acp pair on PATH, a model
+  // credential file and outbound network for the PostgreSQL bundle download.
+  // It is run by `e2e/playwright.local.config.ts`, which no workflow invokes;
+  // the ADR's Verification section records the observed run instead.
+  testIgnore: /local-profile\.spec\.ts/,
   // The stack is shared mutable state (one Postgres, restarts in-flight):
   // run the serial journey as one chain, one worker, no retries — a retry
   // would replay against the state the earlier attempts mutated.

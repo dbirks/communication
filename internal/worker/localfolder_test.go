@@ -709,6 +709,60 @@ func TestPrepareLocalFolderPlansTheFolderItself(t *testing.T) {
 	assertReadOnly(t, rec, dir)
 }
 
+// TestPrepareLocalFolderDeliversTheLauncherApiKey is ADR-0096 verification item 2's
+// credential arm: an in-place pi turn must reach session/new SIGNED IN. The unit
+// arm's unsandboxed `os_user` path delivers the launcher's per-turn OAuth token and
+// API key through the child's environment (ADR-0040's channel); the folder arm is
+// the same launch with a different cwd, so it must carry the same two entries.
+// The first real end-to-end run (ADR-0096 verification, Linux, 2026-12-14) failed
+// here with "launcher \"pi\" is not signed in on this worker" — the plan's env had
+// no OPENAI_API_KEY at all. The key VALUE is asserted in the environment and
+// nowhere else: never argv, never a file under the operator's home or the folder.
+func TestPrepareLocalFolderDeliversTheLauncherApiKey(t *testing.T) {
+	const keyValue = "sk-folder-turn-key-never-argv"
+	keyFile := filepath.Join(t.TempDir(), "llm-api-key")
+	if err := os.WriteFile(keyFile, []byte(keyValue+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// pi's launcher entry names the file variable; the value arrives as
+	// OPENAI_API_KEY in the child (internal/agent/acp/launchers.go).
+	t.Setenv("COMMUNICATION_PI_API_KEY_FILE", keyFile)
+
+	rec := &recordingGitRunner{answers: func(argv []string) (string, error) { return "", errors.New("not a git repository") }}
+	svc, dir := folderService(t, rec)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run, err := svc.PrepareLocalFolder(context.Background(), folderRequest(dir, osUserUUID("api-key")))
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if got := envValue(run.Plan.Env, "OPENAI_API_KEY"); got != keyValue {
+		t.Errorf("OPENAI_API_KEY = %q, want the operator file's value: pi would refuse session/new (ADR-0096 § 2.1, ADR-0040)", got)
+	}
+	// The value never touches argv — the audit journal records argv verbatim.
+	argvs, _ := rec.log()
+	for _, argv := range argvs {
+		for _, a := range argv {
+			if strings.Contains(a, keyValue) {
+				t.Errorf("the key value reached git argv: %v", argv)
+			}
+		}
+	}
+	// And never a file in the folder or the operator's home.
+	for _, root := range []string{dir, svc.LocalOsUserHome} {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			if raw, readErr := os.ReadFile(p); readErr == nil && strings.Contains(string(raw), keyValue) {
+				t.Errorf("the key value was written to %s", p)
+			}
+			return nil
+		})
+	}
+}
+
 // TestPrepareLocalFolderClaimsNoWorkspace is the difference between this arm and a
 // unit: the topology store is the one that would record a claimed workspace, and it
 // records nothing at all. A `local_folder` turn has no row in `workspaces`, no

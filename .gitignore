@@ -29,6 +29,8 @@ __pycache__/
 # Playwright E2E evidence output (e2e/): HTML reports, traces, screenshots
 playwright-report/
 test-results/
+# Same, from the opt-in local-profile project (e2e/playwright.local.config.ts).
+test-results-local/
 
 # Emulator pass output (e2e/emulator): screenshots, results.json, reports
 e2e/emulator/out/

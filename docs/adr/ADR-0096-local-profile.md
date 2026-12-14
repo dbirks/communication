@@ -266,14 +266,103 @@ Negative / accepted:
 Per the goal document, "Done when" item 1 — on Linux, with a **fresh HOME** and **no Postgres, Docker or
 nono installed**, from a **release-built** binary:
 
-1. `communication local <dir1> <dir2>` starts, opens the paired browser UI on loopback, and lists
+<!-- Verification items 1–5 observed on Linux (Arch x86_64, go1.27.5), 2026-12-14, from a
+     `go build ./cmd/communication` binary under a fresh HOME with pi-acp@0.0.34 installed into a
+     scratch npm prefix (a host tool, not a repo dependency) and the user's existing `pi` 1.7.0 on
+     PATH. Literal evidence lines below; screenshots, the terminal transcript and the before/after
+     `cat notes.md` are under ~/.cache/pi-orch/communication/evidence/local-first/. The suite that
+     re-encodes 1–4 is `e2e/tests/local-profile.spec.ts` behind
+     `e2e/playwright.local.config.ts` (CI never collects it: `e2e/playwright.config.ts` carries
+     `testIgnore: /local-profile\.spec\.ts/`), gated on COMMUNICATION_E2E_LOCAL=1; observed run:
+     "4 passed (1.2m)". Two product facts learned by running it, recorded in
+     docs/compatibility/LOCAL-PROFILE.md. -->
+
+1. [x] `communication local <dir1> <dir2>` starts, opens the paired browser UI on loopback, and lists
    discovered agents with truthful states.
-2. A Pi chat in `<dir1>`, marked "Runs as your OS user", completes a real turn that edits a file in place.
-3. Restart keeps the conversation history (the data dir survived, migrations did not re-run from zero).
-4. Ctrl-C leaves **no child process and no PostgreSQL process behind** (checked by pid scan after exit).
-5. `darwin/arm64` builds.
+
+   ```
+   Folder ready: dir1 (/tmp/claude-1000/s/219060730565/scratchpad/b5-run/dir1)
+   Folder ready: dir2 (/tmp/claude-1000/s/219060730565/scratchpad/b5-run/dir2)
+   Communication is running at http://127.0.0.1:45231
+   Sign in: http://127.0.0.1:45231/auth/local?secret=<redacted, one-use>
+   Data: /home/david/.cache/pi-orch/communication/scratch/b5-data
+   ```
+
+   Home's "Agents on this computer" card versus `communication doctor --agents --json` under the same
+   fresh HOME: claude `not_installed` / codex `found` (0.172.0, "Installed, adapter missing") / pi
+   `acp_ok` (`pi-acp 0.0.34`, "Installed, sign-in unknown") — every row agrees. Repositories lists both
+   folders bound in place with `execution_policy: os_user` (screenshots 03–05, 08–10).
+
+2. [x] A Pi chat in `<dir1>`, marked "Runs as your OS user", completes a real turn that edits a file in place.
+
+   Run against `<dir2>` (a plain folder with `notes.md`), the folder the ADR item means by "an in-place
+   folder"; the chat was created through the API with the browser's session, on the profile
+   `POST /api/v1/agent-profiles {"name":"Runs as your OS user","launcher_id":"pi"}` →
+   `201 {permission_mode: "os_user"}` (the local deployment resolves the pair; pi never asks).
+
+   ```
+   --- notes.md BEFORE ---            --- notes.md AFTER (turn 1) ---
+   # Notes                            # Notes
+   this is dir2 notes                 this is dir2 notes
+                                      edited by pi
+   ```
+
+   Transcript (SSE replay, `GET /api/v1/conversations/{id}/events`):
+
+   ```
+   event: conversation.notice  {"kind":"execution_policy","text":"Runs as your OS user — no sandbox. Edits go straight into /tmp/…/b5-run/dir2."}
+   event: conversation.notice  {"kind":"workspace","text":"local folder /tmp/…/b5-run/dir2: not a git repository, so nothing here is tracked: no checkpoint, no rollback"}
+   event: conversation.message.agent {"text":"Done — `edited by pi` has been appended to the end of notes.md."}
+   event: conversation.turn.completed {"stop_reason":"end_turn","worker_id":"01a27588-88ad-7caf-9972-434604f3dded"}
+   ```
+
+   Follow-up turn in the same live chat: prompt "What is the last line of notes.md right now?" →
+   agent answer `edited by pi`, `stop_reason: end_turn`.
+
+3. [x] Restart keeps the conversation history (the data dir survived, migrations did not re-run from zero).
+
+   ```
+   READY after ~10s (warm)      # second start, same --data-dir, folders reused: still two "Folder ready" lines
+   {"msg":"schema current","schema_version":47}   # warm: not re-initdb'd, not re-migrated from zero
+   conversations after restart: 3
+    - 01a2758f-d121-70f0-af9d-021b40beb7bc | Edit notes.md | status idle
+   turn.completed count after restart: 2      # both turns replayed from the durable log
+   os_user notice count: 2
+   ```
+
+4. [x] Ctrl-C leaves **no child process and no PostgreSQL process behind** (checked by pid scan after exit).
+
+   Children of the run before `kill -INT`: `1630325 …/communication/pg/v2.0.1-embedded-postgres_linux_amd64
+   __supervise`, `1633750 node …/pi-acp` (plus its `postgres -D …/b5-data/pg/data -p 37113` grandchild).
+
+   ```
+   PROCESS GONE                    # exit within 4s of SIGINT
+   pgrep -f "b5-data/pg|b5-home/.cache/communication/pg" → NONE — no embedded PostgreSQL left
+   pgrep -f "b5-tools/node_modules/.bin/pi-acp"           → NONE — no pi-acp left
+   pgrep -f "pi --mode rpc"                               → NONE — no pi rpc child
+   1630325 gone
+   1633750 gone
+   {"msg":"worker offline","worker":"local"}
+   ```
+
+   One WARN in the same shutdown is not an orphan but is recorded honestly: the in-place turn's scratch
+   tree removal raced a `node-compile-cache` directory (`unlinkat …/work/scratch/tmp/node-compile-cache/
+   v26.13.1-x64-…: directory not empty`). No process survives; the tree can survive one Ctrl-C.
+
+5. [x] `darwin/arm64` builds.
+
+   ```
+   $ GOOS=darwin GOARCH=arm64 go build ./cmd/communication
+   $ file communication
+   communication: Mach-O 64-bit arm64 executable, flags:<|DYLDLINK|PIE>
+   ```
 
 Additional rows that must be observed, not assumed, before this ADR can be called implemented:
+
+> Cold/warm timings, the observed `os_user` enforcement rows and the pi launcher row are in
+> `docs/compatibility/LOCAL-PROFILE.md` (measured on Arch x86_64, 2026-12-14: cold 28 s including
+> the bundle download and `initdb`, warm 1–10 s, SIGINT gone in under 4 s with no postmaster or
+> adapter surviving; `schema_version 47`, not the 42 this section names).
 
 - Cold start on a fresh HOME (download + initdb) and warm restart timings recorded in
   `docs/compatibility/` with the machine and date; no PASS prefilled.
