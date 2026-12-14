@@ -193,6 +193,9 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
       "an implied directory says it is implied",
     ).toBeVisible();
     await expectNoSidewaysScroll(page);
+    // Close it: an open document stays open across a resize (and becomes the phone
+    // dialog), so the phone leg starts from the list.
+    await page.getByTestId("thread-visual-close").click();
 
     // ---- phone: the document is a dialog, and Escape gives the list back
     await page.setViewportSize({ width: 390, height: 844 });
