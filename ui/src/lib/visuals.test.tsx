@@ -59,7 +59,7 @@ import {
   TREE_ID,
   visualRead,
   visualsList,
-} from "../../../e2e/emulator/fixtures-visuals";
+} from "../components/visuals/wireFixtures";
 import { graphFlowDoc } from "../components/visuals/fixtures";
 
 /** The validator's own graph document, as the wire sends it. */
