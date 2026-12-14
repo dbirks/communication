@@ -509,12 +509,16 @@ func TestLocalEnvIsTheTable(t *testing.T) {
 		"COMMUNICATION_SANDBOX_SELFTEST_DIR": filepath.Join(layout.Root, "sandbox-selftest"),
 		"COMMUNICATION_ALLOW_FILE_GIT_URLS":  "true",
 		"COMMUNICATION_WORKER_NAME":          "local",
-		"COMMUNICATION_AGENT_GIT_NAME":       "Ada",
-		"COMMUNICATION_AGENT_GIT_EMAIL":      "ada@example",
-		"COMMUNICATION_RATE_AUTH_PER_MIN":    "0",
-		"COMMUNICATION_RATE_AUTH_BURST":      "0",
-		"COMMUNICATION_WORKER_HEARTBEAT":     "10s",
-		"COMMUNICATION_WORKER_CAPACITY":      "1",
+		// ADR-0097 § 2 with ADR-0096's "local seeds visuals on": the embedded
+		// worker only delivers the tool when this names serve, so the local
+		// profile must set it (loopback, the same server as the public URL).
+		"COMMUNICATION_VISUALS_URL":       "http://127.0.0.1:8080",
+		"COMMUNICATION_AGENT_GIT_NAME":    "Ada",
+		"COMMUNICATION_AGENT_GIT_EMAIL":   "ada@example",
+		"COMMUNICATION_RATE_AUTH_PER_MIN": "0",
+		"COMMUNICATION_RATE_AUTH_BURST":   "0",
+		"COMMUNICATION_WORKER_HEARTBEAT":  "10s",
+		"COMMUNICATION_WORKER_CAPACITY":   "1",
 	}
 	for name, value := range want {
 		if got := set[name]; got != value {

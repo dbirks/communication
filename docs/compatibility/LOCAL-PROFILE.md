@@ -108,3 +108,27 @@ Home's "Agents on this computer" card was compared row-for-row against the same
 `doctor --agents --json` under the same HOME: claude `not_installed`, codex
 `found` + adapter missing (0.172.0), pi `acp_ok`. Truthful, so the ADR's item 1
 is observed rather than asserted.
+
+## Agent visuals (ADR-0097 § 2/§ 4) under the local profile
+
+Observed 2026-12-14 on the same host and launcher shape as above (fresh HOME,
+pi-acp 0.0.34, host pi 1.7.0, model key by 0600 file path, binary built from
+HEAD 17dc266 + the localEnv fix named below). Launcher script
+`~/.cache/pi-orch/communication/evidence/local-first/19-run-local-script.sh`;
+evidence `20…28` in the same directory. The built binary was symlinked into a
+scratch bin dir **first** on the run's `PATH` as `communication`, which is what
+put the visuals CLI in the agent's hands.
+
+| Row | Observed |
+| --- | --- |
+| Profiles opt-in surface | Migration seeds exactly two profiles (Claude Code, Codex) and `seedLocalVisuals` flips both — a Pi chat needs a person-created profile: `POST /api/v1/agent-profiles {"name":"Pi (local)","launcher_id":"pi","visuals_enabled":true}` → `201 … "visuals_enabled":true`; editor toggle `switch "Can show diagrams" [checked]`, table tag `status "Can publish diagrams and file trees into the chat (Shows)"` |
+| First run refused, honestly | Before the fix below, every `communication visuals publish` in a real turn failed and the agent told the truth ("No turn-scoped token file exists … no token mint" in its own transcript). The worker's `startVisualsTurn` had never minted: `localEnv` set no `COMMUNICATION_VISUALS_URL` for the in-process worker, so `VisualsConfig.enabled()` answered off and the profile flag seeded on meant nothing on this mode — the ADR's "local opts in" promise was half-wired |
+| The fix | `cmd/communication/local.go` `localEnv` now sets `COMMUNICATION_VISUALS_URL` to the run's loopback public URL (the same server the browser uses); pinned by an added row in `TestLocalEnvIsTheTable`. After rebuild: `visuals_tokens` count 1 per live turn, and the CLI works |
+| Turn 1 — publish (real Pi, folder = git repo seeded from internal/visuals) | Agent ran `communication visuals help`, `communication visuals publish --file graph.json` then `--file tree.json`; reply carried both ids: graph `01a27654-f79a-…` (revision 1, node `schema-lint` + edge `tests-schema-lint` state proposed), tree `01a27654-fc64-…` (entries validate.go/doc.go state added, relative-path refs). Shows section listed both (`20-visuals-list-1280.png`); graph drawn with the dashed proposed edge at 1280 (`21`) and in the phone dialog at 390 (`22`); tree with ADDED chips at 1280 (`23`) and 390 (`24`) |
+| Turn 2 — revise | Agent ran `communication visuals get <id> > rev1.json`, edited, `communication visuals revise <id> --base 1 --file graph2.json` → `revised 01a27654-f79a-… revision 2`, exit 0; viewer header `Revision 2 of 2`, switcher options `Revision 2 (head)` + `Revision 1`, selecting Revision 1 answered `Revision 1 of 2` (`25-revision-switch-1280.png`) |
+| Turn 3 — staleness | Agent added one comment line to the ref'd `validate.go`; at turn end all three revisions flipped `stale=true` in `visual_revisions`, and the UI showed the `Stale` tag on both Shows rows plus `Revision … · stale` and the footer "This view may be out of date — the agent changed files after publishing it." (`26-stale-1280.png`, `27-stale-390.png`) |
+| Ctrl-C | SIGINT → exit path clean: `Sign in` process gone within seconds, port free, no postgres/pi-acp/`pi --mode rpc` child left, no visuals token file left under the agent HOME (the turn's file is removed with the turn; `find <data-dir> -perm 0400 -name '*visuals*'` → empty at shutdown) |
+
+Not observed in this pass, still open for this ADR's item 1: the Production arm
+(Claude Code / Codex via MCP), and the renderer's `<img onerror=…>` literal-text
+probe (covered by unit tests only so far).

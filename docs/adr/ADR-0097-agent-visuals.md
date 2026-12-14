@@ -463,6 +463,23 @@ Nothing here is Accepted until these are observed (goal
    shows both documents, their revision lists and a `stale` marker after a later turn edits a ref'd
    file. Screenshots at 1280 and 390. Typed JSON is the only thing the renderer accepts (a probe
    posts a body with an `<img onerror=…>` string in a label and confirms it renders as literal text).
+   *Local half observed 2026-12-14* (Pi via the CLI under `communication local`; the Production
+   arm and the `<img onerror=…>` probe remain open): real Pi chat in a git folder, one turn
+   published a `graph` with a dashed `proposed` edge and a `tree` with `added` entries — CLI
+   lines `communication visuals publish --file graph.json` and `--file tree.json` (both
+   `STATUS: COMPLETED`; the agent's reply carried the ids — graph `01a27654-f79a-… revision 1`,
+   tree `01a27654-fc64-… revision 1`, matching the two rows and head revisions the API and UI
+   showed); a revise turn ran
+   `communication visuals revise 01a27654-f79a-… --base 1 --file graph2.json` →
+   `revised 01a27654-f79a-… revision 2` and the viewer answered `Revision 2 of 2` with
+   `Revision 1` reachable in the switcher; a later turn edited the ref'd `validate.go` and every
+   earlier revision flipped `stale=true` with the `Stale` tag and "This view may be out of date —
+   the agent changed files after publishing it." on screen. Screenshots 20–27 and the full
+   transcript 28 in `~/.cache/pi-orch/communication/evidence/local-first/`; observed rows in
+   `docs/compatibility/LOCAL-PROFILE.md` ("Agent visuals"). The run also found and fixed the
+   wiring this item tests: `communication local` seeded the profile flags but never handed the
+   embedded worker a `COMMUNICATION_VISUALS_URL`, so the tool was off on the mode that promises
+   it on — `localEnv` now sets it, pinned by `TestLocalEnvIsTheTable`.
 2. **Unit + property/fuzz:** `visuals.Parse` refuses unknown fields, dangling edges, over-cap
    documents, absolute/`..`/NUL paths, and every state spelling; a fuzz corpus over generated
    bodies finds no panic and no accepted non-conforming document; CAS semantics proven by a

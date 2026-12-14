@@ -1047,8 +1047,15 @@ func localEnv(layout local.Layout, databaseURL, publicURL string, apiPort int, g
 		"COMMUNICATION_SANDBOX_SELFTEST_DIR": filepath.Join(layout.Root, "sandbox-selftest"),
 		"COMMUNICATION_ALLOW_FILE_GIT_URLS":  "true",
 		"COMMUNICATION_WORKER_NAME":          localWorkerName,
-		"COMMUNICATION_AGENT_GIT_NAME":       git.name,
-		"COMMUNICATION_AGENT_GIT_EMAIL":      git.email,
+		// ADR-0097 § 2: the in-process worker reaches serve over loopback, so the
+		// local profile names that address the moment it applies its own
+		// environment. Without it the embedded worker's visuals wiring reads an
+		// empty URL and answers "off" — the tool the local profile seeds on for
+		// every profile would silently never be delivered. Same value as the
+		// public URL: on this machine they are the same server.
+		"COMMUNICATION_VISUALS_URL":     publicURL,
+		"COMMUNICATION_AGENT_GIT_NAME":  git.name,
+		"COMMUNICATION_AGENT_GIT_EMAIL": git.email,
 		// One browser drives many SSE streams from one IP and one principal;
 		// the lab sets the same family to 0 for the same reason.
 		"COMMUNICATION_RATE_AUTH_PER_MIN":      "0",
