@@ -375,6 +375,13 @@ function boxHits(a: AnchorBox, b: AnchorBox): boolean {
  * draw the label pill there instead of the raw path midpoint, which in the
  * dense top-to-bottom cut can sit on a neighbour scope's box (label∩node in
  * `.canvas-check.mjs`). `null` (the common case) keeps the raw midpoint.
+ * `fallbackSeat` is the centre of the box the canvas paints when this returns
+ * `null` on an EDITABLE canvas (`edges.tsx`'s `nearEdge` beside-the-"+" seat);
+ * a null then means "that seat is clear too", not just "the midpoint is". The
+ * two differ by the whole pill width sideways, and an under-checked fallback
+ * was rcn-1j's `approved` pill printed over its step card (emulator issue
+ * #837). Pass `null` where the canvas centres the label on the line itself
+ * (read-only: no "+" draws, `labelAnchor ?? mid` is what paints).
  * The canvas builds its edge render-data field by field and does not forward
  * this, so `toFlow` also publishes it in a module registry keyed by edge id
  * (the same pattern as the anchor registry) that the edge bodies read via
@@ -387,6 +394,7 @@ export function clearLabelAnchor(
   boxes: AnchorBox[],
   direction: "LR" | "TB" = "TB",
   axis: EdgeAxis | "auto" = "auto",
+  fallbackSeat: { x: number; y: number } | null = null,
 ): { x: number; y: number } | null {
   const size = labelBoxSize(label);
   // Every box counts, the edge's own endpoints included: the pill is opaque
@@ -434,7 +442,11 @@ export function clearLabelAnchor(
         };
   const routed = routeEdge(source, target, a);
   const pathLabel = { x: routed.x, y: routed.y };
-  if (clears(pathLabel)) return null;
+  // Null answers "stay where the renderer would put the pill anyway" — safe
+  // only when BOTH the centred path point and the seat a null falls back to
+  // clear. The path point first: when even that one is covered the slide/spiral
+  // below must move the pill, seat or no seat.
+  if (clears(pathLabel) && (fallbackSeat === null || clears(fallbackSeat))) return null;
   // Slide along the endpoint line, closest-to-path-point first: the pill
   // follows the edge it labels instead of jumping to a perpendicular spot.
   for (const k of [0.25, -0.25, 0.125, -0.125, 0.375, -0.375, 0.5, -0.5, 0.75, -0.75]) {
@@ -807,6 +819,12 @@ export function toFlow(
       // along the line.
       const mid = routeEdge(sourceBox, targetBox, axis);
       const seat = EDGE_ADD_LABEL_OFFSET_PX + size.width / 2;
+      // The clear-test for the box the interactive fallback ACTUALLY paints:
+      // `edges.tsx`'s `nearEdge(false, 0)` anchors the pill's NEAR edge at the
+      // offset (left: +26, no translate), so its box starts at `mid + offset`
+      // and runs `size.width` out — centring that band is the exact centre the
+      // clearance tests take.
+      const nearEdgeCenter = { x: mid.x + EDGE_ADD_LABEL_OFFSET_PX + size.width / 2, y: mid.y };
       // A read-only canvas draws no "+", so nothing owns the midpoint and the
       // label keeps its seat centred on the line.
       const beside =
@@ -816,8 +834,34 @@ export function toFlow(
               { x: mid.x + seat, y: mid.y },
               { x: mid.x - seat, y: mid.y },
             ].find(clears);
+      // The slide/spiral below used to test against `blockers`, which omits
+      // this edge's OWN "+" — sound while the label could only come from the
+      // beside seats (offset-past-the-target by construction), but once a null
+      // fallback needed the spiral too, a spiral candidate could park the pill
+      // back over its own invisible 44px target. On an editor canvas (where
+      // the "+" is drawn and the overlap checker measures it) add it back for
+      // the fallback call.
+      const ownAdd = addBoxes.get(edge.id);
+      const fallbackBoxes = ownAdd ? [...blockers, ownAdd] : blockers;
       const anchor =
-        beside ?? clearLabelAnchor(label, sourceBox, targetBox, blockers, direction, axis);
+        beside ??
+        // The interactive canvas draws a null-anchor pill via `nearEdge(false,
+        // 0)` — its NEAR edge at the offset, i.e. centred on `nearEdgeCenter`
+        // (the right-side seat above). Pass that as the seat a null may not
+        // contradict, so `clearLabelAnchor` only answers null when the box it
+        // will ACTUALLY paint is clear; an LR chain whose centred midpoint
+        // fits the rank gap but whose beside seat runs over the next card
+        // (rcn-1j's `approved` pill, emulator issue #837) then gets a real
+        // anchor instead of a fallback printed over the node.
+        clearLabelAnchor(
+          label,
+          sourceBox,
+          targetBox,
+          fallbackBoxes,
+          direction,
+          axis,
+          opts.addButtons === false ? null : nearEdgeCenter,
+        );
       if (anchor) {
         labelX = anchor.x;
         labelY = anchor.y;

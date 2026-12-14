@@ -18,6 +18,7 @@ import {
   nearestEdge,
   pointSegmentDistance,
   EDGE_ADD_TARGET_PX,
+  EDGE_ADD_LABEL_OFFSET_PX,
   labelBoxSize,
   routeEdge,
   routeLabel,
@@ -506,6 +507,88 @@ spec:
       expect([edge.labelX, edge.labelY]).toEqual([mid.x, mid.y]);
     }
   });
+
+  /**
+   * Emulator issue #837 (every Acceptance pass since 4325029): the rcn-1j
+   * screen opens the Studio on the plan-with-approval draft — an LR chain —
+   * and `publish_plan`'s guard `nodes.approve.outputs.decision == 'approved'`
+   * draws a `"approved"` pill. The centred midpoint box fit the rank gap, so
+   * `clearLabelAnchor` answered null, but the EDITOR's null fallback is
+   * `nearEdge`: the pill's NEAR edge a bare offset past the midpoint, running
+   * the whole pill width into the next card. The check measured the painted
+   * overlap (span × div.relative, 45×21px); the seat logic never looked at
+   * that box.
+   */
+  const planWithApprovalYaml = fsMod.readFileSync(
+    pathMod.resolve(process.cwd(), "src/lib/pipeline/templates/plan-with-approval.yaml.txt"),
+    "utf8",
+  );
+
+  it(
+    "clears every card and " + " box with the pill the EDITOR actually paints (issue #837)",
+    () => {
+      const parsed = parseGraph(planWithApprovalYaml);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      const flow = toFlow(
+        parsed.model,
+        parseDocument(planWithApprovalYaml).toJS(),
+        {},
+        { addButtons: true, direction: "LR", trigger: { subline: "when an issue is labeled" } },
+      );
+      const labelled = flow.edges.filter((e) => e.label !== null && e.sourceBox && e.targetBox);
+      expect(labelled.map((e) => e.label)).toContain("approved");
+      // The rcn-1j pill sits on an LR chain whose beside seats BOTH hit a card,
+      // so the null fallback — the box this regressed by — must not be taken:
+      // the edge gets a real anchor instead.
+      const guarded = labelled.find((e) => e.label === "approved")!;
+      expect(guarded.labelX, "the approved pill gets an explicit anchor").not.toBeNull();
+
+      const cards = flow.nodes.map((n) => ({
+        x: n.position.x,
+        y: n.position.y,
+        width: n.width ?? 0,
+        height: n.height ?? 0,
+      }));
+      const addBoxes = labelled.map((e) => {
+        const mid = routeEdge(e.sourceBox!, e.targetBox!, e.axis);
+        return {
+          x: mid.x - EDGE_ADD_TARGET_PX / 2,
+          y: mid.y - EDGE_ADD_TARGET_PX / 2,
+          width: EDGE_ADD_TARGET_PX,
+          height: EDGE_ADD_TARGET_PX,
+        };
+      });
+      for (const edge of labelled) {
+        const mid = routeEdge(edge.sourceBox!, edge.targetBox!, edge.axis);
+        const size = labelBoxSize(String(edge.label));
+        // The box the renderer draws: centred on an explicit anchor, else the
+        // `nearEdge(false, 0)` fallback — NEAR edge at the offset, not centred.
+        const pill =
+          edge.labelX !== null && edge.labelY !== null
+            ? {
+                x: edge.labelX - size.width / 2,
+                y: edge.labelY - size.height / 2,
+                width: size.width,
+                height: size.height,
+              }
+            : {
+                x: mid.x + EDGE_ADD_LABEL_OFFSET_PX,
+                y: mid.y - size.height / 2,
+                width: size.width,
+                height: size.height,
+              };
+        for (const box of [...cards, ...addBoxes]) {
+          const dx = Math.min(pill.x + pill.width, box.x + box.width) - Math.max(pill.x, box.x);
+          const dy = Math.min(pill.y + pill.height, box.y + box.height) - Math.max(pill.y, box.y);
+          expect(
+            dx > 0 && dy > 0,
+            `label "${String(edge.label)}" overlaps a box by ${dx.toFixed(1)}x${dy.toFixed(1)}px`,
+          ).toBe(false);
+        }
+      }
+    },
+  );
 });
 
 describe("clearLabelAnchor", () => {
@@ -542,6 +625,26 @@ describe("clearLabelAnchor", () => {
   it("falls back to the path midpoint when no candidate clears", () => {
     const wall = { x: -500, y: -500, width: 1500, height: 1500 };
     expect(clearLabelAnchor("verified", src, dst, [src, dst, wall])).toBeNull();
+  });
+
+  it("keeps null only when the interactive fallback seat clears too", () => {
+    // Issue #837 geometry: a horizontal edge whose CENTRED pill fits the gap
+    // (midpoint clear) but whose editor fallback — the pill's NEAR edge at the
+    // offset — runs over a box. A null here is a licence to print over that
+    // box, so the seat must move instead.
+    const srcH = { x: 0, y: 0, width: 100, height: 60 };
+    const dstH = { x: 200, y: 0, width: 100, height: 60 }; // 100px gap, pill ~80 wide
+    // Gap-centred midpoint (150, 30): the pill spans ~110..~190 — clears both
+    // boxes, so with no seat to honour the answer stays null.
+    expect(clearLabelAnchor("approved", srcH, dstH, [srcH, dstH], "LR", "h")).toBeNull();
+    // The fallback seat's NEAR edge is 150 + 26 = 176, inside the target box
+    // (200) — a null would print over it, so the seat must move.
+    expect(
+      clearLabelAnchor("approved", srcH, dstH, [srcH, dstH], "LR", "h", {
+        x: 176 + labelBoxSize("approved").width / 2,
+        y: 30,
+      }),
+    ).not.toBeNull();
   });
 
   it("publishes the shifted anchor for the renderer", () => {
