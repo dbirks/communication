@@ -1,0 +1,472 @@
+/**
+ * TreeLens — the `tree` lens of a `visual-doc/v1` document (ADR-0097 § 4): a
+ * folder view of what a change added, changed, removed or proposes.
+ *
+ * The document carries a *flat* list of paths (that is what a changeset is);
+ * this component rebuilds the nesting from them. A directory the entries only
+ * imply — `internal/visuals` names `internal` without listing it — is drawn as
+ * an `existing` folder, because the only honest reading of a file at that path
+ * is that its parent folders were already there. Such a row says `implied`, so
+ * the reader can tell a folder the agent listed from one the renderer inferred,
+ * and `treeStatesDrawn` hands `VisualView` the states the *drawing* wears, so an
+ * `existing` the document never stated is still in the legend.
+ *
+ * An entry the document *listed* always keeps its own state and note: a path
+ * listed as a file that turns out to be somebody's parent draws as a folder in
+ * the state the document gave it, and the same two entries in either order draw
+ * the same row.
+ *
+ * The rows are a plain nested list — `<ul>`/`<li>` with a real `aria-expanded`
+ * disclosure button — because that is what a collapsing listing is to an
+ * assistive technology; `role="tree"` over a flat group of non-focusable
+ * `treeitem`s that do not own their children is a tree the AT cannot walk.
+ *
+ * Rows mount with a 4px rise and a 25ms stagger, capped so the last row lands
+ * inside 600ms. Under `prefers-reduced-motion: reduce` nothing animates and no
+ * row carries the animation class — the answer comes from `matchMedia` through
+ * `useMediaQuery` (the hook `Shell` uses for the phone frame, and it subscribes,
+ * so an OS flip mid-session is felt), not from a stylesheet media query, because
+ * what mounts is a question the code answers.
+ */
+import { useMemo, useState } from "react";
+import { Button } from "../ds/Button";
+import { useMediaQuery } from "../Shell";
+import { STATE_STYLE, STATES, type EntryType, type State, type Tree } from "./types";
+
+/** The reduced-motion question, asked once for the visuals. */
+export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+/**
+ * Does this visitor ask for reduced motion? One line over `Shell`'s
+ * `useMediaQuery`, which is the point: the same hook answers the same question
+ * for the phone frame, it holds a live subscription (an OS that flips its mind
+ * mid-session is felt), and where `matchMedia` is missing — a server render, or
+ * a jsdom without it — the answer is no, because motion is the designed default
+ * and its absence is what the visitor opted out of.
+ */
+export function usePrefersReducedMotion(): boolean {
+  return useMediaQuery(REDUCED_MOTION_QUERY);
+}
+
+/** The indent one level of the tree costs, in px. */
+export const INDENT_PX = 16;
+/** The gap between two rows' reveals. */
+export const REVEAL_STAGGER_MS = 25;
+/** One revealed row's own animation. */
+export const REVEAL_MS = 180;
+/** The whole reveal never runs longer than this. */
+export const REVEAL_TOTAL_MS = 600;
+/** Where the reveal starts: a row rises 4px into place. */
+export const REVEAL_RISE_PX = 4;
+
+/** One line of the built tree. */
+export interface TreeRow {
+  /** The slash path, relative to the tree's root. */
+  path: string;
+  /** The last segment of `path` — what the row prints. */
+  name: string;
+  depth: number;
+  type: EntryType;
+  state: State;
+  note: string | null;
+  /** A folder with children that a click can hide. */
+  hasChildren: boolean;
+  /** A folder the entries implied rather than listed. */
+  implied: boolean;
+}
+
+/** A folder, listed or implied. */
+interface Folder {
+  path: string;
+  name: string;
+  depth: number;
+  state: State;
+  note: string | null;
+  /** Did an entry name this path? */
+  listed: boolean;
+  children: Map<string, Row>;
+}
+
+/** A path the document listed as a file, with nothing under it. */
+interface Leaf {
+  path: string;
+  name: string;
+  depth: number;
+  state: State;
+  note: string | null;
+  /** Always listed: a Leaf only ever comes from an entry. */
+  leaf: true;
+}
+
+type Row = Folder | Leaf;
+
+const isFolder = (row: Row): row is Folder => "children" in row;
+
+/** Folders before files, then name in code-point order — a plain `<`, not a
+ * locale collation: this is a listing of paths, and `validate.go` before
+ * `validate_test.go` is what the filesystem, `git status` and every other code
+ * listing in the app say. `Zip` therefore precedes `alpha`, as it does in `ls`. */
+function rowOrder(a: Row, b: Row): number {
+  const aFolder = isFolder(a);
+  const bFolder = isFolder(b);
+  if (aFolder !== bFolder) return aFolder ? -1 : 1;
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+/**
+ * Flatten a tree document into ordered rows, implied folders included.
+ *
+ * Sort is folders first, then by name in code-point order — the order a person
+ * reads a directory listing in, and the order `VisualList` repeats.
+ */
+export function buildTreeRows(tree: Tree): TreeRow[] {
+  const roots = new Map<string, Row>();
+
+  /** The folder at `segments`, creating any missing parent as an implied one. */
+  const folderAt = (segments: string[]): Folder => {
+    let level = roots;
+    let folder: Folder | null = null;
+    for (let index = 0; index < segments.length; index += 1) {
+      const name = segments[index] as string;
+      const found = level.get(name);
+      if (found && isFolder(found)) {
+        folder = found;
+      } else {
+        // A path can be both a listed file and somebody's parent: `docs` listed
+        // as a removed file with a note, and `docs/a.md` listed under it. It
+        // cannot be both, so it draws as the folder its children need — and it
+        // carries over what the listing said about it: the entry's own state and
+        // note, and the fact that a document stated it, which is what makes it
+        // not implied. Without carrying, the one order draws a removed claim as
+        // a fact; with it, entry order changes nothing.
+        const carried: Leaf | null = found && !isFolder(found) ? found : null;
+        folder = {
+          path: segments.slice(0, index + 1).join("/"),
+          name,
+          depth: index,
+          state: carried ? carried.state : "existing",
+          note: carried ? carried.note : null,
+          listed: carried !== null,
+          children: new Map(),
+        };
+        level.set(name, folder);
+      }
+      level = folder.children;
+    }
+    return folder as Folder;
+  };
+
+  for (const entry of tree.entries ?? []) {
+    const segments = entry.path.split("/").filter(Boolean);
+    if (segments.length === 0) continue;
+    const name = segments[segments.length - 1] as string;
+    if (entry.type === "dir") {
+      const folder = folderAt(segments);
+      folder.state = entry.state;
+      folder.note = entry.note ?? null;
+      folder.listed = true;
+      continue;
+    }
+    const level = segments.length > 1 ? folderAt(segments.slice(0, -1)).children : roots;
+    const found = level.get(name);
+    if (found && isFolder(found)) {
+      // The same claim arriving from the other side: the folder stands, and the
+      // state and note the document listed are the ones it says.
+      found.state = entry.state;
+      found.note = entry.note ?? null;
+      found.listed = true;
+    } else if (!found) {
+      level.set(name, {
+        path: segments.join("/"),
+        name,
+        depth: segments.length - 1,
+        state: entry.state,
+        note: entry.note ?? null,
+        leaf: true,
+      } satisfies Leaf);
+    }
+    // A Leaf already on the map is the same path listed twice; `Parse` refuses
+    // duplicate paths, so the word already there is the document's own.
+  }
+
+  const rows: TreeRow[] = [];
+  const walk = (level: Map<string, Row>) => {
+    for (const row of [...level.values()].sort(rowOrder)) {
+      const folder = isFolder(row);
+      rows.push({
+        path: row.path,
+        name: row.name,
+        depth: row.depth,
+        type: folder ? "dir" : "file",
+        state: row.state,
+        note: row.note,
+        hasChildren: folder && row.children.size > 0,
+        implied: folder && !row.listed,
+      });
+      if (folder) walk(row.children);
+    }
+  };
+  walk(roots);
+  return rows;
+}
+
+/** The states the document names, plus any state its implied folders are drawn
+ * in — the legend's source of truth, in `STATES` order. */
+export function treeStatesDrawn(tree: Tree): State[] {
+  const drawn = new Set<State>(tree.entries?.map((entry) => entry.state) ?? []);
+  for (const row of buildTreeRows(tree)) {
+    if (row.implied) drawn.add(row.state);
+  }
+  return STATES.filter((state) => drawn.has(state));
+}
+
+/** A row and the rows nested under it. */
+export interface TreeBranch {
+  row: TreeRow;
+  children: TreeBranch[];
+}
+
+/**
+ * The visible rows as a nesting, closed folders' subtrees left out.
+ *
+ * The drawing walks this. The words (`VisualList`) and `buildTreeRows` stay
+ * flat, because a flat path list is what the document actually is.
+ */
+export function buildTreeBranches(rows: TreeRow[], closed: ReadonlySet<string>): TreeBranch[] {
+  const roots: TreeBranch[] = [];
+  const open: { branch: TreeBranch; depth: number }[] = [];
+  for (const row of visibleRows(rows, closed)) {
+    const branch: TreeBranch = { row, children: [] };
+    while (open.length > 0 && (open[open.length - 1] as { depth: number }).depth >= row.depth) {
+      open.pop();
+    }
+    const parent = open[open.length - 1];
+    if (parent) parent.branch.children.push(branch);
+    else roots.push(branch);
+    open.push({ branch, depth: row.depth });
+  }
+  return roots;
+}
+
+/** Rows a closed folder hides: the fold itself and everything under its path. */
+export function visibleRows(rows: TreeRow[], closed: ReadonlySet<string>): TreeRow[] {
+  const shown: TreeRow[] = [];
+  let fold: string | null = null;
+  for (const row of rows) {
+    if (fold !== null) {
+      if (row.path.startsWith(`${fold}/`)) continue;
+      fold = null;
+    }
+    if (row.hasChildren && closed.has(row.path)) fold = row.path;
+    shown.push(row);
+  }
+  return shown;
+}
+
+export interface TreeLensProps {
+  tree: Tree;
+  /** The document's title, carried into the region's accessible name. */
+  title?: string;
+  className?: string;
+  /** Prefix for every test id in this lens; one per open document. */
+  testid?: string;
+}
+
+export function TreeLens({ tree, title, className = "", testid = "visual" }: TreeLensProps) {
+  const rows = useMemo(() => buildTreeRows(tree), [tree]);
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const reduceMotion = usePrefersReducedMotion();
+  const shown = useMemo(() => visibleRows(rows, closed), [rows, closed]);
+  const branches = useMemo(() => buildTreeBranches(rows, closed), [rows, closed]);
+  // The stagger counts from the flat listing, so a nested row lands where it
+  // reads, not where it nests.
+  const order = useMemo(() => new Map(shown.map((row, index) => [row.path, index])), [shown]);
+
+  if (shown.length === 0) {
+    return (
+      <p
+        data-testid={`${testid}-tree-empty`}
+        className={`p-[10px] font-mono text-[11px] text-muted ${className}`}
+      >
+        This document lists no paths.
+      </p>
+    );
+  }
+
+  // Every row rides the same reveal, counted from its place in the listing and
+  // capped so the last one lands inside REVEAL_TOTAL_MS. A re-render does not
+  // replay it: the DOM node persists, and a CSS animation runs once per node.
+  const lastDelay = Math.max(0, REVEAL_TOTAL_MS - REVEAL_MS);
+  const implied = rows.filter((row) => row.implied).length;
+  const hidden = rows.length - shown.length;
+  const listed = (tree.entries ?? []).length;
+
+  return (
+    <div className={className}>
+      <style>{`
+        @keyframes visuals-tree-reveal {
+          from { opacity: 0; transform: translateY(${REVEAL_RISE_PX}px); }
+          to { opacity: 1; transform: none; }
+        }
+        .visuals-reveal {
+          animation: visuals-tree-reveal ${REVEAL_MS}ms ease-out both;
+        }
+      `}</style>
+      <div
+        role="group"
+        aria-label={`Visual tree${title ? ` — ${title}` : ""}${tree.root ? ` under ${tree.root}` : ""}. The list view says the same thing in words.`}
+        data-testid={`${testid}-tree`}
+        className="overflow-x-auto"
+      >
+        {tree.root ? (
+          <div
+            data-testid={`${testid}-tree-root`}
+            className="flex h-[26px] items-center gap-[6px] border-b border-line font-mono text-[12.5px] font-semibold text-ink"
+          >
+            <span aria-hidden>{"\u25B8"}</span>
+            {tree.root}
+          </div>
+        ) : null}
+        <ul className="m-0 list-none p-0">
+          {branches.map((branch) => (
+            <TreeBranchRow
+              key={branch.row.path}
+              branch={branch}
+              order={order}
+              lastDelay={lastDelay}
+              closed={closed}
+              setClosed={setClosed}
+              reduceMotion={reduceMotion}
+              testid={testid}
+            />
+          ))}
+        </ul>
+      </div>
+      <p
+        className="mt-[6px] font-mono text-[10.5px] text-faint"
+        data-testid={`${testid}-tree-hint`}
+      >
+        {`${listed} paths${implied > 0 ? ` · ${implied} folders implied` : ""}${
+          hidden > 0 ? ` · ${hidden} hidden by closed folders` : ""
+        }`}
+      </p>
+    </div>
+  );
+}
+
+/** One row, and the list of rows the folder it names contains. */
+function TreeBranchRow({
+  branch,
+  order,
+  lastDelay,
+  closed,
+  setClosed,
+  reduceMotion,
+  testid,
+}: {
+  branch: TreeBranch;
+  /** Flat-listing position of every visible row: what the stagger counts. */
+  order: ReadonlyMap<string, number>;
+  lastDelay: number;
+  closed: ReadonlySet<string>;
+  setClosed: (next: ReadonlySet<string>) => void;
+  reduceMotion: boolean;
+  testid: string;
+}) {
+  const row = branch.row;
+  const style = STATE_STYLE[row.state];
+  const delay = Math.min((order.get(row.path) ?? 0) * REVEAL_STAGGER_MS, lastDelay);
+  const fold = row.hasChildren && closed.has(row.path);
+  const childrenId = `${testid}-children-${row.path.replace(/[^\w.-]/g, "_")}`;
+  return (
+    <li
+      data-testid={`${testid}-entry-${row.path}`}
+      data-state={row.state}
+      className={`min-w-0 ${reduceMotion ? "" : "visuals-reveal"}`}
+      style={reduceMotion ? undefined : { animationDelay: `${delay}ms` }}
+    >
+      <div
+        className="flex min-w-0 flex-wrap items-baseline gap-x-[6px] border-b border-line-soft py-[3px] pr-[6px] last:border-b-0"
+        style={{ paddingLeft: row.depth * INDENT_PX + 6 }}
+      >
+        {row.hasChildren ? (
+          <Button
+            variant="ghost"
+            compact
+            data-testid={`${testid}-toggle-${row.path}`}
+            aria-expanded={!fold}
+            // Only names the children list when it is on the page: a reference
+            // to an id that is not rendered is a broken relationship, not a
+            // collapsed one.
+            aria-controls={fold ? undefined : childrenId}
+            aria-label={`${fold ? "Show" : "Hide"} the contents of ${row.name}/`}
+            onClick={() => {
+              const next = new Set(closed);
+              if (fold) next.delete(row.path);
+              else next.add(row.path);
+              setClosed(next);
+            }}
+            className="self-center w-[22px] min-w-0 px-0 text-[10px] max-[560px]:h-[44px] max-[560px]:w-[44px] max-[560px]:min-w-[44px]"
+          >
+            <span
+              aria-hidden
+              className="inline-block"
+              style={{ transform: fold ? undefined : "rotate(90deg)" }}
+            >
+              {"\u25B8"}
+            </span>
+          </Button>
+        ) : (
+          <span aria-hidden className="w-[22px] shrink-0" />
+        )}
+        <span
+          className={`min-w-0 break-all font-mono text-[12.5px] leading-[17px] ${
+            row.type === "dir" ? "font-semibold" : ""
+          } ${style.text} ${style.textExtra}`}
+          data-testid={`${testid}-entry-name-${row.path}`}
+        >
+          {row.name}
+          {row.type === "dir" ? "/" : ""}
+        </span>
+        <span
+          className={`shrink-0 rounded-[2px] px-[4px] font-mono text-[9.5px] leading-[15px] font-semibold uppercase tracking-[.03em] ${style.tag}`}
+          data-testid={`${testid}-entry-state-${row.path}`}
+        >
+          {row.state}
+        </span>
+        {row.implied ? (
+          <span
+            className="shrink-0 font-mono text-[9.5px] leading-[15px] text-faint"
+            data-testid={`${testid}-entry-implied-${row.path}`}
+          >
+            implied
+          </span>
+        ) : null}
+        {row.note ? (
+          <span
+            className="min-w-0 text-[12px] leading-[16px] text-muted"
+            data-testid={`${testid}-entry-note-${row.path}`}
+          >
+            {row.note}
+          </span>
+        ) : null}
+      </div>
+      {branch.children.length > 0 && !fold ? (
+        <ul id={childrenId} className="m-0 list-none p-0">
+          {branch.children.map((child) => (
+            <TreeBranchRow
+              key={child.row.path}
+              branch={child}
+              order={order}
+              lastDelay={lastDelay}
+              closed={closed}
+              setClosed={setClosed}
+              reduceMotion={reduceMotion}
+              testid={testid}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
