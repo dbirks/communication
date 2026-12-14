@@ -146,7 +146,19 @@ func TestTurnLoopOsUserLaunchesLabelledAndNoticesOnce(t *testing.T) {
 	st.claims = []worker.Claim{c}
 	st.repos = []worker.Repo{{ID: uuidFor("repo"), Name: "backend", GitURL: fx.seedRepo(), DefaultBranch: "main"}}
 
-	ff := &planCapturingFactory{inner: &fakeFactory{sessions: []*fakeSession{newFakeSession(domain.SessionInfo{LauncherID: "pi"})}}}
+	// The harness ends its own turn. `fakeSession.Prompt` with no `promptFn` blocks
+	// until its context is cancelled, so a queued session that never answers holds
+	// the turn open forever — which is what CI's 5 s timeout saw here, because this
+	// file only runs where the fixture's nono binary exists (it skips without it, so
+	// the hang never showed locally). The chunk rides first, as the unit-path tests
+	// in turnloop_unitlife_test.go do, so the journal sees a real turn rather than
+	// an empty one.
+	sess := newFakeSession(domain.SessionInfo{LauncherID: "pi"})
+	sess.promptFn = func(_ context.Context, s *fakeSession) (domain.StopReason, error) {
+		s.send(domain.ConversationEvent{Kind: "message_chunk", Text: "ok"})
+		return domain.StopEndTurn, nil
+	}
+	ff := &planCapturingFactory{inner: &fakeFactory{sessions: []*fakeSession{sess}}}
 	l, err := worker.NewTurnLoop(fastCfg(), st, ff, &fakeWork{dir: t.TempDir()},
 		func() string { return "worker-1" }, worker.WithUnits(fx.svc))
 	if err != nil {

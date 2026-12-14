@@ -227,10 +227,9 @@ func TestOsUserLaunchEnvCarriesNoneOfTheWorkersSecrets(t *testing.T) {
 func TestLaunchEnvCleansTheUnitHomeForASandboxedLaunch(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "unit", "home")
-	unclean := filepath.Join(root, "unit", "..", "unit", "home")
-	if unclean == home {
-		t.Skip("the temp root cannot express an unclean path on this platform")
-	}
+	// Spelled by hand: filepath.Join would clean it.
+	unclean := root + string(filepath.Separator) + "unit" + string(filepath.Separator) + ".." +
+		string(filepath.Separator) + "unit" + string(filepath.Separator) + "home"
 	env, err := LaunchEnv(EnvRequest{Home: unclean, Scratch: filepath.Join(root, "scratch")})
 	if err != nil {
 		t.Fatalf("LaunchEnv: %v", err)
