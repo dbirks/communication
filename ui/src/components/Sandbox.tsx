@@ -17,7 +17,9 @@
 import { useSystemSandbox, useTurnSandbox } from "../api/queries";
 import {
   ENFORCEMENT_COPY,
+  EXECUTION_POLICY_COPY,
   isolationWarning,
+  recordReportsNoSandbox,
   UNKNOWN_VOLUME_WARNING,
   shortVolume,
   turnSandboxCopy,
@@ -190,6 +192,16 @@ export interface TurnSandboxPanelProps {
   turnId: string;
   /** Words for the unit ("Turn", "Run child 3"), so the panel reads in context. */
   subject?: string;
+  /**
+   * ADR-0096 § 2.1: this turn ran under the local profile's `os_user` policy — for
+   * THIS turn, not somewhere in the thread (ADR-0068 lets the controller switch the
+   * chat's profile, and a policy claim that survives that switch is the § 2.5 lie).
+   * The caller is whoever holds that fact — the conversation's `execution_policy`
+   * notice read for the turn being shown — because the sandbox read cannot derive
+   * it: an unsandboxed launch writes no `sandbox.*` row at all. Stated, the panel
+   * says so; unstated, the panel keeps reporting only what the record holds.
+   */
+  osUser?: boolean;
 }
 
 /**
@@ -200,7 +212,11 @@ export interface TurnSandboxPanelProps {
  * whenever a record exists is the chain's end — including "no process was ever
  * started", which is the answer case 13 asks for.
  */
-export function TurnSandboxPanel({ turnId, subject = "This turn" }: TurnSandboxPanelProps) {
+export function TurnSandboxPanel({
+  turnId,
+  subject = "This turn",
+  osUser = false,
+}: TurnSandboxPanelProps) {
   const sandbox = useTurnSandbox(turnId);
   const record = sandbox.data;
 
@@ -222,7 +238,15 @@ export function TurnSandboxPanel({ turnId, subject = "This turn" }: TurnSandboxP
   }
 
   const failed = record.stage !== "none";
-  const state = failed ? "failed" : record.verified ? "done" : "waiting";
+  // ADR-0096 § 2.1's label, shown where the record can carry no sandbox verdict of
+  // its own: an `os_user` launch writes no `sandbox.*` row, so "no record" is the
+  // EXPECTED shape here — and the honest sentence is the policy the person opted
+  // into, not the panel's fallback for a turn that never launched. The shape test is
+  // `recordReportsNoSandbox`, the SAME predicate the verdict sentence is written
+  // from: an alert that appears on a looser shape than the sentence under it is an
+  // alert that can contradict its own text (ADR-0096 § 2.5).
+  const osUserVerdict = osUser && recordReportsNoSandbox(record);
+  const state = failed ? "failed" : record.verified ? "done" : osUserVerdict ? "failed" : "waiting";
 
   return (
     <div data-testid="sandbox-verdict-panel">
@@ -246,18 +270,34 @@ export function TurnSandboxPanel({ turnId, subject = "This turn" }: TurnSandboxP
         title="SANDBOX VERDICT"
         headingId={`turn-sandbox-heading-${shortId(turnId)}`}
         headingLevel={3}
-        state={failed ? undefined : record.verified ? undefined : "waiting"}
+        state={
+          failed ? undefined : record.verified ? undefined : osUserVerdict ? "failed" : "waiting"
+        }
         meta={
           <StatusChip
             state={stateOf(state)}
-            label={record.verified ? "verified" : "not verified"}
+            label={osUserVerdict ? "no sandbox" : record.verified ? "verified" : "not verified"}
           />
         }
       >
         <div className="space-y-2 p-[10px]">
           <p className="text-[12.5px]" data-testid="sandbox-verdict">
-            {turnSandboxCopy(record)}
+            {turnSandboxCopy(record, osUser)}
           </p>
+          {osUserVerdict ? (
+            // ADR-0096 § 2.1: the policy is shown on the chat as loudly as a
+            // missing sandbox would be flagged anywhere else. It is not a
+            // finding about a broken worker — it is what the person opted into —
+            // and it is stated rather than left to the absence of rows.
+            <Alert
+              state="failed"
+              label="RUNS AS YOUR OS USER"
+              barTone="strong"
+              testid="sandbox-execution-policy"
+            >
+              {EXECUTION_POLICY_COPY}
+            </Alert>
+          ) : null}
           {isolationWarning(record.enforcement) ? (
             // The mode is a configured choice, so it is stated as loudly as a
             // failure would be: `permissive-dev` is not a sandbox with a gap.

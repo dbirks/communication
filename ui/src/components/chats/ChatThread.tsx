@@ -36,6 +36,7 @@ import { AssistantNote } from "../conversation/AssistantNote";
 import { ChatDetailsSheet } from "../conversation/ChatDetailsSheet";
 import { ConversationSidePanel } from "../conversation/ConversationSidePanel";
 import { ConversationTranscript } from "../conversation/ConversationTranscript";
+import { executionPolicyNoticeForTurn } from "../conversation/ExecutionPolicyNote";
 import { NO_BRANCH_YET, threadBranch } from "../conversation/threadBranch";
 import { useConversationSession } from "../conversation/useConversationSession";
 import { conversationRunHref, instanceLeaf } from "../Conversations";
@@ -220,6 +221,22 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
   const apiRunLink = data?.run_link ?? null;
 
   const latestTurnId = activeTurn?.id ?? transcript.turns.at(-1)?.turnId ?? "";
+
+  /** ADR-0096 § 2.1, the panel's half of "shown again on the chat": the thread's
+   * own `execution_policy` notices are the ONLY source that a turn ran unsandboxed
+   * as the operator's OS user — such a launch writes no `sandbox.*` row, so the read
+   * cannot answer it. Read FOR THE TURN ON SCREEN, not for the thread: the newest
+   * notice is the journal's latest word on the policy, and it says nothing about a
+   * turn it did not name. A thread whose controller switched the chat's profile
+   * (ADR-0068) therefore has an OS-user turn in its history and an OS-user claim on
+   * exactly one turn's panel — printing the label over a sandboxed run is the
+   * inversion § 2.5 forbids. Derived from the folded transcript (never a guess about
+   * the conversation's profile), and handed to the sandbox panel, which refuses to
+   * soften it and refuses to claim it over a recorded verdict. */
+  const osUserExecutionPolicy = useMemo(
+    () => executionPolicyNoticeForTurn(transcript.items, latestTurnId),
+    [transcript.items, latestTurnId],
+  );
 
   if (conversation.isPending) {
     return (
@@ -574,7 +591,7 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
             </h3>
             <WorkspaceWidget projectId={projectId} conversationId={conversationId} />
             {latestTurnId ? (
-              <TurnSandboxPanel turnId={latestTurnId} />
+              <TurnSandboxPanel turnId={latestTurnId} osUser={osUserExecutionPolicy} />
             ) : (
               <p className="text-[12.5px] text-muted">
                 No turn yet, so nothing has launched and there is no enforcement to report.

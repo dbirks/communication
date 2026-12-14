@@ -651,7 +651,12 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer, run
 		log.Warn("no agent commit identity configured: a turn whose profile grants commits will fail at the agent's own `git commit`",
 			slog.String("hint", "set COMMUNICATION_AGENT_GIT_NAME and COMMUNICATION_AGENT_GIT_EMAIL"))
 	}
-	units, unitsSecrets, sandboxFacts, unitErr := newUnitService(opts, pool, log)
+	// ADR-0096 § 2.4 (L-D2): the unit service learns it is the LOCAL worker's from
+	// the same Go value that arms `workers.local_profile` (`workerIsLocalProfile`,
+	// which only `communication local` passes) — never from an environment variable,
+	// so a team worker cannot arm itself into the machine's OS-user runner by
+	// setting one.
+	units, unitsSecrets, sandboxFacts, unitErr := newUnitService(opts, pool, log, ro.localProfile)
 	if unitErr != nil {
 		stop()
 		log.Error("invalid execution-unit configuration", slog.String("error", unitErr.Error()))
@@ -1403,7 +1408,13 @@ type sandboxRegistration struct {
 // and then fails every turn because its mirror root is inside its workspace root
 // (which AssertNothingBut would reject on every prepare) advertises a capability
 // it does not have.
-func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*worker.UnitService, *postgres.UnitSecrets, sandboxRegistration, error) {
+// newUnitService builds the conversation path's unit service. `localProfile` is the
+// ADR-0096 § 2.4 fact that this process is the installation's own worker: it arms
+// `UnitService.LocalOsUserHome`, without which an `os_user` turn is REFUSED rather
+// than launched with a guessed HOME. It is threaded as a Go value for the same
+// reason the auth surface's `Local` config is: an environment variable must never be
+// able to turn a shared runner into the machine's OS-user runner.
+func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger, localProfile bool) (*worker.UnitService, *postgres.UnitSecrets, sandboxRegistration, error) {
 	facts := sandboxRegistration{
 		Backend: "none", Enforcement: string(opts.sandboxEnforcement), Verified: false,
 	}
@@ -1607,6 +1618,38 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 			Bytes: artifactBytes,
 		},
 	}
+	if localProfile {
+		// ADR-0096 § 2.4: the operator's real account directory becomes an `os_user`
+		// agent's HOME, and the local worker's uid IS that account (§ 1.11 refuses a
+		// root invocation), so `os.UserHomeDir` is the same directory the user's own
+		// terminal starts in. A worker that cannot name it starts anyway — every
+		// `os_user` turn it is offered is then refused rather than launched with a
+		// HOME this process guessed.
+		armLocalOsUserHome(svc, localProfile, os.UserHomeDir, log)
+		// ADR-0096 § 2.3 decides what an `os_user` turn on THIS machine is: nono is
+		// used when present and verified, and never required locally. "Verified" is
+		// not a config reading here, so the local arm runs the same two commands a
+		// `required` worker refuses to start without (Probe, then the enforcement
+		// self-test) and asks them best-effort: a laptop without Landlock, without
+		// the binary, or whose self-test fails simply has no verified sandbox, and
+		// § 2.3's other branch — the unsandboxed one, with the transcript line that
+		// says so — is what its turns get. Where the verification DOES hold, the
+		// unit service knows it and every `os_user` turn runs inside the boundary
+		// and journals the ordinary `sandbox.verified` evidence; the worker also
+		// registers what it observed, because ADR-0096 § 2.3's "the real enforcement
+		// is recorded and shown" starts at the row this process writes.
+		if facts.Verified {
+			// The `required` gate above already proved it; nothing to re-ask.
+			svc.SandboxVerified = true
+		} else if observed, ok := localSandboxVerification(nano, opts.sandboxSelfTest, log); ok {
+			svc.SandboxVerified = true
+			facts.Backend, facts.Version, facts.Verified = observed.Backend, observed.Version, true
+			log.Info("local profile worker observed sandbox enforcement before serving turns; os_user turns run inside it",
+				slog.String("backend", observed.Backend),
+				slog.String("backend_version", observed.Version),
+				slog.String("configured_enforcement", string(opts.sandboxEnforcement)))
+		}
+	}
 	if opts.agentTransporter != nil {
 		// ADR-0094: the kubernetes launcher's pods own their network namespace
 		// and pin its ephemeral range, so the chat's profile grants that range
@@ -1620,6 +1663,77 @@ func newUnitService(opts workerOptions, pool *pgxpool.Pool, log *slog.Logger) (*
 		svc.APM = stager
 	}
 	return svc, unitsSecrets, facts, nil
+}
+
+// armLocalOsUserHome is the local profile's arming of ADR-0096 § 2.4's HOME, in
+// its own function because it is the ONE place a shared runner could acquire the
+// field and the test wants to stand next to that door with `localProfile=false`
+// and a real `$HOME` set. Beyond the gate it is a validator, not a normaliser:
+// `os.UserHomeDir` returns `$HOME` verbatim, so a worker started with `HOME=foo`
+// would hand an unsandboxed agent a relative account directory (it would read
+// whatever `./foo` holds, and the journal would still say `os_user`), and one
+// started with a trailing slash or a `..` in it would hand it a path that
+// LaunchEnv's containment comparisons then disagree with. Both refuse the arm
+// rather than fix the spelling: the field's whole meaning is "the directory this
+// person's terminal starts in", and a process that cannot name it cleanly should
+// not be pointing an agent at it.
+func armLocalOsUserHome(svc *worker.UnitService, localProfile bool, homeDir func() (string, error), log *slog.Logger) {
+	if !localProfile {
+		// The shared runner's answer, before its environment is even read: no
+		// amount of `$HOME` arms an `os_user` turn on a worker that is not this
+		// installation's own.
+		return
+	}
+	home, err := homeDir()
+	switch {
+	case err != nil || home == "":
+		log.Error("local profile worker cannot resolve the operator's HOME; os_user turns will be refused",
+			slog.String("error", fmt.Sprint(err)))
+	case !filepath.IsAbs(home):
+		log.Error("local profile worker resolved a RELATIVE operator HOME; os_user turns will be refused (ADR-0096 § 2.4: an unsandboxed agent must not be pointed at a path the shell could resolve differently)",
+			slog.String("home", home))
+	case filepath.Clean(home) != home:
+		log.Error("local profile worker resolved an UNCLEAN operator HOME; os_user turns will be refused (the launch environment names the path an agent's config is read from; the form it is spelled in is not the form it is used in)",
+			slog.String("home", home))
+	default:
+		svc.LocalOsUserHome = home
+		log.Info("local profile worker armed for os_user turns", slog.String("agent_home", home))
+	}
+}
+
+// localSandboxVerification asks ADR-0096 § 2.3's question of the machine this
+// worker is on — "is there a verified sandbox here?" — with the same two
+// commands the `required` gate runs, and a NO for any answer that is not an
+// observation. It never fails a start: locally, nono is an optimization rather
+// than a promise, and the honest alternative to refusing to boot on a laptop
+// without Landlock is to boot and label every turn "runs as your OS user".
+func localSandboxVerification(nano *nono.Launcher, selfRoot string, log *slog.Logger) (nono.SelfTestResult, bool) {
+	caps, err := nano.Probe(context.Background())
+	if err != nil {
+		log.Info("local profile: no sandbox to verify, so os_user turns run unsandboxed",
+			slog.String("error", err.Error()))
+		return nono.SelfTestResult{}, false
+	}
+	if !caps.Filesystem {
+		log.Info("local profile: the sandbox reports no Landlock filesystem support, so os_user turns run unsandboxed",
+			slog.String("notes", strings.Join(caps.Notes, "; ")))
+		return nono.SelfTestResult{}, false
+	}
+	if err := os.MkdirAll(selfRoot, 0o700); err != nil {
+		log.Info("local profile: the self-test scratch root could not be created, so os_user turns run unsandboxed",
+			slog.String("path", selfRoot), slog.String("error", err.Error()))
+		return nono.SelfTestResult{}, false
+	}
+	observed, err := nano.SelfTest(context.Background(), selfRoot, 30*time.Second)
+	if err != nil {
+		// Including ErrNotEnforced: a sandbox that exists but did not deny what it
+		// was supposed to deny is exactly the thing § 2.3 refuses to credit, and it
+		// is the reason the answer here is "unsandboxed" rather than "sandboxed".
+		log.Info("local profile: sandbox enforcement was not observed, so os_user turns run unsandboxed",
+			slog.String("error", err.Error()))
+		return nono.SelfTestResult{}, false
+	}
+	return observed, observed.FilesystemLive
 }
 
 // apmStager resolves the packaged-context seam. A binary the image does not

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -32,7 +33,15 @@ type prjFakeStore struct {
 	put       []prjPutCall
 	settings  []prjSettingsCall
 	denied    []prjDenial
-	customErr error // returned by the next call instead of the normal answer
+	folders   []prjFolderCall // the AddLocalFolder calls the handlers made
+	customErr error           // returned by the next call instead of the normal answer
+	// folderErr is the store's answer to the NEXT folder bind: a coded
+	// *RepositoryFolderProblem, an ErrRepositoryFolderBound, or nil for the
+	// success the fake then serves out of its own table.
+	folderErr error
+	// folderVCS is the local_vcs the fake records for a bound folder, so a test can
+	// be shown "git" without the fake stat-ing anything.
+	folderVCS string
 }
 
 type prjSettingsCall struct {
@@ -262,6 +271,10 @@ func (f *prjFakeStore) AddRepository(ctx context.Context, c Caller, projectID, n
 		// The store's column is NOT NULL DEFAULT 'auto' (migration 00037);
 		// the fake answers the same way: a fresh repository reads auto, never "".
 		EnvironmentOverride: "auto",
+		// And repositories.kind defaults to 'git' (migration 00044), which is what a
+		// row this method wrote always is: AddRepository is the remote path, and the
+		// folder kind has its own store method and its own fake arm above.
+		Kind: "git",
 	}
 	prjApplyCredential(&r, credentialSecretID)
 	f.nextID++
@@ -280,6 +293,79 @@ func prjApplyCredential(r *RepositoryView, credentialSecretID string) {
 		r.CredentialSecretID = &cred
 		r.Credential = "configured"
 	}
+}
+
+// prjFolderCall is one AddLocalFolder the handlers made, in the shape the test
+// asserts on: the path as the body named it, the name as the body named it (empty
+// means "the store derives it"), the policy, and the two deployment facts the route
+// is responsible for supplying rather than the request.
+type prjFolderCall struct {
+	projectID, path, name, executionPolicy string
+	local                                  bool
+	dataDir                                string
+}
+
+// AddLocalFolder is the local_folder arm of the fake (ADR-0096 § 3). It behaves
+// like the store on the three things the handlers must map: the caller may not
+// manage the project (invisible, 404), the project already binds this path (409),
+// and the path itself is refused (the coded 422, which the test hands in as
+// folderErr). What it does NOT do is run the filesystem rule — that is the store's
+// CheckLocalFolder, and internal/store/postgres tests it against real directories;
+// a fake that reimplemented the refusal list would be a test of the fake.
+func (f *prjFakeStore) AddLocalFolder(ctx context.Context, c Caller, projectID string, in LocalFolderInput) (RepositoryView, error) {
+	if f.folderErr != nil {
+		return RepositoryView{}, f.folderErr
+	}
+	p, err := f.GetProject(ctx, c, projectID)
+	if err != nil {
+		return RepositoryView{}, err
+	}
+	if !authz.CanManage(c.IsOrgAdmin, authz.Role(p.MyRole)) {
+		return RepositoryView{}, ErrProjectNotFound
+	}
+	f.folders = append(f.folders, prjFolderCall{projectID, in.Path, in.Name, in.ExecutionPolicy, in.Local, in.DataDir})
+	name := in.Name
+	if name == "" {
+		name = filepath.Base(strings.TrimSuffix(in.Path, "/"))
+	}
+	for _, r := range f.repos[projectID] {
+		if r.Kind == "local_folder" && r.Path != nil && *r.Path == in.Path {
+			return RepositoryView{}, ErrRepositoryFolderBound
+		}
+		if r.Name == name {
+			// The typed conflict rather than the bare sentinel: the NAME rule is the
+			// branch this models, and the 409 the route owes the caller names the label
+			// that collided — which a double returning ErrProjectConflict could not do,
+			// because the sentinel carries nothing. The real store derives that name from
+			// the folder when the body named none (postgres.LocalFolderNameConflict).
+			return RepositoryView{}, &RepositoryNameConflict{Name: name, Path: in.Path}
+		}
+	}
+	path, vcs, policy := in.Path, f.folderVCS, in.ExecutionPolicy
+	if vcs == "" {
+		vcs = "none"
+	}
+	r := RepositoryView{
+		ID:        fmt.Sprintf("r%d", f.nextID),
+		ProjectID: projectID,
+		Name:      name,
+		GitURL:    "file://" + in.Path,
+		// The empty string, not "main": a bound folder has no branch to record
+		// (ADR-0096 § 3.1). A double that modelled the old invention would let every
+		// folder response in this file assert a claim the store no longer makes.
+		DefaultBranch: "",
+		CreatedAt:     prjFixedTime,
+		// A fresh repository reads auto, never "", under the same column default a
+		// git row gets (migration 00037).
+		EnvironmentOverride: "auto",
+		Kind:                "local_folder",
+		Path:                &path,
+		LocalVCS:            &vcs,
+		ExecutionPolicy:     &policy,
+	}
+	f.nextID++
+	f.repos[projectID] = append(f.repos[projectID], r)
+	return r, nil
 }
 
 func (f *prjFakeStore) PatchRepository(ctx context.Context, c Caller, projectID, repositoryID string, in RepositoryPatch) (RepositoryView, error) {
@@ -669,6 +755,7 @@ func TestReadsReturnContractShapes(t *testing.T) {
 	store.repos[id] = []RepositoryView{{
 		ID: "r1", ProjectID: id, Name: "communication", GitURL: "https://github.com/example/communication.git",
 		DefaultBranch: "main", CreatedAt: prjFixedTime, Credential: "none", EnvironmentOverride: "auto",
+		Kind: "git",
 	}}
 	store.members[id] = []MemberView{{UserID: "u-1", DisplayName: "David", Role: "contributor"}}
 	srv := prjServer(t, store, prjAs("u-1", false))
@@ -677,7 +764,7 @@ func TestReadsReturnContractShapes(t *testing.T) {
 		path string
 		item []string
 	}{
-		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers"}},
+		{"/api/v1/projects/" + id + "/repos", []string{"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers", "kind", "path", "local_vcs", "execution_policy"}},
 		{"/api/v1/projects/" + id + "/members", []string{"user_id", "display_name", "role"}},
 	} {
 		rec := do(t, srv, request(http.MethodGet, "http://localhost:8080"+tt.path, nil))
@@ -740,8 +827,11 @@ func TestMaintainerCanAddAndChangeMembers(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201 (body %s)", rec.Code, rec.Body)
 	}
+	// ADR-0096 § 3 grew the Repository read by four members, all served on every row
+	// (kind always, the folder's three as explicit nulls on a remote).
 	prjWantFields(t, rec.Body.Bytes(),
-		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers")
+		"id", "project_id", "name", "git_url", "default_branch", "created_at", "credential", "credential_secret_id", "environment_override", "orchestrator_answers",
+		"kind", "path", "local_vcs", "execution_policy")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["project_id"], id, "project_id")
 	prjEqual(t, body["default_branch"], "main", "default_branch defaults to main")
@@ -760,7 +850,7 @@ func TestMaintainerCanAddAndChangeMembers(t *testing.T) {
 func TestAddRepositoryValidationAndConflicts(t *testing.T) {
 	store := prjNewFakeStore()
 	id := store.addProject(ProjectView{Slug: "widgets", Name: "Widgets", MyRole: "maintainer"})
-	store.repos[id] = []RepositoryView{{ID: "r1", ProjectID: id, Name: "communication", DefaultBranch: "main"}}
+	store.repos[id] = []RepositoryView{{ID: "r1", ProjectID: id, Name: "communication", DefaultBranch: "main", Kind: "git"}}
 	srv := prjServer(t, store, prjAs("u-1", false))
 
 	for _, tt := range []struct {
@@ -874,7 +964,8 @@ func TestAddRepositoryCredentialShape(t *testing.T) {
 	}
 	prjWantFields(t, rec.Body.Bytes(),
 		"id", "project_id", "name", "git_url", "default_branch", "created_at",
-		"credential_secret_id", "credential", "environment_override", "orchestrator_answers")
+		"credential_secret_id", "credential", "environment_override", "orchestrator_answers",
+		"kind", "path", "local_vcs", "execution_policy")
 	body := decodeBody(t, rec)
 	prjEqual(t, body["credential_secret_id"], prjTBrokerCredential, "credential_secret_id")
 	prjEqual(t, body["credential"], "configured", "credential")

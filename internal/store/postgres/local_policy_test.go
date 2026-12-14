@@ -206,11 +206,16 @@ func TestLocalPolicyLocalFolderPairChecks(t *testing.T) {
 		names = append(names, name)
 		// git_url keeps holding the folder's file:// URL for a local folder (an
 		// accepted form already, internal/api/projects.go); the new columns say
-		// what kind of thing it is, never where it lives.
+		// what kind of thing it is, never where it lives. The URL is derived from
+		// the row's own name rather than fixed, because migration 00047 makes one
+		// path bind once per project — the constraint this ADR's contract states —
+		// and a fixture that reused one URL across rows would be testing that index
+		// by violating it. Every CHECK arm below is unaffected: which path a folder
+		// row names is not what any of them is about.
 		_, err := f.pool.Exec(ctx, `
 			INSERT INTO repositories (project_id, name, git_url, created_by,
 			                          kind, local_vcs, execution_policy)
-			VALUES ($1::uuid, $2, 'file:///srv/whatever', $3::uuid,
+			VALUES ($1::uuid, $2, 'file:///srv/' || $2, $3::uuid,
 			        COALESCE(NULLIF($4, ''), 'git'), NULLIF($5, ''), NULLIF($6, ''))`,
 			f.project, name, f.alice, kind, vcs, policy)
 		return err

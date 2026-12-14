@@ -39,6 +39,14 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 	if err != nil {
 		return nil, err
 	}
+	// ADR-0096 § 2.1: an `os_user` turn's unit is asked for by the CLAIM (the mode
+	// and the worker's registered local fact, both read with the lease, never
+	// re-derived mid-turn) and is honoured by the unit service only when it names
+	// a local OS-user home. A loop whose service was not wired for the local
+	// profile gets a refusal out of Prepare, which fails the turn — the mode is
+	// never silently degraded to a sandboxed launch whose journal would claim a
+	// boundary the mode says is absent.
+	osUser := claimRunsOsUser(c)
 	repoAccess := ""
 	if repoReadOnly {
 		repoAccess = wsgit.AccessReadOnly
@@ -82,7 +90,7 @@ func (l *TurnLoop) prepareUnit(ctx context.Context, c Claim, repos []Repo, repoR
 		OrganizationID: c.OrganizationID, ProjectID: c.ProjectID,
 		ConversationID: c.ConversationID, TurnID: c.TurnID, WorkerID: c.WorkerID,
 		Axes: axes, LauncherID: c.LauncherID, FencingToken: c.FencingToken,
-		Repos: toProjectRepos(repos), RepoAccess: repoAccess,
+		Repos: toProjectRepos(repos), RepoAccess: repoAccess, OsUser: osUser,
 	})
 	if prepErr != nil {
 		// The row is left `preparing` by the service; the loop's job is the
@@ -276,36 +284,55 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	outcomes, err := u.Capture(cleanupCtx)
-	if err != nil {
-		l.log.Warn("unit capture failed",
-			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
-	}
-	for _, res := range outcomes {
-		if !res.Committed {
-			continue
+	// ADR-0096 § 2.1: an `os_user` turn that ran with no sandbox has nothing to
+	// capture, because there is nothing to capture FROM. Capture is the mirror-write
+	// half of the unit contract — it commits the agent's work onto the run ref in
+	// the project's mirror — and the tree this turn wrote is the operator's own
+	// working copy, which the product never commits, pushes, stashes, resets or
+	// cleans (ADR-0096 § 3.3; the same rule that makes a bound folder's dirt the
+	// user's business in B4b, and which is why this arm is a no-op rather than a
+	// narrower commit path). § 3.3's turn-start record of `HEAD` and the dirty list
+	// is read-only and is journalled by the workspace prepare, not here, so nothing
+	// about the turn is quieter for this. § 2.3's sandboxed arm is the ordinary unit
+	// contract in every respect, capture included, so it is NOT skipped.
+	//
+	// Cleanup below still runs: the unit's own trees (scratch, the per-unit agent
+	// home when the sandbox owned one, the private policy file) are worker-owned
+	// and are the only thing u.Cleanup removes — the operator's HOME is a path in
+	// the launch environment, never an argument to a removal.
+	if !u.OsUserUnsandoxed() {
+		outcomes, err := u.Capture(cleanupCtx)
+		if err != nil {
+			l.log.Warn("unit capture failed",
+				slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
 		}
-		// workspace.committed is the post-transaction readback, so it reports a
-		// ref that git says exists. A commit whose ref update silently failed
-		// (probe P8: exit 128 with a plausible command) cannot produce this event.
-		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
-			Type: events.TypeWorkspaceCommitted, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
-			Payload: events.WorkspaceCommittedPayload{
-				WorkspaceID: u.WorkspaceID, ProjectID: c.ProjectID,
-				RepositoryID: res.RepositoryID, RunRef: res.RunRef, HeadCommit: res.HeadCommit,
-			},
-		}); err != nil {
-			l.log.Warn("workspace.committed could not be journalled", slog.String("error", err.Error()))
+		for _, res := range outcomes {
+			if !res.Committed {
+				continue
+			}
+			// workspace.committed is the post-transaction readback, so it reports a
+			// ref that git says exists. A commit whose ref update silently failed
+			// (probe P8: exit 128 with a plausible command) cannot produce this event.
+			if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+				Type: events.TypeWorkspaceCommitted, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+				Payload: events.WorkspaceCommittedPayload{
+					WorkspaceID: u.WorkspaceID, ProjectID: c.ProjectID,
+					RepositoryID: res.RepositoryID, RunRef: res.RunRef, HeadCommit: res.HeadCommit,
+				},
+			}); err != nil {
+				l.log.Warn("workspace.committed could not be journalled", slog.String("error", err.Error()))
+			}
 		}
+		// ADR-0035's evidence read, the conversation path's half of it. It lands here
+		// rather than in the ACP runtime because this is the loop's turn-end hook: the
+		// turn's terminal row is already durable (so a lost audit read can cost a label
+		// and never the turn), the append is fenced on the claim it belongs to, and it
+		// runs before Cleanup because a wedged teardown must not be able to swallow the
+		// one row that says what this turn's allowlist did. It is a no-op unless this
+		// turn launched the unit and its profile committed to a host set — and an
+		// unsandboxed turn has no nono audit journal to read at all.
+		l.journalTurnEgressAudit(cleanupCtx, c, u)
 	}
-	// ADR-0035's evidence read, the conversation path's half of it. It lands here
-	// rather than in the ACP runtime because this is the loop's turn-end hook: the
-	// turn's terminal row is already durable (so a lost audit read can cost a label
-	// and never the turn), the append is fenced on the claim it belongs to, and it
-	// runs before Cleanup because a wedged teardown must not be able to swallow the
-	// one row that says what this turn's allowlist did. It is a no-op unless this
-	// turn launched the unit and its profile committed to a host set.
-	l.journalTurnEgressAudit(cleanupCtx, c, u)
 	if l.keepsUnit(c.ConversationID, u) {
 		// ADR-0092: the harness process (and under the kubernetes launcher its
 		// chat pod) outlives this turn, so the tree, HOME and policy file it

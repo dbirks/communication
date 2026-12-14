@@ -291,3 +291,92 @@ func TestConversationScopeChangeNamesFromCreateBinding(t *testing.T) {
 		t.Fatalf("scope_changed = %+v, want from scope-alpha (%s)", rows, repoA)
 	}
 }
+
+// cscFolderRepo inserts one BOUND FOLDER row of the fixture's project — the shape
+// `communication local ~/app` writes, and the shape migration 00044's CHECK forces:
+// kind local_folder, a path in git_url, no branch, the one execution policy a folder
+// admits. It returns the id, and cleans up exactly as cscRepo does.
+func cscFolderRepo(t *testing.T, f *cnvFixture, name, path string) string {
+	t.Helper()
+	var id string
+	f.queryRow(t, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, $2, 'file://' || $3, '', $4::uuid, 'local_folder', 'none', 'os_user')
+		RETURNING id::text`,
+		f.project, name, path, f.alice).into(t, &id)
+	t.Cleanup(func() {
+		bg := context.Background()
+		if _, err := f.pool.Exec(bg,
+			`UPDATE conversations SET repository_id = NULL WHERE repository_id = $1::uuid`, id); err != nil {
+			f.t.Errorf("unbind conversations from folder repository (%s): %v", id, err)
+		}
+		if _, err := f.pool.Exec(bg, `DELETE FROM repositories WHERE id = $1::uuid`, id); err != nil {
+			f.t.Errorf("cleanup repository %s: %v", id, err)
+		}
+	})
+	return id
+}
+
+// TestConversationScopeRefusesABoundFolder is ADR-0096 § 3.4's last line, stated where
+// it is enforced (finding 1): the run-time half of folder chat is L2-B4b, so until it
+// lands a conversation may not be BOUND to a folder at all — not through a scope
+// change, and not through the create route's optional repository name. The guard has to
+// sit in the store, beside the lookup that already answers "is this repository one of
+// mine?", because that is the one place a client cannot route around: the UI hides the
+// row from its picker, and an older UI, the assistant, or a direct request would not.
+//
+// The answer is the one the route already knows how to say — ErrConversationValidation,
+// whose code the API answers 422 with — and the wording says WHY, so the caller is not
+// told the folder is missing when it is present.
+func TestConversationScopeRefusesABoundFolder(t *testing.T) {
+	f := cnvSetup(t)
+	folder := cscFolderRepo(t, f, "scope-folder", "/srv/code/app")
+	forked := cscFolderRepo(t, f, "scope-forked", "/srv/code/fork")
+	git := cscRepo(t, f, "scope-git")
+	chat := f.cnvCreate(t, f.alice, "cnv folder refusal", "")
+
+	// ChangeScope: refused, and the binding does not move.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, folder); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("ChangeScope onto a bound folder: err = %v, want ErrConversationValidation", err)
+	} else if !strings.Contains(err.Error(), "local_folder") {
+		t.Errorf("err = %v, want the answer to say the repository is a local_folder", err)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != "" {
+		t.Errorf("the refusal wrote binding %q, want the thread left unbound", bound)
+	}
+	if rows := cscScopeEvents(t, f, chat.ID); len(rows) != 0 {
+		t.Errorf("the refusal journaled %d scope_changed rows, want none", len(rows))
+	}
+
+	// Create: refused with the same code, and no thread written. The id is passed the
+	// way the route passes it, by name; the store resolves names, so a caller cannot
+	// reach the folder by its id either.
+	if _, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, f.profile,
+		"cnv folder refusal create", "", "scope-folder"); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("CreateConversation bound to a folder: err = %v, want ErrConversationValidation", err)
+	}
+
+	// Both arms of the guard: a second folder is refused exactly like the first, so the
+	// rule is about the kind and not about one row's history.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, forked); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("ChangeScope onto the other bound folder: err = %v, want ErrConversationValidation", err)
+	}
+
+	// A git repository of the same project still lands, before and after the refusals:
+	// the guard narrows the answer for one kind and breaks nothing else.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, git); err != nil {
+		t.Fatalf("ChangeScope onto the project's git repository after the refusals: %v", err)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != git {
+		t.Errorf("binding = %q, want %s: a folder refusal must not cost the thread its ability to bind",
+			bound, git)
+	}
+
+	// And the id-shaped caller cannot dodge the name-shaped one: the refusal is the
+	// same for a folder addressed by id as for a folder addressed by name, so there is
+	// no spelling of the request that reaches the binding.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, folder); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("ChangeScope onto a folder by id after a landed move: err = %v, want ErrConversationValidation", err)
+	}
+}

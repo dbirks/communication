@@ -655,6 +655,36 @@ var leadingTokenRun = regexp.MustCompile(`^[A-Za-z0-9_\-]{8,}`)
 // resuming) one when the process is gone. It prepares the workspace first
 // (agent cwd = workspace root) and records the binding row.
 func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*liveSession, error) {
+	// ADR-0096 § 2.4, before anything else this turn could touch: a non-local
+	// worker holding an `os_user` lease is the claim guard failing (a defence in
+	// depth, since `trnClaimSQL` already refuses it), and the honest answer is a
+	// refusal that names what is missing — never a session reused from a prior
+	// launch, and never the workspace prepare below.
+	if err := refuseOsUserOffLocalWorker(c); err != nil {
+		return nil, err
+	}
+	// ADR-0096 § 2.4 names the whole set of things that must reject this policy,
+	// and a project orchestrator is one of them for a reason the mode string alone
+	// does not show: an orchestrator turn (ADR-0095) reads the project's other
+	// chats, posts agent mail and fans work out to whoever picks it up, and it runs
+	// for whoever the *project* points at — not for the person who typed into this
+	// chat. Under `os_user` that reach is the operator's own account, so one
+	// project-level prompt could have a process wearing someone's whole home answer
+	// on the project's behalf. The mode is a person's decision about their own
+	// machine and it stays attached to a chat a person started: refuse here, before
+	// anything is prepared or spawned. (The team API's 422 on the same write lives
+	// in internal/api/projects.go, which this worker does not own — see NOTES.)
+	if err := refuseOsUserAsOrchestrator(c); err != nil {
+		return nil, err
+	}
+	// ADR-0096 § 2.1 shows the label "again on the chat", and § 2.5 is the reason
+	// the line is journalled from the UNIT rather than from the claim: it states
+	// what this turn really ran as, and § 2.3's fork can make that something other
+	// than "your OS user" on a worker whose sandbox verified. So each arm that has
+	// decided a unit says so — the reuse arm below, and the `os_user` arm of the
+	// mode switch — always before the prompt goes out, one line per turn, standing
+	// beside the sandbox read rather than replacing it: the notice is the policy
+	// this launch ran under, the panel is what the journal observed.
 	l.mu.Lock()
 	if s := l.live[c.ConversationID]; s != nil && s.dead.Load() {
 		// The process died between turns (an evicted or idle-killed pod, a
@@ -698,6 +728,16 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 				// turn end reads this tree, and the sink redacts with its
 				// secrets.
 				l.rememberUnit(c.ConversationID, s.unit)
+			}
+			if claimRunsOsUser(c) && s.unit.OsUserUnsandoxed() {
+				// The line is per-launch rather than per-conversation: a session
+				// that has been alive since before the person switched the chat's
+				// policy is not that policy, and § 2.1's label belongs to the launch
+				// this turn actually rode.
+				rt.notices = append(rt.notices, turnNotice{
+					kind: events.NoticeKindExecutionPolicy,
+					text: osUserExecutionPolicyNotice,
+				})
 			}
 			// ADR-0097 § 2: the launch env is fixed at session/new, so a turn that
 			// rides a live session re-mints into the file that env names — the
@@ -787,7 +827,13 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// shaped after the fact, so the session goes without the credential until it is
 		// relaunched, and `start` logged what blinked. A refusal is the profile's flag,
 		// which the next launch is welcome to pick up.
-		if v, _ := l.startVisualsTurn(ctx, c, unit.Layout.Home, nil); v != nil {
+		//
+		// The path is the unit's AGENT home, not its layout home: under
+		// ADR-0096 § 2.1's `os_user` the two differ (the launch environment names the
+		// operator's real account directory), and ADR-0097 § 2 puts the file under
+		// whatever the agent's HOME is — a token written where the env does not point
+		// is a tool the agent cannot find and a file nobody told it to write.
+		if v, _ := l.startVisualsTurn(ctx, c, unit.AgentHome(), nil); v != nil {
 			vis = v
 			unit.appendAgentEnv(vis.files.Env, []string{vis.files.EgressHost})
 		}
@@ -859,20 +905,52 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 			return nil, err
 		}
 	case "os_user":
-		// ADR-0096 § 2.4's `os_user` is the local profile's execution policy — the
-		// agent runs as the operator's own OS account, with that account's whole
-		// filesystem reach. This chat path names the mode explicitly rather than
-		// falling through to `default:`, because the honest failure is a refusal
-		// that says WHAT is missing, not "unknown permission mode": the mode is
-		// known, the arm that would run it is not written yet. L2-B3 adds the
-		// execution (the operator's own sandbox-free launch path with its opt-in
-		// and its transcript notice); until then NO worker runs an `os_user` turn,
-		// local included, and this refusal is what a local lease answers. The
-		// worker's registered fact is read from the claim (never re-derived) so the
-		// sentence can name which half is missing — a non-local worker holding one
-		// is a claim-guard failure worth naming, and a local one is simply the
-		// unimplemented arm.
-		return nil, errOsUserTurnNotWired{launcher: c.LauncherID, workerLocal: c.WorkerLocal}
+		// ADR-0096 § 2.1's `os_user` is the local profile's execution policy: the
+		// agent process IS the operator's own OS account, with that account's whole
+		// filesystem reach, and there is no sandbox to point at. modeID stays empty
+		// for the reason ADR-0069 words for `autonomous_within_sandbox`: the
+		// adapter's never-asks default IS what this mode says it runs — the mode
+		// makes no review claim, so there is no prompt to wait for and no verdict
+		// row to journal.
+		//
+		// What it DOES claim is the absence of a boundary, so it must not pass
+		// `requireRequiredSandbox`: that gate exists to prove a boundary exists,
+		// and a local worker runs `permissive-dev` (ADR-0096 § 1.10: never
+		// `required` locally), so the check would refuse the very launch the mode
+		// describes — or, worse, a future `required` local worker would pass it and
+		// journal a `sandbox.verified` the policy denies. The launch itself is the
+		// unit arm in internal/worker/unit.go, and § 2.3's fork decides its shape:
+		// with no verified sandbox the plan is labelled `os_user`, HOME is the
+		// operator's own, and nothing is seeded or materialized into it; with one,
+		// the turn runs inside the sandbox and records that instead. Both worker
+		// kinds were checked above, so reaching here means a local worker on its own
+		// lease.
+		if unit == nil {
+			// No unit service, or a prepare that built no unit: there is no
+			// workspace, no temp root and no recorded label, so there is no honest
+			// environment to launch with and guessing one is the failure this file
+			// exists to prevent. (A service WITHOUT a configured local home refused
+			// the prepare already, and that refusal reached here as an error.)
+			return nil, errOsUserWithoutLocalWorker{launcher: c.LauncherID}
+		}
+		if !unit.OsUser() {
+			// Defence in depth: the loop asked for a local unit and got an ordinary
+			// one, which means the claim's facts and the unit's disagree. Refuse
+			// rather than launch a sandboxed turn under a mode that says there is no
+			// boundary (ADR-0096 § 2.5).
+			return nil, errOsUserWithoutLocalWorker{launcher: c.LauncherID}
+		}
+		if unit.OsUserUnsandoxed() {
+			// The turn's honest line about itself, journalled now that the unit says
+			// which arm it took (§ 2.3's fork) and before the prompt goes out — and
+			// not at all when the turn ran inside a verified sandbox, where the
+			// ordinary `sandbox.verified` row is the evidence and this label would be
+			// the lie § 2.5 forbids.
+			notices = append(notices, turnNotice{
+				kind: events.NoticeKindExecutionPolicy,
+				text: osUserExecutionPolicyNotice,
+			})
+		}
 	default:
 		return nil, errors.New("worker: unknown permission mode " + c.PermissionMode)
 	}
@@ -1059,7 +1137,11 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// with the matching agent.session.connected just emitted; turn.started
 	// says the same word about this turn.
 	rt.turnOrigin = info.Origin
-	rt.notices = notices
+	// APPEND, never assign: the notices this function collected (a workspace note,
+	// the mail read-only line, a model that did not reach the harness) join the ones
+	// the turn started with — today only ADR-0096 § 2.1's execution-policy line, but
+	// an assignment here would drop whatever the reuse arms add next.
+	rt.notices = append(rt.notices, notices...)
 	return ls, nil
 }
 
@@ -1148,26 +1230,89 @@ func (l *TurnLoop) appendSessionEvent(ctx context.Context, conversationID string
 	}
 }
 
-// errOsUserTurnNotWired reports an `os_user` turn this worker refused (ADR-0096
-// § 2.4): the mode is known and refused on the conversation path, not unknown,
-// and the refusal says so and names whose execution path is missing (L2-B3).
-// It is a refusal with no fallback beside it — the mode is never degraded to
-// `ask` (nothing here prompts) nor to `autonomous_within_sandbox` (which would
-// claim a sandbox boundary the mode says is absent).
-type errOsUserTurnNotWired struct {
-	launcher    string
-	workerLocal bool
+// errOsUserOffLocalWorker reports an `os_user` turn that reached a worker which
+// is NOT this installation's local worker (ADR-0096 § 2.4). The claim guard
+// (`internal/store/postgres/turns.go`'s `trnClaimSQL`) should have made this
+// unreachable, so the refusal names the guard as what failed rather than
+// offering a fallback: the mode is never degraded to `ask` (nothing here would
+// prompt) nor to `autonomous_within_sandbox` (which would claim a boundary this
+// mode says is absent).
+type errOsUserOffLocalWorker struct {
+	launcher string
 }
 
-func (e errOsUserTurnNotWired) Error() string {
-	who := "and the claiming worker is NOT this installation's local worker, so the claim guard let a turn through it should not have"
-	if e.workerLocal {
-		who = "although the claiming worker IS this installation's local worker"
-	}
-	return "worker: permission mode os_user is refused on this worker (" + who +
-		"): os_user execution arrives with L2-B3 (ADR-0096 § 2.4); launcher " + e.launcher +
-		" runs no turn under a mode whose execution is not implemented"
+func (e errOsUserOffLocalWorker) Error() string {
+	return "worker: permission mode os_user is refused on this worker: it is NOT this installation's local worker (workers.local_profile is false), so the claim guard (ADR-0096 § 2.4) let through a turn it must not have; launcher " + e.launcher + " runs no turn under a mode whose boundary the worker cannot record"
 }
+
+// errOsUserAsOrchestrator reports an `os_user` turn that is a project
+// orchestrator's turn (ADR-0095) rather than a chat a person is reading. See
+// refuseOsUserAsOrchestrator for why the mode may not travel that far.
+type errOsUserAsOrchestrator struct{ conversation string }
+
+func (e errOsUserAsOrchestrator) Error() string {
+	return "worker: permission mode os_user is refused for an orchestrator turn: the mode runs the agent as the operator's own OS user (ADR-0096 § 2.1) and an orchestrator acts for the whole project rather than for the person who chose that mode, so no project-level assignment may point it at a machine it could read entirely; conversation " + e.conversation + " runs no turn"
+}
+
+// refuseOsUserAsOrchestrator is ADR-0096 § 2.4's rejection of everything that is
+// not a local chat, in the one place the conversation path can see it: an
+// orchestrator turn (ADR-0095) is launched by the project, reads and writes other
+// chats, and fans agent mail out, so its reach is not the reach of whoever chose
+// `os_user` for their own laptop. Refusing it here is defence in depth for the
+// write that should never have paired the two; the team server's 422 on that write
+// lives in internal/api/projects.go, outside this worker's file boundaries — see
+// NOTES in the worker's report.
+func refuseOsUserAsOrchestrator(c Claim) error {
+	if c.PermissionMode != "os_user" || !c.isOrchestrator() {
+		return nil
+	}
+	return errOsUserAsOrchestrator{conversation: c.ConversationID}
+}
+
+// errOsUserWithoutLocalWorker reports an `os_user` turn on a worker that IS the
+// installation's local worker but whose unit service cannot build the local
+// launch: no unit service at all, or one configured without a local OS-user home
+// (ADR-0096 § 2.4). The refusal is the mode's own, not a sandbox complaint —
+// `os_user` claims no sandbox — and it fails the turn rather than launching the
+// adapter with a HOME this process guessed.
+type errOsUserWithoutLocalWorker struct {
+	launcher string
+}
+
+func (e errOsUserWithoutLocalWorker) Error() string {
+	return "worker: permission mode os_user is refused on this worker: it is the installation's local worker but has no execution-unit service with a configured local OS-user home, so there is no honest environment to launch the agent in (ADR-0096 § 2.4); launcher " + e.launcher + " is not started"
+}
+
+// claimRunsOsUser is the ONE reading of ADR-0096 § 2.1 on the conversation path:
+// the mode from the claim, the local fact from the claim, both read with the
+// lease rather than re-derived mid-turn (ADR-0016's rule). Every arm that treats
+// an `os_user` turn differently asks this rather than pattern-matching the mode
+// string in two places.
+func claimRunsOsUser(c Claim) bool {
+	return c.WorkerLocal && c.PermissionMode == "os_user"
+}
+
+// refuseOsUserOffLocalWorker is the defence in depth the claim guard is not:
+// a worker whose registered fact says "shared" must not run an `os_user` turn
+// even if a lease arrived. It returns the typed refusal and nothing else — no
+// session reuse, no workspace prepare, no launch — and returns nil for every
+// turn that is not an `os_user` one.
+func refuseOsUserOffLocalWorker(c Claim) error {
+	if c.PermissionMode != "os_user" || c.WorkerLocal {
+		return nil
+	}
+	return errOsUserOffLocalWorker{launcher: c.LauncherID}
+}
+
+// osUserExecutionPolicyNotice is the transcript line an `os_user` turn journals
+// when it really ran with no boundary (ADR-0096 § 2.1's label, § 2.4's
+// requirement that the chat says it). It states the policy in the mode's own
+// words and points at what the person opted into; the machine kind
+// (`execution_policy`) is what the transcript renders its UI words from, so the
+// sentence here is the fallback for a viewer that knows the kind but nothing
+// more. It names no ADR section: the transcript is read by a person, and the
+// pointer belongs in this file rather than in their chat.
+const osUserExecutionPolicyNotice = "Runs as your OS user — no sandbox. This agent can use everything your account can."
 
 // errNoAskMode reports a profile whose recorded permission mode needs a
 // prompting mode, on a launcher that has none verified. mode names the

@@ -5,7 +5,10 @@
  *
  * `+ add` opens the project's existing add-repository form in a dialog (the
  * same three fields, the same `POST /projects/{id}/repos`, the same `409`/`422`
- * refusals shown inline) so the list stays a list.
+ * refusals shown inline) so the list stays a list. On a `communication local`
+ * server a second verb appears beside it — `+ folder`, ADR-0096 § 3 — because on
+ * that one deployment a project's sources include directories of the machine the
+ * server is running on, bound in place rather than cloned.
  *
  * Honesty rules:
  * - The live flag counts this repository's *live* workspaces (`preparing` /
@@ -32,6 +35,8 @@ import { Panel } from "../ds/Panel";
 import { ProblemBanner, Spinner } from "../Feedback";
 import { routes } from "../../lib/routes";
 import { AddRepositoryDialog } from "./AddRepositoryDialog";
+import { AddFolderDialog } from "./AddFolderDialog";
+import { useAuthProviders } from "../../lib/authProviders";
 import { gitRemote } from "./gitRemote";
 import { useProjectRepoIndex } from "./useProjectRepoIndex";
 
@@ -74,11 +79,58 @@ function RepoIssueCount({ projectId, repo }: { projectId: string; repo: Reposito
   );
 }
 
+/** ADR-0096 § 3's tag on a row that is a directory of this machine rather than a
+ * remote. Flat, mono, no shadow (CONTRACT.md: tags are flat, focus ring only). */
+export function FolderTag({ name }: { name: string }) {
+  return (
+    <span
+      className="shrink-0 rounded-[3px] border border-line-strong px-[4px] py-[1px] font-mono text-[9.5px] font-semibold uppercase tracking-[.06em] text-muted"
+      title="a folder of this machine, bound in place — never cloned, never uploaded"
+      data-testid={`repo-folder-tag-${name}`}
+    >
+      Folder
+    </span>
+  );
+}
+
+/** `isLocalFolder` reads the kind the way the schema says to: a server that
+ * answers `git` and a server that answers nothing (every deployment before
+ * ADR-0096 § 3, and every emulator fixture written against them) are the same
+ * thing — a remote. Only the stated `local_folder` is a folder. */
+export function isLocalFolder(repo: Repository): boolean {
+  return repo.kind === "local_folder";
+}
+
+/** The folder's real path, as the read carried it — never re-derived here from
+ * `git_url`, whose `file:///` form is one server's storage detail (see
+ * `Repository.path` in api/openapi.yaml). */
+export function folderPath(repo: Repository): string | null {
+  return isLocalFolder(repo) ? (repo.path ?? null) : null;
+}
+
+/** What the folder was recorded as, in the reader's words. ADR-0096 § 3.4 requires
+ * the plain case to be told rather than guessed, so `none` is the sentence with
+ * teeth and `git` says what a person would otherwise assume. Null until the read
+ * answers or on a server too old to carry the member: then nothing prints, which is
+ * the same rule the issue count follows. */
+export function folderVcsText(repo: Repository): string | null {
+  if (!isLocalFolder(repo)) return null;
+  if (repo.local_vcs === "none") return "no checkpoint, no rollback";
+  if (repo.local_vcs === "git") return "a git working copy";
+  return null;
+}
+
 export function Repositories({ project }: RepositoriesProps) {
   const repos = useRepositories(project.id);
   const assignments = useAssignments(project.id);
   const workspaces = useProjectRepoIndex(project.id);
+  // ADR-0096 L-D4's shared read, the one definition both the sign-in page and
+  // Home's first-run card use: `local: true` is a `communication local` replica,
+  // and it is the only answer on which a folder can be added at all. A failed read
+  // leaves this false, which is the shape that asks nothing of the server.
+  const local = useAuthProviders().data?.local === true;
   const [adding, setAdding] = useState(false);
+  const [addingFolder, setAddingFolder] = useState(false);
   const isMaintainer = project.my_role === "maintainer";
   const items = repos.data?.items ?? [];
   const assigned = assignments.data?.assignments ?? [];
@@ -99,7 +151,7 @@ export function Repositories({ project }: RepositoriesProps) {
           // visible, tappable `+ add` sits in the bar exactly like the
           // sibling panels' header links, and the form it opens carries the
           // 44px targets where the reader actually aims.
-          <span className="flex h-[14px] items-center overflow-hidden min-[560px]:h-auto min-[560px]:overflow-visible">
+          <span className="flex h-[14px] items-center gap-[10px] overflow-hidden min-[560px]:h-auto min-[560px]:overflow-visible">
             <button
               type="button"
               onClick={() => setAdding(true)}
@@ -108,6 +160,20 @@ export function Repositories({ project }: RepositoriesProps) {
             >
               + add
             </button>
+            {/* ADR-0096 § 3: binding a folder is a local-profile act, so a team
+                deployment draws no such verb — the route refuses the kind there
+                either way (`422 local_folder_refused`), and a control that could
+                only ever fail is not an affordance. */}
+            {local ? (
+              <button
+                type="button"
+                onClick={() => setAddingFolder(true)}
+                className="font-mono text-[10.5px] normal-case text-accent-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                data-testid="repo-add-folder-toggle"
+              >
+                + folder
+              </button>
+            ) : null}
           </span>
         ) : undefined
       }
@@ -139,14 +205,26 @@ export function Repositories({ project }: RepositoriesProps) {
                 No repositories yet — without one this project has nothing to run against.
               </p>
               {isMaintainer ? (
-                <Button
-                  variant="secondary"
-                  compact
-                  onClick={() => setAdding(true)}
-                  data-testid="repo-add-empty"
-                >
-                  Add a repository
-                </Button>
+                <span className="flex flex-wrap items-center gap-[8px]">
+                  <Button
+                    variant="secondary"
+                    compact
+                    onClick={() => setAdding(true)}
+                    data-testid="repo-add-empty"
+                  >
+                    Add a repository
+                  </Button>
+                  {local ? (
+                    <Button
+                      variant="secondary"
+                      compact
+                      onClick={() => setAddingFolder(true)}
+                      data-testid="repo-add-folder-empty"
+                    >
+                      Add folder
+                    </Button>
+                  ) : null}
+                </span>
               ) : (
                 <p className="text-[12.5px] text-muted">
                   Only project maintainers can add repositories.
@@ -170,6 +248,7 @@ export function Repositories({ project }: RepositoriesProps) {
                         >
                           {repo.name}
                         </Link>
+                        {isLocalFolder(repo) ? <FolderTag name={repo.name} /> : null}
                         {workspaces.pending ? null : live > 0 ? (
                           <span
                             className="ml-auto shrink-0 font-mono text-[10.5px] font-semibold text-st-running-tag-fg"
@@ -189,15 +268,39 @@ export function Repositories({ project }: RepositoriesProps) {
                           </span>
                         )}
                       </div>
-                      <p className="break-all font-mono text-[10.5px] text-muted">
-                        {/* The visible line is the remote a person recognises;
-                            the whole URL stays in the accessible text, which is
-                            what an operator comparing checkouts needs. */}
-                        <span aria-hidden="true">
-                          {gitRemote(repo.git_url)} · {repo.default_branch}
-                        </span>
-                        <span className="sr-only">{`remote ${repo.git_url} · ${repo.default_branch}`}</span>
-                      </p>
+                      {isLocalFolder(repo) ? (
+                        <p
+                          className="break-all font-mono text-[10.5px] text-muted"
+                          data-testid={`repo-path-${repo.name}`}
+                        >
+                          {/* A folder has no remote and no branch to name — the
+                              checkout state is the person's own working copy
+                              (ADR-0096 § 3.2), so the honest line is where the
+                              directory is, in full, and what it was recorded as. */}
+                          <span aria-hidden="true">{folderPath(repo) ?? repo.git_url}</span>
+                          <span className="sr-only">{`folder ${folderPath(repo) ?? repo.git_url}`}</span>
+                          {folderVcsText(repo) ? (
+                            <span
+                              className="text-faint"
+                              aria-hidden="true"
+                              data-testid={`repo-folder-vcs-${repo.name}`}
+                            >
+                              {" · "}
+                              {folderVcsText(repo)}
+                            </span>
+                          ) : null}
+                        </p>
+                      ) : (
+                        <p className="break-all font-mono text-[10.5px] text-muted">
+                          {/* The visible line is the remote a person recognises;
+                              the whole URL stays in the accessible text, which is
+                              what an operator comparing checkouts needs. */}
+                          <span aria-hidden="true">
+                            {gitRemote(repo.git_url)} · {repo.default_branch}
+                          </span>
+                          <span className="sr-only">{`remote ${repo.git_url} · ${repo.default_branch}`}</span>
+                        </p>
+                      )}
                       <p className="text-[12px] text-ink-2">
                         {assignments.data
                           ? `${workflows} workflow${workflows === 1 ? "" : "s"}`
@@ -213,6 +316,11 @@ export function Repositories({ project }: RepositoriesProps) {
         ) : null}
       </div>
       <AddRepositoryDialog open={adding} onClose={() => setAdding(false)} projectId={project.id} />
+      <AddFolderDialog
+        open={addingFolder}
+        onClose={() => setAddingFolder(false)}
+        projectId={project.id}
+      />
     </Panel>
   );
 }

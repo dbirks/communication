@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +90,12 @@ type Project struct {
 	OrchestratorProfileName *string
 }
 
-// Repository is a git remote attached to a project.
+// Repository is a project's attached source: either a git remote or, since
+// ADR-0096 § 3 (L-D3), a folder of this machine bound in place. The two kinds
+// share the entity ADR-0067 binds conversations to, which is what keeps the
+// binding chain, the repository page and the thread filter working for a folder
+// without a parallel table; `Kind` is the field that says which of the two a row
+// is, and the fields below it are the folder's own recorded facts.
 type Repository struct {
 	ID            string
 	ProjectID     string
@@ -94,6 +103,25 @@ type Repository struct {
 	GitURL        string
 	DefaultBranch string
 	CreatedAt     time.Time
+	// Kind is `repositories.kind`: RepositoryKindGit for every row a git remote
+	// describes (including every row that existed before migration 00044, which
+	// added the column with that default) and RepositoryKindLocalFolder for a
+	// bound folder.
+	Kind string
+	// Path is the folder's real path for a local_folder row — `git_url` minus the
+	// `file://` scheme, which is the form 00044 records a bound path in — and ""
+	// for a git remote, whose git_url may be a URL with no path on this machine.
+	Path string
+	// LocalVCS is `repositories.local_vcs` as stored: "git" when the folder holds
+	// a `.git`, "none" when it was recorded as a plain directory, "" for a git
+	// remote. The pair CHECK (00044) makes it non-null precisely where Kind is a
+	// folder, because L-D3 § 4 requires the UI to say "no checkpoint, no
+	// rollback" for the non-git case rather than guess.
+	LocalVCS string
+	// ExecutionPolicy is `repositories.execution_policy`: L-D2 § 2's recorded
+	// per-folder opt-in, "" for a git remote and the only value a folder admits
+	// (`os_user`) for a bound folder.
+	ExecutionPolicy string
 	// CredentialSecretID is the ADR-0061 GitHub credential: the
 	// integration_broker secret this repository's clone/fetch/issue reads
 	// resolve through. Empty means none — anonymous, today's default.
@@ -127,6 +155,523 @@ type RepositoryPatch struct {
 	EnvironmentOverride *string
 	// OrchestratorAnswers is ADR-0095's answer level, already validated.
 	OrchestratorAnswers *string
+}
+
+// The two recorded kinds of `repositories.kind` (migration 00044), as aliases of
+// api's constants: the store, the API and `communication local` all write or read
+// them, and a literal in three places is how a kind goes stale.
+const (
+	RepositoryKindGit         = api.RepositoryKindGit
+	RepositoryKindLocalFolder = api.RepositoryKindLocalFolder
+)
+
+// LocalFolderExecutionPolicy is the only value `repositories.execution_policy`
+// admits, and it is ADR-0096 § 2's `os_user`: "runs as your OS user". It is an
+// ALIAS, not a definition: the string is a wire enum and internal/api owns the wire
+// (this package already imports it for the view types), so there is exactly one
+// spelling of it between the CREATE body, the INSERT, the local command's own call
+// and the column CHECK migration 00044 added.
+const LocalFolderExecutionPolicy = api.LocalFolderExecutionPolicy
+
+// Every code a folder refusal can carry (folder_not_absolute, folder_is_home, ...)
+// is named in internal/api, which owns the wire vocabulary this surface answers
+// with; the store reaching them through `api.` is the direction the dependency rule
+// allows (adapters depend on api's types, never the reverse). That is why the kinds
+// and the execution policy above are ALIASES of api's constants rather than a second
+// definition of each: the stored vocabulary and the wire vocabulary are one
+// vocabulary, and the day they are spelled twice is the day a refusal on the way out
+// stops meaning the thing the check on the way in tested.
+//
+// ErrLocalFolderRefused is the sentinel every folder refusal answers to, so the
+// HTTP layer has one 422 branch to reach and does not have to know which arm
+// fired.
+var ErrLocalFolderRefused = errors.New("postgres: local folder refused")
+
+// ErrLocalFolderBound is "this project already binds that path" — the 409 the
+// API answers and the name the CLI's idempotent restart reads instead of failing.
+var ErrLocalFolderBound = errors.New("postgres: this folder is already bound in this project")
+
+// LocalFolderBoundCasing is the reuse read's one dishonest-looking arm: the
+// (project_id, lower(git_url)) index of migration 00047 matches case-folded, so a
+// request for /Home/u/APP can find the row that binds /home/u/app. On a
+// case-INSENSITIVE filesystem those are one directory and the path the row carries
+// is the canonical spelling of what was typed; on a case-SENSITIVE one (ext4, XFS,
+// APFS with the sensitive option) they are two directories, and the project
+// already binds the OTHER one. Either way the answer is the row's own path, never
+// the argument's (finding 4: the CLI printed `Folder ready: app (/…/APP)` while the
+// database read `…/app`, and a later `AddLocalFolder("/…/APP")` was a 409 about a
+// directory nobody had asked about). The type exists because "equal after folding"
+// is not "equal": a caller that meant one thing and got another is told so, and
+// the HTTP surface answers a code rather than the plain already-bound sentence.
+type LocalFolderBoundCasing struct {
+	// BoundPath is the real path the existing row carries, as the row says it.
+	BoundPath string
+	// AskedPath is the real path the caller's argument resolved to.
+	AskedPath string
+}
+
+func (c *LocalFolderBoundCasing) Error() string {
+	return fmt.Sprintf("postgres: this project already binds %s; the path %s differs from it in casing",
+		c.BoundPath, c.AskedPath)
+}
+
+// Is lets every caller that only knows the sentinel keep working: this IS the
+// already-bound answer, with the extra fact of how it differs.
+func (c *LocalFolderBoundCasing) Is(target error) bool { return target == ErrLocalFolderBound }
+
+// LocalFolderNameConflict is the folder bind's other collision: the PATH is free
+// and the NAME is not. The two folders have the same base name (`~/work/app` and
+// `~/side/app` both record as `app`), so the (project_id, name) index that
+// migration 00001 wrote — older than this ADR and unmoved by it — stops the write.
+// It carries the name the bind would have written because the request did not name
+// it: the filesystem did. A 409 that interpolated the absent body `name` answered
+// `A repository named "" already exists`, which is the lie finding 3 is about.
+type LocalFolderNameConflict struct {
+	// Name is the repository label the row would have carried.
+	Name string
+	// Path is the folder whose bind was refused.
+	Path string
+}
+
+func (c *LocalFolderNameConflict) Error() string {
+	return fmt.Sprintf("postgres: this project already has a repository named %q, so the folder %s is not bound",
+		c.Name, c.Path)
+}
+
+// Is: the name rule is the old conflict, and callers that only switch on
+// ErrConflict (the API's 409 branch, the CLI's exit-2 check) keep seeing it.
+func (c *LocalFolderNameConflict) Is(target error) bool { return target == ErrConflict }
+
+// prjFolderNameConflict names the (project_id, name) collision the insert just
+// hit. It is a function rather than a bare construction because the insert's ON
+// CONFLICT arm already absorbs the folder-path index: a unique violation that
+// reaches here can only be the name rule, and saying which rule fired is the whole
+// content of the answer. `name` is the label the row would have carried, whether
+// the request named it or the folder's base name did.
+func prjFolderNameConflict(err error, name, path string) error {
+	_ = err // the driver's own text is the constraint's, and the sentence above is the contract
+	return &LocalFolderNameConflict{Name: name, Path: path}
+}
+
+// LocalFolderRefusal is a folder that may not be bound, as the surface needs it:
+// a machine-readable code, one sentence for a human, and the argument it was
+// said as. It satisfies error and answers errors.Is for ErrLocalFolderRefused.
+type LocalFolderRefusal struct {
+	Code   string
+	Detail string
+	Path   string
+}
+
+func (r *LocalFolderRefusal) Error() string {
+	return fmt.Sprintf("postgres: folder %s refused (%s): %s", r.Path, r.Code, r.Detail)
+}
+
+// Is lets errors.Is(err, ErrLocalFolderRefused) see through to the sentinel.
+func (r *LocalFolderRefusal) Is(target error) bool { return target == ErrLocalFolderRefused }
+
+func folderRefused(code, path, detail string) error {
+	return &LocalFolderRefusal{Code: code, Detail: detail, Path: path}
+}
+
+// CheckedFolder is a folder that passed every refusal, in the shape a bind needs:
+// the real path the row records, the name the row defaults to, and the version
+// control the row records beside it.
+type CheckedFolder struct {
+	// Path is absolute, cleaned, with every symlink resolved, and equal to what
+	// the filesystem says rather than what was typed.
+	Path string
+	// Name is the path's base name with the characters the Repository name rule
+	// refuses replaced, trimmed and capped: a folder called `my repo` binds as
+	// `my-repo`, and the full path is always in the same answer.
+	Name string
+	// VCS is "git" when the folder holds a `.git` and "none" when it does not —
+	// a read-only stat, because L-D3 § 3 allows reading state and forbids running
+	// a git command against a bound folder.
+	VCS string
+}
+
+// GitURL returns the path in the form `repositories.git_url` holds it for a
+// folder: `file://` plus the absolute path, which is the accepted form 00044
+// points at and the one this repository already parses.
+func (f CheckedFolder) GitURL() string { return localFolderGitURL(f.Path) }
+
+// localFolderGitURL is the inverse of LocalFolderPathOf.
+func localFolderGitURL(path string) string {
+	if path == "" {
+		return ""
+	}
+	return "file://" + path
+}
+
+// LocalFolderPathOf reads a bound folder's path back out of its `git_url`, and
+// "" for anything else: a git remote's URL is a remote, not a path on this
+// machine, and no caller may read one as if it were.
+func LocalFolderPathOf(gitURL string) string {
+	if !strings.HasPrefix(gitURL, "file://") {
+		return ""
+	}
+	return strings.TrimPrefix(gitURL, "file://")
+}
+
+// localFolderNamePattern is the character set a repository name may keep (the
+// rule api/openapi.yaml pins for Repository.name, which the API enforces on any
+// name a request names explicitly). It is a *replace*-rather-than-refuse rule
+// here only for the DEFAULT name, which the filesystem chose: refusing to bind
+// `my repo` because a space is not filename-safe would make half the folders on
+// a macOS machine unbindable, while the path that says the same thing out loud
+// is in the same answer.
+const localFolderNameMaxLen = 100
+
+// CheckLocalFolder is the whole folder rule in one function, because two writers
+// must not have two rules: `communication local` runs it before it starts, and
+// POST /api/v1/projects/{id}/repos runs it before it writes. It performs only
+// read-only filesystem calls — Lstat, EvalSymlinks, Open/Readdirnames, and one
+// Lstat of `<path>/.git` — and never a git command, ever (ADR-0096 § 3.3).
+//
+// dataDir names the installation's own directory (ADR-0096 § 1.3); a folder
+// inside it is refused, and an empty dataDir simply refuses nothing on that arm,
+// which is why a caller that knows its layout hands it over rather than trusting
+// a default. The two refusals that need no configuration — `/`, and the user's
+// home directory itself — are resolved here, not trusted in.
+//
+// The order is the refusal order a person reads: what they typed must name an
+// absolute clean path; that path must exist, as a real directory, not a link to
+// somewhere else; the real path must not be `/`, the user's home, or inside the
+// installation's own data dir; and it must be openable and listable, because an
+// agent that cannot read a folder cannot work in it.
+//
+// What this function CANNOT do is hold still. Every fact it records — that the path
+// was a directory, that it was not a link, that it held a `.git`, that it was
+// readable — is a fact about an instant, and the folder belongs to the operator's
+// own tree, which their editor, their shell and their sync client are free to change
+// at any moment after this returns. A bind is therefore a check at one time and a
+// write at a later one (time-of-check to time-of-use): the row says "this project
+// runs in <path>, as the OS user" and the worker will act on the directory that is
+// there WHEN IT ACTS, not the one that was here now. That gap is closed by nothing in
+// this function and cannot be closed by any read-only check; the boundaries that do
+// close it are the ones ADR-0096 § 3.2 puts on the OTHER side — the folder is the
+// operator's own machine, the principal is the operator's own OS user, and the
+// sandbox around the agent process is the enforcement, not this stat. A caller that
+// reads the returned VCS as a permanent property of the directory is reading it wrong:
+// a `.git` may appear or vanish before the first turn, and the row will still say
+// what was observed at bind time.
+func CheckLocalFolder(raw, dataDir string) (CheckedFolder, error) {
+	if strings.TrimSpace(raw) == "" {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotAbsolute, raw,
+			"a folder argument must be a path, not empty")
+	}
+	if !filepath.IsAbs(raw) {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotAbsolute, raw,
+			fmt.Sprintf("%s is not an absolute path: a bound folder is named by where it is", raw))
+	}
+	if cleaned := filepath.Clean(raw); cleaned != raw {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotClean, raw,
+			fmt.Sprintf("%s is not a cleaned path; name it as %s", raw, cleaned))
+	}
+	for _, part := range strings.Split(raw, "/") {
+		if part == ".." {
+			return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotClean, raw,
+				fmt.Sprintf("%s contains %q: a bound folder is named directly", raw, ".."))
+		}
+	}
+
+	// Lstat, not Stat: a symlink is not a directory to bind, it is a pointer at
+	// something else, and ADR-0096 § 3 binds the folder the user pointed at.
+	info, err := os.Lstat(raw)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotFound, raw,
+				fmt.Sprintf("there is no folder at %s", raw))
+		}
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotReadable, raw,
+			fmt.Sprintf("%s could not be read: %v", raw, err))
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeIsLink, raw,
+			fmt.Sprintf("%s is a symbolic link: bind the directory it points at, directly", raw))
+	}
+	if !info.IsDir() {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotDirectory, raw,
+			fmt.Sprintf("%s is not a directory", raw))
+	}
+
+	real, err := filepath.EvalSymlinks(raw)
+	if err != nil {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotFound, raw,
+			fmt.Sprintf("%s could not be resolved: %v", raw, err))
+	}
+	real = filepath.Clean(real)
+	if real == string(filepath.Separator) {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeIsRoot, raw,
+			"a bound folder may not be the filesystem root")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && real == filepath.Clean(home) {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeIsHome, raw,
+			fmt.Sprintf("a bound folder may not be your home directory (%s): the agent would have your whole account, and every folder inside it is bindable on its own", real))
+	}
+	if d := filepath.Clean(dataDir); d != "" && localFolderWithin(real, d) {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeInDataDir, raw,
+			fmt.Sprintf("%s is inside this Communication installation's own data dir (%s), which holds its database, keyring and artifacts", real, d))
+	}
+
+	f, err := os.Open(real)
+	if err != nil {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotReadable, raw,
+			fmt.Sprintf("%s cannot be opened: %v", real, err))
+	}
+	if _, err := f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		_ = f.Close()
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotReadable, raw,
+			fmt.Sprintf("%s cannot be listed: %v", real, err))
+	}
+	if err := f.Close(); err != nil {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNotReadable, raw,
+			fmt.Sprintf("%s could not be closed after reading it: %v", real, err))
+	}
+
+	name, ok := localFolderDefaultName(filepath.Base(real))
+	if !ok {
+		return CheckedFolder{}, folderRefused(api.LocalFolderCodeNameUnusable, raw,
+			fmt.Sprintf("the folder %s has no name this platform can use for it; the path is what it is", real))
+	}
+
+	// The `.git` read is the L-D3 § 3 turn-start state in embryo: reading a
+	// folder's version control is required of us, writing to it is forbidden.
+	// A `.git` FILE counts too — that is what a worktree or a submodule has — and
+	// both answer "git", because the checkpoint story is the same one.
+	vcs := "none"
+	if _, err := os.Lstat(filepath.Join(real, ".git")); err == nil {
+		vcs = "git"
+	}
+
+	return CheckedFolder{Path: real, Name: name, VCS: vcs}, nil
+}
+
+// localFolderWithin reports whether path is dir or lives under it, comparing
+// cleaned absolute paths so a trailing separator cannot make a directory look
+// like its own child.
+func localFolderWithin(path, dir string) bool {
+	if path == dir {
+		return true
+	}
+	return strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// localFolderDefaultName turns a folder's base name into the name the row gets:
+// every rune the Repository name rule refuses becomes '-', runs of them collapse,
+// the edges come off, and the 100-character cap applies. ok is false when nothing
+// survivable is left, which is a refusal rather than an invented name.
+func localFolderDefaultName(base string) (name string, ok bool) {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+			prevDash = false
+			continue
+		}
+		if !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	name = strings.Trim(b.String(), "-.")
+	if len(name) > localFolderNameMaxLen {
+		name = strings.Trim(name[:localFolderNameMaxLen], "-.")
+	}
+	if name == "" || name == "." || name == ".." {
+		return "", false
+	}
+	return name, true
+}
+
+// LocalFolderInput is one folder binding, in the shape the store writes. Path is
+// the argument the caller wants bound; the store checks it again rather than
+// trusting that every caller ran CheckLocalFolder first, which is the same
+// posture AddRepository takes against its credential rule.
+type LocalFolderInput struct {
+	// Path is the folder to bind, absolute and cleaned (or refused).
+	Path string
+	// Name is the project-unique display name; "" takes the folder's base name.
+	Name string
+	// ExecutionPolicy is L-D2 § 2's opt-in. The only value that exists is
+	// LocalFolderExecutionPolicy, and it is required: a folder is chatted in only
+	// after its policy was chosen, so there is no default here on purpose.
+	ExecutionPolicy string
+	// Local is ADR-0096 § 2.4's deployment fact, carried as an argument for the
+	// same reason agent_profiles_write.go takes it: it is not a fact about the
+	// row, it is a fact about the caller's deployment, and the only honest writer
+	// of it is the serve stack that `communication local` started. A false here
+	// refuses the write with api.LocalFolderCodeRefused before a single statement runs.
+	Local bool
+	// DataDir is the installation's own data dir, refused as a folder and as an
+	// ancestor of one; see CheckLocalFolder.
+	DataDir string
+}
+
+// AddLocalFolder binds a folder of this machine to a project in place (L-D3: no
+// clone, no mirror, no worktree) and appends the repository.added journal row in
+// the same transaction. A project that already binds that real path is
+// ErrLocalFolderBound, which is the 409 the API answers.
+func (s *ProjectStore) AddLocalFolder(ctx context.Context, c Caller, projectID string, in LocalFolderInput) (Repository, error) {
+	repo, created, err := s.bindLocalFolder(ctx, c, projectID, in, false)
+	if err != nil {
+		return Repository{}, err
+	}
+	if !created {
+		return Repository{}, ErrLocalFolderBound
+	}
+	return repo, nil
+}
+
+// BindLocalFolder is AddLocalFolder's idempotent twin, and it exists because
+// `communication local` runs on every start of a data dir that may already carry
+// the binding: an existing row for that real path is the ANSWER, not a failure.
+// The returned bool says whether this call wrote the row, so the caller can say
+// what happened without a second read.
+func (s *ProjectStore) BindLocalFolder(ctx context.Context, c Caller, projectID string, in LocalFolderInput) (Repository, bool, error) {
+	return s.bindLocalFolder(ctx, c, projectID, in, true)
+}
+
+func (s *ProjectStore) bindLocalFolder(ctx context.Context, c Caller, projectID string, in LocalFolderInput, reuse bool) (Repository, bool, error) {
+	if err := prjRequireCaller(c); err != nil {
+		return Repository{}, false, err
+	}
+	// Guard 1 of ADR-0096 § 2.4, at the store: a folder binding records a policy
+	// that claims the operator's own OS account, so a deployment that is not
+	// `communication local` refuses it here as well as at the route — never a
+	// degraded write, never a row that reads as something it is not.
+	if !in.Local {
+		return Repository{}, false, folderRefused(api.LocalFolderCodeRefused, in.Path,
+			"local folders are only available in communication local: this deployment is not the local profile, so no row here may record a run with an operator's own OS privileges (ADR-0096 § 2.4).")
+	}
+	if in.ExecutionPolicy != LocalFolderExecutionPolicy {
+		return Repository{}, false, folderRefused(api.LocalFolderCodePolicyRequired, in.Path,
+			fmt.Sprintf("execution_policy must be %q: a folder is chatted in only after its policy is chosen, and that is the only policy there is to choose (ADR-0096 § 2.2).", LocalFolderExecutionPolicy))
+	}
+
+	checked, err := CheckLocalFolder(in.Path, in.DataDir)
+	if err != nil {
+		return Repository{}, false, err
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = checked.Name
+	} else if !api.ValidRepositoryName(name) {
+		return Repository{}, false, folderRefused(api.LocalFolderCodeNameUnusable, in.Path,
+			fmt.Sprintf("the name %q is not a repository name: one filename-safe component of at most %d characters, never . or ..", name, localFolderNameMaxLen))
+	}
+	gitURL := checked.GitURL()
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return Repository{}, false, fmt.Errorf("postgres: begin bind folder: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	project, err := prjGetProject(ctx, tx, c, projectID)
+	if err != nil {
+		return Repository{}, false, err
+	}
+	if !authz.CanManage(c.IsOrgAdmin, authz.Role(project.MyRole)) {
+		// The same answer as "no such project", for the same reason AddRepository
+		// gives it: a member who cannot manage learns nothing more.
+		return Repository{}, false, ErrProjectNotFound
+	}
+
+	// The path rule first, as its own answer. The unique partial index (00047)
+	// is what makes this race-proof, but a read of the row lets a restart say
+	// "Folder ready" with the name the row actually carries instead of a
+	// constraint's message — and with the PATH the row actually carries, which is
+	// the same point (finding 4): the index matches on lower(git_url), so the row
+	// this read finds may spell the directory differently than the argument did. The
+	// answer is the row, not the request: the caller is told which directory is
+	// bound, and the casing type says out loud that the two spellings are not equal.
+	var bound Repository
+	bound, err = prjScanRepository(tx.QueryRow(ctx, fmt.Sprintf(`
+		SELECT %s
+		FROM repositories
+		WHERE project_id = $1::uuid AND kind = 'local_folder'
+		  AND lower(git_url) COLLATE "C" = lower($2) COLLATE "C"
+		LIMIT 1`, prjRepositoryColumns), projectID, gitURL).Scan)
+	switch {
+	case err == nil:
+		// The row exists. If its path is not the one asked for byte-for-byte, the
+		// index matched it case-folded and the two are different directories on a
+		// case-sensitive filesystem — so this is a refusal that names the directory
+		// that IS bound, on both arms, rather than a reuse that quietly binds someone
+		// else's folder. On a case-insensitive one EvalSymlinks already returned the
+		// canonical spelling and this arm cannot fire.
+		if bound.Path != checked.Path {
+			return bound, false, &LocalFolderBoundCasing{BoundPath: bound.Path, AskedPath: checked.Path}
+		}
+		if !reuse {
+			return Repository{}, false, ErrLocalFolderBound
+		}
+		return bound, false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Repository{}, false, fmt.Errorf("postgres: read folder binding: %w", err)
+	}
+
+	// One statement, and the index is what makes its conflict arm meaningful:
+	// two concurrent binds of one path cannot both land.
+	var repo Repository
+	// The default_branch the folder row carries is the empty string, because a
+	// folder has no branch (ADR-0096 § 3.1; finding 11). Migration 00001's column
+	// default is 'main' and AddRepository honours it, but a folder's checkout state
+	// IS the person's own working copy: recording 'main' there would be the row
+	// claiming a git state the product neither owns nor reads, and it is exactly
+	// the invention § 3.3 draws the line at. The column is NOT NULL, so the empty
+	// string is the one value that says "none" without lying about a branch name.
+	repo, err = prjScanRepository(tx.QueryRow(ctx, fmt.Sprintf(`
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, $2, $3, '', $4::uuid, 'local_folder', $5, $6)
+		ON CONFLICT (project_id, lower(git_url) COLLATE "C") WHERE kind = 'local_folder' DO NOTHING
+		RETURNING %s`, prjRepositoryColumns),
+		projectID, name, gitURL, c.UserID, checked.VCS, in.ExecutionPolicy).Scan)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Someone else's transaction inserted the same path between the read
+			// above and this one, and the index stopped it. That is the reuse arm.
+			if !reuse {
+				return Repository{}, false, ErrLocalFolderBound
+			}
+			return Repository{}, false, fmt.Errorf("postgres: bind folder: the path was bound concurrently")
+		}
+		if prjIsConflict(err) {
+			return Repository{}, false, prjFolderNameConflict(err, name, checked.Path)
+		}
+		return Repository{}, false, fmt.Errorf("postgres: insert folder binding: %w", err)
+	}
+
+	if _, err := AppendEvent(ctx, tx, events.New{
+		Type:           events.TypeRepositoryAdded,
+		OrganizationID: project.OrganizationID,
+		ProjectID:      projectID,
+		Actor:          events.Human(c.UserID),
+		// The payload says `path`, not `git_url`, for a folder: the URL form is
+		// this table's storage detail, and a browser rendering the addition wants
+		// the directory the person named.
+		Payload: map[string]any{
+			"repository_id": repo.ID,
+			"name":          repo.Name,
+			"path":          repo.Path,
+			"kind":          repo.Kind,
+			"local_vcs":     repo.LocalVCS,
+		},
+	}); err != nil {
+		return Repository{}, false, err
+	}
+
+	if err := prjBumpProject(ctx, tx, projectID); err != nil {
+		return Repository{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Repository{}, false, fmt.Errorf("postgres: commit bind folder: %w", err)
+	}
+	return repo, true, nil
 }
 
 // ProjectStore reads and writes projects, repositories and memberships and
@@ -173,11 +718,46 @@ const prjProjectSelectOne = prjProjectSelect + `
 	  AND p.id = $4::uuid`
 
 const prjRepositorySelect = `
-	SELECT id, project_id::text, name, git_url, default_branch, created_at,
-	       COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers
+	SELECT ` + prjRepositoryColumns + `
 	FROM repositories
 	WHERE project_id = $1::uuid
 	ORDER BY name, id`
+
+// prjRepositoryColumns is the whole `repositories` read, in the one order every
+// read and every RETURNING in this package scans. It is a constant precisely
+// because four statements need it — the list read, both INSERT ... RETURNING
+// arms, and PATCH's UPDATE ... RETURNING — and the day one of them selects a
+// shorter list is the day a folder row answers `kind: ""` (ADR-0096 § 3 review,
+// finding 2: the PATCH RETURNING was written before the folder columns existed and
+// never gained them). A repository whose own kind comes back empty is worse than a
+// 500: the UI then falls back to `git_url` for the path, which is the `file:///…`
+// storage form the schema and the openapi description both forbid a client ever
+// seeing. The three folder columns are COALESCEd because migration 00044's pair
+// CHECK makes them non-null exactly where `kind` is a folder and null everywhere
+// else: the empty string is "this kind does not carry it", and the wire view turns
+// it back into a null.
+const prjRepositoryColumns = `id, project_id::text, name, git_url, default_branch, created_at,
+	       COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers,
+	       kind, COALESCE(local_vcs, ''), COALESCE(execution_policy, '')`
+
+// prjScanRepository scans one row of prjRepositoryColumns and applies the folder
+// rule the same read applies: a bound folder's path is its git_url minus the
+// scheme, derived HERE so no caller re-derives a filesystem path off a column whose
+// form is a detail of storage. Every read and write of a repository goes through
+// this — the kind, the pair and the path arrive together or not at all.
+func prjScanRepository(scan func(dest ...any) error) (Repository, error) {
+	var r Repository
+	if err := scan(&r.ID, &r.ProjectID, &r.Name, &r.GitURL, &r.DefaultBranch, &r.CreatedAt,
+		&r.CredentialSecretID, &r.EnvironmentOverride, &r.OrchestratorAnswers,
+		&r.Kind, &r.LocalVCS, &r.ExecutionPolicy); err != nil {
+		return Repository{}, err
+	}
+	r.CreatedAt = r.CreatedAt.UTC()
+	if r.Kind == RepositoryKindLocalFolder {
+		r.Path = LocalFolderPathOf(r.GitURL)
+	}
+	return r, nil
+}
 
 const prjMemberSelect = `
 	SELECT m.user_id::text, u.display_name, m.role
@@ -581,12 +1161,10 @@ func prjListRepositories(ctx context.Context, q prjQuerier, projectID string) ([
 
 	out := make([]Repository, 0, 4)
 	for rows.Next() {
-		var r Repository
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Name, &r.GitURL, &r.DefaultBranch, &r.CreatedAt,
-			&r.CredentialSecretID, &r.EnvironmentOverride, &r.OrchestratorAnswers); err != nil {
+		r, err := prjScanRepository(rows.Scan)
+		if err != nil {
 			return nil, fmt.Errorf("postgres: scan repository: %w", err)
 		}
-		r.CreatedAt = r.CreatedAt.UTC()
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -639,14 +1217,11 @@ func (s *ProjectStore) AddRepository(ctx context.Context, c Caller, projectID, n
 	}
 
 	var repo Repository
-	err = tx.QueryRow(ctx, `
+	repo, err = prjScanRepository(tx.QueryRow(ctx, fmt.Sprintf(`
 		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by, credential_secret_id)
 		VALUES ($1::uuid, $2, $3, $4, $5::uuid, NULLIF($6, '')::uuid)
-		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers`,
-		projectID, name, gitURL, defaultBranch, c.UserID, credentialSecretID).
-		Scan(&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-			&repo.CredentialSecretID, &repo.EnvironmentOverride, &repo.OrchestratorAnswers)
+		RETURNING %s`, prjRepositoryColumns),
+		projectID, name, gitURL, defaultBranch, c.UserID, credentialSecretID).Scan)
 	if err != nil {
 		if prjIsConflict(err) {
 			return Repository{}, ErrConflict
@@ -930,6 +1505,20 @@ func prjAPIErr(err error) error {
 		return nil
 	case errors.Is(err, ErrProjectNotFound):
 		return fmt.Errorf("%w: %w", api.ErrProjectNotFound, err)
+	case errors.As(err, new(*LocalFolderBoundCasing)):
+		// The path rule fired against a row whose path is spelled differently: the
+		// 409 must name the directory the project DOES bind, and the code must say
+		// that the two are not the same folder rather than the same folder twice.
+		var casing *LocalFolderBoundCasing
+		_ = errors.As(err, &casing)
+		return &api.RepositoryFolderCasing{BoundPath: casing.BoundPath, AskedPath: casing.AskedPath}
+	case errors.As(err, new(*LocalFolderNameConflict)):
+		// The NAME rule, not the path rule: the same 409 family as a taken git
+		// remote's name, with the name the folder derived for itself carried up so
+		// the answer can say it out loud.
+		var taken *LocalFolderNameConflict
+		_ = errors.As(err, &taken)
+		return &api.RepositoryNameConflict{Name: taken.Name, Path: taken.Path}
 	case errors.Is(err, ErrConflict):
 		return fmt.Errorf("%w: %w", api.ErrProjectConflict, err)
 	case errors.Is(err, ErrRepositoryCredentialInvalid):
@@ -938,7 +1527,20 @@ func prjAPIErr(err error) error {
 		return fmt.Errorf("%w: %w", api.ErrAgentProfileInvalid, err)
 	case errors.Is(err, ErrRepositoryEnvironmentInvalid):
 		return fmt.Errorf("%w: %w", api.ErrRepositoryEnvironmentInvalid, err)
+	case errors.Is(err, ErrLocalFolderBound):
+		// Its own sentinel, not ErrConflict: the 409 a caller gets for a taken
+		// repository NAME and the one it gets for an already-bound PATH need
+		// different sentences, and only this package knows which constraint fired.
+		return fmt.Errorf("%w: %w", api.ErrRepositoryFolderBound, err)
 	default:
+		// A coded folder refusal passes through as the api-coded problem the route
+		// renders, so the client's `code` is the store's own reason and not a
+		// paraphrase of one — the same shape conversations.go gives
+		// api.AgentProfileProblemError for a refused profile write.
+		var refusal *LocalFolderRefusal
+		if errors.As(err, &refusal) {
+			return &api.RepositoryFolderProblem{Code: refusal.Code, Detail: refusal.Detail}
+		}
 		return err
 	}
 }
@@ -1030,6 +1632,31 @@ func (a APIProjectStore) AddRepository(ctx context.Context, c api.Caller, projec
 		return api.RepositoryView{}, err
 	}
 	r, err := s.AddRepository(ctx, prjAPICaller(c), projectID, name, gitURL, defaultBranch, credentialSecretID)
+	if err != nil {
+		return api.RepositoryView{}, prjAPIErr(err)
+	}
+	return prjAPIRepository(r), nil
+}
+
+// AddLocalFolder implements api.ProjectStore: bind a folder of this machine in
+// place (ADR-0096 § 3). in.Local carries the deployment fact the route resolved,
+// and in.DataDir the installation's own tree, so the store can run the whole path
+// rule without importing a layout package it has no business knowing about.
+// The store's coded refusal travels as *api.RepositoryFolderProblem, the same shape
+// the profile writes use, so the route answers the client's code and not a
+// database error.
+func (a APIProjectStore) AddLocalFolder(ctx context.Context, c api.Caller, projectID string, in api.LocalFolderInput) (api.RepositoryView, error) {
+	s, err := a.pool()
+	if err != nil {
+		return api.RepositoryView{}, err
+	}
+	r, err := s.AddLocalFolder(ctx, prjAPICaller(c), projectID, LocalFolderInput{
+		Path:            in.Path,
+		Name:            in.Name,
+		ExecutionPolicy: in.ExecutionPolicy,
+		Local:           in.Local,
+		DataDir:         in.DataDir,
+	})
 	if err != nil {
 		return api.RepositoryView{}, prjAPIErr(err)
 	}
@@ -1130,6 +1757,20 @@ func prjAPIRepository(r Repository) api.RepositoryView {
 		// and never a null.
 		EnvironmentOverride: r.EnvironmentOverride,
 		OrchestratorAnswers: r.OrchestratorAnswers,
+		// ADR-0096 § 3 (L-D3): every row says which kind it is, and the three
+		// folder fields ride only on the row that can carry them. The empty string
+		// is "this row does not have one", which the wire renders as a null — a
+		// client must never be able to read a git remote as a folder whose policy
+		// was left unchosen, because that is the state L-D2 § 2 refuses to run.
+		Kind: r.Kind,
+	}
+	// The folder's three fields are served as explicit nulls on a row that has none,
+	// precisely because absence and "this kind does not carry it" must not be the
+	// same thing to a client: a git repository's local_vcs is not "unknown yet", it
+	// is a question the row does not ask. See Repository.kind in api/openapi.yaml.
+	if r.Kind == RepositoryKindLocalFolder {
+		path, vcs, policy := r.Path, r.LocalVCS, r.ExecutionPolicy
+		view.Path, view.LocalVCS, view.ExecutionPolicy = &path, &vcs, &policy
 	}
 	if r.CredentialSecretID != "" {
 		cred := r.CredentialSecretID

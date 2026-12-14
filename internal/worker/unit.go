@@ -116,7 +116,36 @@ type UnitService struct {
 	// per-request value because falling back from `required` is forbidden: a
 	// unit can only ever run in the mode the worker was started with.
 	Enforcement domain.EnforcementMode
-	Logger      *slog.Logger
+	// LocalOsUserHome is ADR-0096 § 2.1's `os_user` home: the directory an
+	// `os_user` turn gets as HOME — the operator's real account home. It is set
+	// ONLY by the local profile's own worker (`communication local`, where
+	// workers.local_profile is true), never read from an environment variable and
+	// never defaulted here: a shared runner must not be able to arm itself into
+	// the machine's own OS-user runner by leaving a field empty, which is the one
+	// thing the local fact exists to prevent. A unit asked to run `os_user` on a
+	// service that names no home fails its prepare rather than launching with a
+	// guessed HOME.
+	LocalOsUserHome string
+	// SandboxVerified is this worker's own ADR-0096 § 2.3 fact: the startup gate
+	// probed the backend and a child was OBSERVED enforcing (the same verification
+	// a `required` worker runs before it serves anything). It exists because § 2.3
+	// does not make nono required locally — it says nono is used WHEN PRESENT AND
+	// VERIFIED, and that where a verified sandbox exists the turn runs in it and
+	// the real enforcement is recorded. Without this field the honest answer for a
+	// `permissive-dev` local worker would be "never sandboxed", which is a claim
+	// about a machine this process never asked.
+	SandboxVerified bool
+	Logger          *slog.Logger
+}
+
+// osUserSandboxed is ADR-0096 § 2.3's fork for an `os_user` turn: this worker has
+// a sandbox backend and it verified it, so an `os_user` turn runs INSIDE the
+// sandbox and records the real enforcement instead of the "runs as your OS user"
+// label. A verified axis of `required` gets the same answer from the ordinary
+// path; this is the arm for a worker configured below `required` (which is the
+// only thing `communication local` registers, per ADR-0096 § 1.10).
+func (s *UnitService) osUserSandboxed() bool {
+	return s != nil && s.Sandbox != nil && s.SandboxVerified
 }
 
 // The worker used to memoize one materialized policy file per kind per process
@@ -224,6 +253,17 @@ type UnitRequest struct {
 	// the same profile answers a question read-only in one turn and edits its
 	// repository in the next, once a person has said it may.
 	RepoAccess string
+	// OsUser is ADR-0096 § 2.1's local execution policy for this turn: the agent
+	// runs as the installation's own OS user, unsandboxed, with the operator's
+	// real HOME — unless § 2.3's fork finds a verified sandbox, in which case the
+	// turn runs in it and records that instead. It is a request fact rather than a
+	// profile axis because the profile's permission mode is read by the turn loop
+	// (never re-derived here) and because a unit must not be able to talk itself
+	// into the mode: only the local worker's `os_user` arm sets it, and Prepare
+	// honours it only when the service names a LocalOsUserHome (so a shared worker
+	// that somehow reached this request still cannot point an agent at a home it
+	// was not given).
+	OsUser bool
 }
 
 // ProjectRepo is one repository with its identity.
@@ -324,6 +364,25 @@ type Unit struct {
 	// conversation's read-only state is a fact about the launch, and a later
 	// reader must be able to tell it from the profile's own axes.
 	RepoAccess string
+	// osUser is this unit's ADR-0096 § 2.1 local execution policy, carried as a
+	// fact of the prepare rather than re-read from the claim: every arm that
+	// treats the unit differently (no home seeding, no provider-config rewrite, no
+	// secret materialization, a plan labelled `os_user`, the visuals credential
+	// under the real HOME) asks OsUser() rather than trusting a caller to remember.
+	osUser bool
+	// osUserUnsandoxed is the half of `os_user` that the § 2.3 fork decides: the
+	// unit really does run with no sandbox. It is the ONLY condition under which
+	// the `os_user`-specific concessions apply (real HOME, no seeding, no secrets,
+	// no commit attribution of the worker's, the `os_user` plan label). An
+	// `os_user` unit whose worker has a verified sandbox is an ordinary sandboxed
+	// unit, and pretending otherwise would let a turn that ran inside nono journal
+	// "no sandbox" — the § 2.5 inversion of the same lie.
+	osUserUnsandoxed bool
+	// localHome is the HOME an os_user unit launches with — the operator's real
+	// account directory, resolved from UnitService.LocalOsUserHome at prepare. It
+	// is separate from Layout.Home, which stays the worker-owned unit home and is
+	// still what Cleanup removes.
+	localHome string
 
 	// Env is the repository's declared environment prepared before this unit
 	// (ADR-0093); the zero value is the base image. Its PathEntries and Env
@@ -389,6 +448,14 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 	if req.ConversationID == "" || req.ProjectID == "" || req.WorkerID == "" {
 		return nil, errors.New("worker: a unit request needs a conversation, a project and a worker")
 	}
+	// ADR-0096 § 2.4: an `os_user` unit points the agent at the operator's real
+	// HOME, and a service that was never told what that HOME is must refuse rather
+	// than guess one — the alternative is launching an unsandboxed agent with an
+	// environment this process cannot account for. Nothing was claimed or written
+	// when this fires: the check sits before the first store call on purpose.
+	if req.OsUser && s.LocalOsUserHome == "" {
+		return nil, errors.New("worker: an os_user unit needs a worker configured with a local OS-user home (ADR-0096 § 2.4): this unit service names none, so the turn is refused rather than launched with a guessed HOME")
+	}
 	log := s.logger()
 	// The launcher always comes from the request, never from the stored axes.
 	// A profile revision naming a different launcher than the control plane
@@ -414,6 +481,16 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 				slog.String("profile_requests", string(asked)),
 				slog.String("worker_mode", string(s.enforcement())))
 		}
+		req.Axes.SandboxEnforcement = s.enforcement()
+	}
+	// ADR-0096 § 2.5: an `os_user` turn that runs with NO boundary records the
+	// worker's own registration as its axis (a local worker runs `permissive-dev`,
+	// and migration 00044's pair CHECK is what keeps an `os_user`+`required`
+	// profile row from existing), so its journal can never claim a boundary the
+	// mode denies. § 2.3's fork is the exception and it needs no exception here:
+	// an os_user turn that runs inside a verified sandbox is on the chain, and the
+	// chain's own `sandbox.verified` row is what the enforcement read reports.
+	if req.OsUser && !s.osUserSandboxed() {
 		req.Axes.SandboxEnforcement = s.enforcement()
 	}
 
@@ -518,6 +595,19 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 		extraEnv:        append([]string(nil), req.ExtraEnv...),
 		extraEgress:     append([]string(nil), req.ExtraEgressHosts...),
 		Enforcement:     s.enforcement(), logger: log,
+		osUser:           req.OsUser,
+		osUserUnsandoxed: req.OsUser && !s.osUserSandboxed(),
+	}
+	if req.OsUser {
+		// The HOME the agent will really get, when § 2.3's fork does not send this
+		// turn into a verified sandbox. Layout.Home stays the unit's own
+		// (worker-owned) directory: it is what TMPDIR derives from, what the
+		// sandbox grants would have named, and what Cleanup removes — the user's
+		// home is never a cleanup target. Under § 2.3's sandboxed arm the override
+		// stays empty, because that turn's HOME is the unit's own granted tree.
+		if unit.osUserUnsandoxed {
+			unit.localHome = s.LocalOsUserHome
+		}
 	}
 
 	// A commit-granting profile with no configured identity is a refusal, not a
@@ -536,19 +626,33 @@ func (s *UnitService) Prepare(ctx context.Context, req UnitRequest) (*Unit, erro
 	}
 	// The agent's HOME needs its git identity seeded before anything can commit
 	// in there (probe P6), and before APM runs (probe A2: apm writes into HOME).
-	if err := s.Workspaces.SeedAgentHome(unit.Layout.Home, wsgit.GitIdentity{
-		Name: s.GitIdentity.Name, Email: s.GitIdentity.Email,
-	}); err != nil {
-		return unit, err
-	}
-	// ADR-0059 gap P5, closed by ADR-0069: the launcher's per-turn provider
-	// config (agent-home models.json + the defaultProvider/defaultModel pin)
-	// joins the agent HOME before launch, same as the attempt path.
-	// It carries base URL + model only; the API key rides ADR-0040's
-	// environment channel (Unit.Verify), never this file.
-	if launcher, ok := acp.LookupLauncher(req.LauncherID); ok {
-		if _, err := launcher.WriteProviderConfigModel(unit.Layout.Home, req.Axes.Model); err != nil {
+	//
+	// ADR-0096 § 2.1 skips both writes when the turn really runs with no boundary,
+	// and the reason is that the HOME is not a per-unit directory any more — it is
+	// a person's account directory, with their own `.gitconfig`, their own identity
+	// and their own provider logins. Writing into it would make Communication the
+	// author of a change to the user's dotfiles, which the ADR's residual-risk list
+	// never offered (r-l2 § 4: that file *is* the user's login). The agent inherits
+	// the user's config instead, exactly as a terminal launch would — and the
+	// commit-grant identity refusal above is deliberately left standing, because a
+	// profile that grants commits has to name SOME identity source: under the
+	// unsandboxed arm that source is the user's own `~/.gitconfig`, and this worker
+	// lends it nothing.
+	if !unit.osUserUnsandoxed {
+		if err := s.Workspaces.SeedAgentHome(unit.Layout.Home, wsgit.GitIdentity{
+			Name: s.GitIdentity.Name, Email: s.GitIdentity.Email,
+		}); err != nil {
 			return unit, err
+		}
+		// ADR-0059 gap P5, closed by ADR-0069: the launcher's per-turn provider
+		// config (agent-home models.json + the defaultProvider/defaultModel pin)
+		// joins the agent HOME before launch, same as the attempt path.
+		// It carries base URL + model only; the API key rides ADR-0040's
+		// environment channel (Unit.Verify), never this file.
+		if launcher, ok := acp.LookupLauncher(req.LauncherID); ok {
+			if _, err := launcher.WriteProviderConfigModel(unit.Layout.Home, req.Axes.Model); err != nil {
+				return unit, err
+			}
 		}
 	}
 
@@ -682,7 +786,31 @@ func (u *Unit) Verify(ctx context.Context, launcher acp.Launcher) (acp.LaunchPla
 	if err != nil {
 		return acp.LaunchPlan{}, err
 	}
-	if u.Enforcement == domain.EnforceDisabled || u.Enforcement == domain.EnforcePermissiveDev {
+	if u.osUserUnsandoxed {
+		// ADR-0096 § 2.1 (L-D2): "runs as your OS user" is the *absence* of a
+		// boundary stated in the plan itself, so it takes the plain path whatever
+		// the worker's configured axis says — there is no chain to run, no policy
+		// file to materialize, and no `sandbox.verified` row this turn may write.
+		// The label is the mode's own name, not `permissive-dev`/`disabled`, so a
+		// reader of the journal can tell the local policy apart from a team worker
+		// configured permissively (ADR-0096 § 2.5: no unsandboxed run reads as a
+		// sandboxed one, and no sandboxed run reads as this either).
+		//
+		// It is also the one arm with NO fallback. `plainPlan` answers a broken
+		// credential configuration by launching anyway with a two-entry environment
+		// and a WARN — which is what `permissive-dev` is for, an operator who asked
+		// for an unsandboxed run and is told so. Here the same swallow would name
+		// the UNIT's throwaway HOME in an `os_user`-labelled plan and journal "runs
+		// as your OS user" over it: a plan whose label describes a reach the child
+		// does not have, in the one direction § 2.5 forbids. So the env is built
+		// here, and an error is the turn's failure rather than a degraded launch.
+		env, err := u.adapterEnv(launcher)
+		if err != nil {
+			return acp.LaunchPlan{}, fmt.Errorf("worker: os_user refuses to guess the launch environment (ADR-0096 § 2.5): %w", err)
+		}
+		return u.plainPlanWithEnv(launcher, acp.UnsandboxedOsUser, kv, apiKV, env), nil
+	}
+	if !u.sandboxChain() {
 		// The two configured non-required modes are still explicit about what
 		// they are: isolation="none" rides every event about them (05).
 		return u.plainPlan(launcher, string(u.Enforcement), kv, apiKV), nil
@@ -827,15 +955,35 @@ func (u *Unit) adapterEnv(launcher acp.Launcher) ([]string, error) {
 		// carries no attempt id.
 		extra = append(extra, "COMMUNICATION_CONVERSATION_ID="+u.ConversationID)
 	}
+	// ADR-0096 § 2.1: under the unsandboxed `os_user` arm the agent inherits the
+	// operator's own `~/.gitconfig` and any repo-local identity, and the worker's
+	// fallback attribution (`Communication Local <local@localhost>`, cmd/
+	// communication/local.go) must not silently override it — GIT_AUTHOR_*/
+	// GIT_COMMITTER_* outrank every config file git would otherwise read, so
+	// exporting them here would author the user's history as Communication. Zero
+	// the pair for that arm; § 2.3's sandboxed arm keeps it, because there the
+	// unit's own seeded `.gitconfig` is the only identity source that exists.
+	gitIdentity := u.svc.GitIdentity
+	if u.osUserUnsandoxed {
+		gitIdentity = acp.GitIdentityEnv{}
+	}
 	env, err := acp.LaunchEnv(acp.EnvRequest{
 		Home:    u.Layout.Home,
 		Scratch: u.Layout.Scratch,
+		// ADR-0096 § 2.1: under the unsandboxed `os_user` arm the HOME the child
+		// gets is the operator's own account directory, not the unit's. It is empty
+		// otherwise — including under § 2.3's sandboxed arm, where the sandbox
+		// grants name the unit's own tree and a real HOME would name a directory no
+		// grant covers. The unit's Layout.Home stays what TMPDIR derives from, so
+		// the per-turn temp root is still worker-owned and disposable.
+		LocalHome: u.localHome,
 		// Under a sandbox the launcher's `env HOME=…` hop owns HOME; naming it
 		// here too is exactly the confusion C-H1 is about, and nono's argv
 		// builder refuses a caller-supplied HOME outright. Without a sandbox
-		// there is no hop, so HOME has to come from here.
+		// there is no hop, so HOME has to come from here — and under the
+		// unsandboxed `os_user` arm that "here" is the operator's own directory.
 		OmitHome:    u.hopsHome(),
-		GitIdentity: u.svc.GitIdentity,
+		GitIdentity: gitIdentity,
 		Auth:        auth,
 		SecretEnv:   secretEnv,
 		Extra:       extra,
@@ -849,24 +997,48 @@ func (u *Unit) adapterEnv(launcher acp.Launcher) ([]string, error) {
 	return applyEnvResult(env, u.Env), nil
 }
 
-// hopsHome reports whether the launcher will apply the agent's HOME itself.
-func (u *Unit) hopsHome() bool {
-	return u.Enforcement == domain.EnforceRequired && u.svc.Sandbox != nil
+// sandboxChain reports whether this unit's launch goes through the verify-then-run
+// chain: either the worker is configured `required`, or ADR-0096 § 2.3's fork
+// applies and an `os_user` turn on a worker that VERIFIED its sandbox runs inside
+// it. Both arms exec the sandbox binary, so both own HOME through the launcher's
+// `env` hop — which is why hopsHome reads this and not the configured mode alone.
+func (u *Unit) sandboxChain() bool {
+	if u.svc.Sandbox == nil {
+		return false
+	}
+	if u.Enforcement == domain.EnforceRequired {
+		return true
+	}
+	return u.osUser && !u.osUserUnsandoxed
 }
+
+// hopsHome reports whether the launcher will apply the agent's HOME itself.
+func (u *Unit) hopsHome() bool { return u.sandboxChain() }
 
 // plainPlan is the non-required-mode plan: the adapter itself, with the same
 // from-scratch environment, labelled with the mode so nothing can read the turn
 // as sandboxed.
+//
+// The fallback below belongs to THIS function and to the two configured
+// non-required modes only: a broken credential configuration in a *non-required*
+// mode is the mode's whole purpose — the operator asked for the run anyway, and
+// the label says it ran with nothing. An `os_user` launch never comes through
+// here: see the strict arm in Verify.
 func (u *Unit) plainPlan(launcher acp.Launcher, mode string, oauthKV string, apiKeyKV string) acp.LaunchPlan {
 	env, err := u.adapterEnv(launcher)
 	if err != nil {
-		// A broken credential configuration in a *non-required* mode is the
-		// mode's whole purpose: the operator asked for the run anyway, and the
-		// label says it ran with nothing.
 		env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + u.Layout.Home}
 		u.logger.Warn("adapter environment could not be built for an unsandboxed launch",
 			slog.String("mode", mode), slog.String("error", err.Error()))
 	}
+	return u.plainPlanWithEnv(launcher, mode, oauthKV, apiKeyKV, env)
+}
+
+// plainPlanWithEnv is the labelled, unsandboxed plan assembled from an environment
+// somebody else decided on. Splitting it out is what lets the `os_user` arm refuse
+// a broken environment instead of replacing it: the two arms differ in exactly one
+// thing — what happens when adapterEnv returns an error.
+func (u *Unit) plainPlanWithEnv(launcher acp.Launcher, mode string, oauthKV string, apiKeyKV string, env []string) acp.LaunchPlan {
 	if oauthKV != "" {
 		// Unsandboxed (ADR-0040): the token joins the adapter's real exec
 		// environment — an environment, not argv.
@@ -907,6 +1079,36 @@ func (u *Unit) LaunchSpecFor(launcher acp.Launcher) (nono.LaunchSpec, error) {
 // C-CWD showed a cwd outside the grants silently relocating the child to /
 // rather than refusing the launch.
 func (u *Unit) WorkDir() string { return u.Plan.Cwd }
+
+// OsUser reports whether this unit was asked to run under ADR-0096 § 2.1's local
+// execution policy: the agent is the operator's own OS user, unsandboxed, with the
+// real HOME — unless § 2.3's fork found a verified sandbox, in which case
+// OsUserUnsandoxed is false and the turn ran inside the boundary like any other.
+// Readers take the fact from the unit rather than from the claim, so a session that
+// outlives its turn (ADR-0092) still knows what it was launched as.
+func (u *Unit) OsUser() bool { return u != nil && u.osUser }
+
+// OsUserUnsandoxed reports whether the unit really ran with NO sandbox: the
+// `os_user` policy, on a worker with no verified sandbox to run it in. This is the
+// condition every `os_user` concession keys off, and the one the transcript's
+// execution-policy line may describe.
+func (u *Unit) OsUserUnsandoxed() bool { return u != nil && u.osUserUnsandoxed }
+
+// AgentHome is the directory the launched agent's HOME names — the answer the
+// ADR-0097 § 2 visuals credential needs, since its file lives under the HOME the
+// launch environment points at. For every sandboxed unit that is the unit's own
+// throwaway home; under `os_user` it is the operator's real account directory
+// (ADR-0096 § 2.1), which is why the credential's path is asked from the unit
+// instead of read off the layout.
+func (u *Unit) AgentHome() string {
+	if u == nil {
+		return ""
+	}
+	if u.osUserUnsandoxed && u.localHome != "" {
+		return u.localHome
+	}
+	return u.Layout.Home
+}
 
 // rebuildPlan recomputes the grant set. It exists because the credential
 // directories and the exclusion set are not known at topology time, and because
@@ -1043,6 +1245,17 @@ func (u *Unit) stageAPM(ctx context.Context, req UnitRequest) error {
 // materializeSecrets is contract § 4.2 step 3.
 func (u *Unit) materializeSecrets(ctx context.Context, req UnitRequest) error {
 	if u.svc.Secrets == nil || req.NoProjectSecrets {
+		return nil
+	}
+	// ADR-0096 § 2.1: a project secret never enters an UNSANDBOXED `os_user`
+	// launch. The process already has the operator's whole account reach, so
+	// delivering a scoped secret into its environment would widen nothing the user
+	// could not already read by hand — and ADR-0096 § 2 states the policy as the
+	// *absence* of a boundary, not the presence of one. § 2.3's sandboxed arm
+	// materializes normally: there the boundary is what the ordinary ADR-0018
+	// discipline assumes, and withholding a mount the profile named would be a
+	// different turn than the one the profile says ran.
+	if u.osUserUnsandoxed {
 		return nil
 	}
 	var extra []string

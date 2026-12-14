@@ -127,6 +127,14 @@ func (p *evtProject) ListRepositories(context.Context, Caller, string) ([]Reposi
 func (p *evtProject) AddRepository(context.Context, Caller, string, string, string, string, string) (RepositoryView, error) {
 	return RepositoryView{}, errors.New("evtProject: AddRepository not expected")
 }
+
+// AddLocalFolder is ADR-0096 § 3's write path: the routes this file mounts never reach it,
+// and a fake that accepted a folder binding would be claiming a local profile it does not
+// have.
+func (p *evtProject) AddLocalFolder(context.Context, Caller, string, LocalFolderInput) (RepositoryView, error) {
+	return RepositoryView{}, errors.New("evtProject: AddLocalFolder not expected")
+}
+
 func (p *evtProject) PatchRepository(context.Context, Caller, string, string, RepositoryPatch) (RepositoryView, error) {
 	return RepositoryView{}, errors.New("evtProject: PatchRepository not expected")
 }

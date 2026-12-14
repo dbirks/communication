@@ -898,6 +898,9 @@ describe("the transcript's system notes (conversation.notice)", () => {
   const workspaceNote =
     'workspace: mirror /repos/emu/server.git has no branch "main" to base server on ' +
     "(ADR-0017 D2 refuses a branch-name guess)";
+  const policyNote =
+    "Runs as your OS user — no sandbox: this agent has your own account's access to your " +
+    "files (ADR-0096 § 2.4).";
 
   const systemTexts = (items: ReturnType<typeof projectTranscript>["items"]) =>
     items.flatMap((item) => (item.kind === "system" ? [item.text] : []));
@@ -935,6 +938,25 @@ describe("the transcript's system notes (conversation.notice)", () => {
     const note = transcript.items[0];
     expect(note?.kind === "system" && note.noticeKind).toBe("mail_readonly");
     expect(note?.kind === "system" && note.raw).toBe("kind mail_readonly");
+  });
+
+  it("carries the execution_policy notice as a system line with its kind", () => {
+    // ADR-0096 § 2.4: the label must reach the transcript as a journal fact, and it
+    // must stay OUT of the agent's words — the mail answer quotes
+    // `conversation.message.agent` rows only, so a note folded into an answer would
+    // be attributed to the agent that never said it.
+    const transcript = projectTranscript(
+      frames(
+        ["conversation.notice", { kind: "execution_policy", text: policyNote }],
+        ["conversation.message.agent", { text: "A single README.", final: true }],
+      ),
+    );
+    const note = transcript.items[0];
+    expect(note?.kind === "system" && note.noticeKind).toBe("execution_policy");
+    expect(note?.kind === "system" && note.raw).toBe("kind execution_policy");
+    const agent = transcript.items[1];
+    expect(agent?.kind === "agent" && agent.text).toBe("A single README.");
+    expect(systemTexts(transcript.items).join(" ")).not.toContain("README");
   });
 
   it("renders a kind this build has no words for as the worker's own line", () => {

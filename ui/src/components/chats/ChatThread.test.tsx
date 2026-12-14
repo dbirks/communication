@@ -3,16 +3,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatThread } from "./ChatThread";
-import type { Conversation } from "../../api/types";
+import type { Conversation, TurnSandbox } from "../../api/types";
+import { EXECUTION_POLICY_COPY } from "../../api/sandbox";
 import {
   FakeEventSource,
   claudeProfile,
+  conversationEvent,
   conversationFixture,
   conversationId,
   envelopeFixture,
   meFixture,
   mockFetch,
   projectFixture,
+  turnId,
+  turnSandboxFixture,
   type RouteStub,
 } from "../../test/fakes";
 
@@ -87,6 +91,98 @@ describe("ChatThread Details sheet part-of-run-link", () => {
     fireEvent.click(await screen.findByTestId("chat-menu-details"));
     const sheet = await screen.findByTestId("chat-details-sheet");
     expect(within(sheet).queryByTestId("part-of-run-link")).toBeNull();
+  });
+});
+
+describe("ChatThread execution-policy wiring (ADR-0096 § 2.1, § 2.5)", () => {
+  /** The record a turn with NO `sandbox.*` row gets (`m3api.go`): stage `none`,
+   * nothing verified, no enforcement axis, no grants. An `os_user` launch writes
+   * exactly this, and so does a `permissive-dev` TEAM worker and a turn that never
+   * launched — which is the whole reason the panel may not answer from the shape
+   * alone, and why what it does answer is per turn. */
+  const emptyRecord: TurnSandbox = {
+    ...turnSandboxFixture,
+    turn_id: turnId,
+    stage: "none",
+    backend: "none",
+    verified: false,
+    enforcement: null,
+    workspace_id: null,
+    worker_id: null,
+    policy_digest: null,
+    grants: [],
+    denied_what: [],
+    child_started: false,
+  };
+
+  const withActiveTurn: Conversation = {
+    ...conversationFixture,
+    id: conversationId,
+    active_turn: {
+      id: turnId,
+      conversation_id: conversationId,
+      status: "running",
+      submitted_by: meFixture.id,
+      created_at: "2026-10-14T18:10:00Z",
+    },
+  };
+
+  const policyLine =
+    "Runs as your OS user — no sandbox. This agent can use everything your account can.";
+
+  /** Frames on the chat's own stream — the way a live turn reaches the fold. */
+  function emit(events: Parameters<typeof FakeEventSource.prototype.emit>[0][]) {
+    const stream = FakeEventSource.instances.find((source) =>
+      source.url.includes(`/api/v1/conversations/${conversationId}/events`),
+    );
+    if (!stream) throw new Error("the chat opened no conversation stream");
+    act(() => {
+      for (const event of events) stream.emit(event);
+    });
+  }
+
+  it("claims the policy on the panel of the turn whose notice says so", async () => {
+    renderThread(withActiveTurn, [{ path: `/api/v1/turns/${turnId}/sandbox`, body: emptyRecord }]);
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    fireEvent.click(await screen.findByTestId("chat-menu-details"));
+    emit([
+      conversationEvent("conversation.notice", {
+        kind: "execution_policy",
+        text: policyLine,
+        turn_id: turnId,
+      }),
+    ]);
+
+    const alert = await screen.findByTestId("sandbox-execution-policy");
+    expect(alert.textContent).toContain(EXECUTION_POLICY_COPY);
+    expect(screen.getByTestId("sandbox-verdict").textContent).toContain("Runs as your OS user");
+  });
+
+  it("keeps the claim off the panel of a later turn that did not run that way", async () => {
+    // The thread ADR-0068 makes ordinary: an `os_user` turn, then the controller
+    // switches the chat, then a turn on a sandboxed profile. The panel is open on
+    // the LATEST turn, whose record is the same empty shape the first turn's was —
+    // and printing "Runs as your OS user" over it would be ADR-0096 § 2.5's exact
+    // inversion: a sandboxed run labelled with the policy it did not run under.
+    const earlierTurn = "01987a7d-1111-7000-8000-000000000001";
+    renderThread(withActiveTurn, [{ path: `/api/v1/turns/${turnId}/sandbox`, body: emptyRecord }]);
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    fireEvent.click(await screen.findByTestId("chat-menu-details"));
+    emit([
+      conversationEvent("conversation.notice", {
+        kind: "execution_policy",
+        text: policyLine,
+        turn_id: earlierTurn,
+      }),
+    ]);
+
+    // The panel rendered the record it was given, and said nothing about OS users.
+    await screen.findByTestId("sandbox-verdict-panel");
+    expect(screen.queryByTestId("sandbox-execution-policy")).toBeNull();
+    expect(screen.getByTestId("sandbox-verdict").textContent).toContain("unknown enforcement");
+    expect(screen.getByTestId("sandbox-verdict-panel").textContent).not.toContain(
+      "Runs as your OS user",
+    );
   });
 });
 

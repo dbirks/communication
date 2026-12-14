@@ -66,6 +66,26 @@ const repoFixture = (name: string) => ({
   created_at: "2026-10-14T15:00:00Z",
 });
 
+/**
+ * A bound folder (ADR-0096 § 3): the kind the server states, the path it carries
+ * instead of a branch, and no `default_branch` — a folder has none. A chat cannot
+ * be bound to it until L2-B4b runs folders in place, so this pane must not offer it
+ * (finding 1): a chip that lists a repository the create route will refuse is a
+ * control that can only ever fail.
+ */
+const folderFixture = (name: string, path: string) => ({
+  id: `01987a79-f01d-7000-8000-${name}`,
+  project_id: projectFixture.id,
+  name,
+  git_url: `file://${path}`,
+  default_branch: "",
+  created_at: "2026-10-14T15:00:00Z",
+  kind: "local_folder",
+  path,
+  local_vcs: "none",
+  execution_policy: "os_user",
+});
+
 function renderNewChat(
   scope: string | null,
   items: ConversationSummary[] = recentItems,
@@ -352,6 +372,53 @@ describe("the repository chip", () => {
 
   it("shows no chip at all for a project with no repositories", async () => {
     renderNewChat(null, [], []);
+    await screen.findByTestId("new-chat-prompt-send");
+    expect(screen.queryByTestId("new-chat-repo-chip")).toBeNull();
+  });
+
+  // ADR-0096 L2-B4a (finding 1): a bound folder is a repository the create route
+  // refuses with `422 local_folder_not_runnable_yet`, so the scope picker omits it.
+  // The row is not hidden from the project — the Repositories panel shows it with
+  // its path — it is only the chat scope that cannot wear it yet.
+  it("omits a bound folder from the chip, the menu and the one-repository preselect", async () => {
+    const { requests } = renderNewChat(
+      null,
+      [],
+      [repoFixture("api"), folderFixture("my-app", "/home/u/app")],
+    );
+
+    // Exactly one BINDABLE repository, so the rule "one repository is preselected"
+    // still fires — the folder does not count toward it and does not defeat it.
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    await waitFor(() => expect(chip.textContent).toContain("api"));
+
+    fireEvent.click(chip);
+    const menu = await screen.findByTestId("new-chat-repo-menu");
+    expect(menu.textContent).not.toContain("my-app");
+    expect(screen.queryByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app")).toBeNull();
+
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), { target: { value: "Ship it" } });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    // And the body carries the remote the operator could see, never the folder the
+    // server would refuse.
+    expect(
+      JSON.parse(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0]
+          .body!,
+      ),
+    ).toMatchObject({ repository: "api" });
+  });
+
+  it("shows no chip when the project's only repository is a bound folder", async () => {
+    // The local profile's most common state on day one: one folder bound from the
+    // command line, no chats bindable to it yet. No chip is the honest shape — a
+    // menu whose every row is a refusal is worse than no menu.
+    renderNewChat(null, [], [folderFixture("my-app", "/home/u/app")]);
     await screen.findByTestId("new-chat-prompt-send");
     expect(screen.queryByTestId("new-chat-repo-chip")).toBeNull();
   });

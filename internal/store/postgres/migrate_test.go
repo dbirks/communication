@@ -440,7 +440,21 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // TestLocalProfileOsUserIndex00046RoundTrip, and dropping it degrades the guards
 // to their pre-00046 probe rather than weakening them — the predicate is the
 // guarantee, the index is only its cost.
-const migHeadVersion = 46
+// Head bump for 00047 (ADR-0096 § 3, the folder-bind-once rule):
+// repositories_local_folder_path_key, a UNIQUE PARTIAL index on
+// (project_id, lower(git_url) COLLATE "C") WHERE kind = 'local_folder'. 00044 put
+// the folder's pair CHECK on the table and left the path rule to the store's
+// insert, which is a race rather than a constraint; the CLI's idempotent restart
+// and the API's 409 both ask that rule, so it now lives where two concurrent
+// writers must obey it. Partial on kind because a team deployment's git remotes may
+// repeat one URL under two names today (git_url carries no constraint, and existing
+// rows depend on that), and lower(... ) COLLATE "C" so the dedup does not depend on
+// the database's default collation. It rides its own file for 00046's reason:
+// 00044 is deployed, and a migration that ran is history, not a draft (ADR-0013).
+// The rollback is TestMigration00047LocalFolderPathRoundTrip, and dropping the
+// index returns the rule to the store's guard alone — the same shape 00044 left, so
+// the guard is the guarantee and the index is its cost and its race-proofing.
+const migHeadVersion = 47
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.

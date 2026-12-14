@@ -957,7 +957,7 @@ function markTurns(
   const out: TranscriptItem[] = [];
   let lastTurn: string | null = null;
   for (const item of items) {
-    const turn = "turnId" in item ? item.turnId : null;
+    const turn = "turnId" in item ? (item.turnId ?? null) : null;
     if (turn !== null && turn !== lastTurn) {
       lastTurn = turn;
       const author = authorByTurn.get(turn);

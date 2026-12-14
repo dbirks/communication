@@ -554,17 +554,19 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 		setArgs = append(setArgs, *in.OrchestratorAnswers)
 		setClauses = append(setClauses, fmt.Sprintf("orchestrator_answers = $%d", len(setArgs)+2))
 	}
-	var repo Repository
 	sql := fmt.Sprintf(`
 		UPDATE repositories SET %s
 		 WHERE id = $1::uuid AND project_id = $2::uuid
-		RETURNING id, project_id::text, name, git_url, default_branch, created_at,
-		          COALESCE(credential_secret_id::text, ''), environment_override, orchestrator_answers`,
+		RETURNING `+prjRepositoryColumns,
 		strings.Join(setClauses, ", "))
-	err = tx.QueryRow(ctx, sql,
-		append([]any{prjCleanUUID(repositoryID), projectID}, setArgs...)...).Scan(
-		&repo.ID, &repo.ProjectID, &repo.Name, &repo.GitURL, &repo.DefaultBranch, &repo.CreatedAt,
-		&repo.CredentialSecretID, &repo.EnvironmentOverride, &repo.OrchestratorAnswers)
+	// The shared column list and the shared scan, here too: PATCH returns the whole
+	// repository, and a repository read that drops `kind` answers a kind the enum
+	// does not contain (ADR-0096 § 3 review, finding 2 — the RETURNING below this
+	// comment was written before migration 00044's columns existed and nothing
+	// reminded it). A folder whose kind comes back "" also loses its path at the
+	// view, so the UI prints the `file:///…` storage form the schema forbids.
+	repo, err := prjScanRepository(tx.QueryRow(ctx, sql,
+		append([]any{prjCleanUUID(repositoryID), projectID}, setArgs...)...).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repository{}, ErrProjectNotFound
 	}
@@ -584,7 +586,6 @@ func (s *ProjectStore) PatchRepository(ctx context.Context, c Caller, projectID,
 		}
 		return Repository{}, fmt.Errorf("postgres: patch repository: %w", err)
 	}
-	repo.CreatedAt = repo.CreatedAt.UTC()
 	if in.EnvironmentOverride != nil {
 		if _, err := AppendEvent(ctx, tx, events.New{
 			Type:           events.TypeRepositoryEnvironmentOverrideChanged,

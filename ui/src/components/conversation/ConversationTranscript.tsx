@@ -32,6 +32,7 @@ import type { EventEnvelope } from "../../api/types";
 import { agentDisplayForLauncher, launcherNameSource } from "./agentNames";
 import { AgentSwitchDivider, agentSwitchFromEvent } from "./AgentSwitchDivider";
 import { renderItemsWithEnvironment } from "./EnvironmentCard";
+import { renderItemsWithExecutionPolicy } from "./ExecutionPolicyNote";
 import { MailCard, mailAskedFromEvent, mergeMailAnswered, type MailCardData } from "./MailCard";
 import { renderSplitAtTurnFailures } from "./TurnFailureNotice";
 import { useStickyTranscript } from "./useTranscriptScroll";
@@ -325,15 +326,22 @@ export function ConversationTranscript({ session }: ConversationTranscriptProps)
    * prints its `EnvironmentCard` (preparing/failed) or its muted prepared
    * line in the list's place, and the flat `Transcript` (whose item switch
    * has no arm for them) never sees one.
+   *
+   * An `execution_policy` notice (ADR-0096 § 2.1, kind `execution_policy`) is
+   * cut first of all, into `ExecutionPolicyNote`: the muted fold line is honest
+   * text, and the ADR requires the policy to be visible on the chat rather than
+   * one system note among many.
    */
   const runFor = (items: TranscriptItem[], agentName: string, keyBase: string) =>
-    renderItemsWithEnvironment(items, keyBase, (list) =>
-      renderSplitAtTurnFailures(
-        list,
-        events,
-        `${keyBase}-plain`,
-        (inner) => transcriptFor(inner, agentName),
-        agentNameForLauncher,
+    renderItemsWithExecutionPolicy(items, `${keyBase}-policy`, (policyCut) =>
+      renderItemsWithEnvironment(policyCut, keyBase, (list) =>
+        renderSplitAtTurnFailures(
+          list,
+          events,
+          `${keyBase}-plain`,
+          (inner) => transcriptFor(inner, agentName),
+          agentNameForLauncher,
+        ),
       ),
     );
 

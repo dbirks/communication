@@ -840,10 +840,30 @@ func (s *TurnStore) SetConversationStatus(ctx context.Context, conversationID, s
 }
 
 // ProjectRepos lists the project's repositories for workspace prep.
+//
+// A bound local folder (ADR-0096 § 3, migration 00044/00047) is REFUSED here, and
+// the refusal belongs in this read rather than further down. The conversation path
+// prepares every repository the project names as a git working tree: mirror clone,
+// linked worktree, run ref, the ADR-0091 contract this read exists to serve. A
+// `local_folder` row is none of those — it is a directory that already exists on
+// someone's machine, with their uncommitted work in it, and ADR-0096 § 3.1 is
+// explicit that binding it in place is a local-only exception to that contract,
+// while § 3.3 forbids the product from ever running commit, push, stash, reset or
+// clean against it. Treating the row as a git repo would clone from `file:///path`
+// and hand the agent a COPY, which is the thing the section exists to prevent; the
+// capture path would then commit into the user's checkout, which is the thing it
+// exists to punish. There is no honest intermediate for that in this build, so the
+// turn fails with the sentence that says when it stops being true.
+//
+// The whole project's read refuses, not just the folder's row: a list with the
+// folder quietly dropped would prepare a workspace missing a repository the chat
+// can see, and a transcript that ran against half the project is a lie about scope
+// (ADR-0067's whole subject). L2-B4b replaces this arm with the folder's own
+// prepare, and the read it needs is one row per kind.
 func (s *TurnStore) ProjectRepos(ctx context.Context, projectID string) ([]worker.Repo, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id::text, name, git_url, default_branch, COALESCE(credential_secret_id::text, ''),
-		       environment_override
+		       environment_override, kind
 		FROM repositories WHERE project_id = $1 ORDER BY name`,
 		projectID)
 	if err != nil {
@@ -853,9 +873,15 @@ func (s *TurnStore) ProjectRepos(ctx context.Context, projectID string) ([]worke
 	var out []worker.Repo
 	for rows.Next() {
 		var r worker.Repo
+		var kind string
 		if err := rows.Scan(&r.ID, &r.Name, &r.GitURL, &r.DefaultBranch, &r.CredentialSecretID,
-			&r.EnvironmentOverride); err != nil {
+			&r.EnvironmentOverride, &kind); err != nil {
 			return nil, fmt.Errorf("postgres: scan repository: %w", err)
+		}
+		if kind == "local_folder" {
+			return nil, fmt.Errorf(
+				"postgres: repository %q (%s) is a bound local folder: chatting a folder in place runs in L2-B4b (ADR-0096 § 3), and until then no turn may prepare it as a git repository",
+				r.Name, r.ID)
 		}
 		out = append(out, r)
 	}

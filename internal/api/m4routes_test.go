@@ -67,6 +67,13 @@ func (p *m4Projects) ListRepositories(context.Context, Caller, string) ([]Reposi
 func (p *m4Projects) AddRepository(context.Context, Caller, string, string, string, string, string) (RepositoryView, error) {
 	return RepositoryView{}, nil
 }
+
+// AddLocalFolder is ADR-0096 § 3's write path: the routes this file mounts never reach it,
+// and a fake that accepted a folder binding would be claiming a local profile it does not
+// have.
+func (p *m4Projects) AddLocalFolder(context.Context, Caller, string, LocalFolderInput) (RepositoryView, error) {
+	return RepositoryView{}, nil
+}
 func (p *m4Projects) PatchRepository(context.Context, Caller, string, string, RepositoryPatch) (RepositoryView, error) {
 	return RepositoryView{}, nil
 }

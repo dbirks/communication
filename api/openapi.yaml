@@ -916,11 +916,23 @@ paths:
     post:
       operationId: addRepository
       tags: [repositories]
-      summary: Add a repository to a project
+      summary: Add a repository to a project — a git remote, or a folder bound in place
       description: |
         Maintainer only; contributors and viewers get `403`. Appends the
         `repository.added` event in the same transaction as the insert.
         Duplicate `name` within the project is `409`.
+
+        `kind: local_folder` (ADR-0096 § 3) adds a directory of THIS machine in
+        place rather than cloning anything, and it is accepted only by a
+        `communication local` replica: any other deployment answers `422` with
+        `code: local_folder_refused` plus an audit row, the same posture the
+        agent-profile route takes on `os_user`. Within the local project, a
+        second add of the SAME real path is `409` — a folder is bound once per
+        project, and `communication local` reuses the binding it already made
+        when it restarts with the same folder argument. The `repository.added`
+        payload of a folder names `path` and `kind` and `local_vcs` instead of
+        `git_url` and `default_branch`, because those are the two facts a folder
+        has.
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -4477,7 +4489,7 @@ paths:
         | `conversation.created` | `conversation_id`, `project_id`, `title`, `agent_profile_id`, `agent_profile_name`, `launcher_id`, `controller_user_id`, `control_version` |
         | `conversation.message.user` | `conversation_id`, `turn_id`, `submitted_by`, `text`, `submitted_via`, `submitted_by_conversation_id` (the last two only when an ADR-0095 orchestrator sent it) |
         | `conversation.message.agent` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated`, `final` |
-        | `conversation.notice` | `conversation_id`, `turn_id`, `kind`, `text`, `truncated` (the transcript's system line: a worker-authored note about the turn that is NOT agent output — kind is workspace (a repository that failed to prepare), mail_readonly (ADR-0072 § 12: this turn answers another chat's mail, its repository is mounted read-only, and on a never-asks launcher the stamped mode is not what ran), agent_retry (one of the launcher's own transport retry-status lines — e.g. pi's "Retrying (attempt n/m, waiting xs)…" — that the harness streamed as agent message chunks; the worker routes each such line here so it never reaches the answer, the thread-list preview or the mail answer) or no_reply (a completed turn whose whole answer was empty: the transcript says so instead of leaving a blank turn). Render as a plain system line; never fold it into what the agent said — the mail answer is built from conversation.message.agent rows only) |
+        | `conversation.notice` | `conversation_id`, `turn_id`, `kind`, `text`, `truncated` (the transcript's system line: a worker-authored note about the turn that is NOT agent output — kind is workspace (a repository that failed to prepare), mail_readonly (ADR-0072 § 12: this turn answers another chat's mail, its repository is mounted read-only, and on a never-asks launcher the stamped mode is not what ran), agent_retry (one of the launcher's own transport retry-status lines — e.g. pi's "Retrying (attempt n/m, waiting xs)…" — that the harness streamed as agent message chunks; the worker routes each such line here so it never reaches the answer, the thread-list preview or the mail answer) or no_reply (a completed turn whose whole answer was empty: the transcript says so instead of leaving a blank turn) or execution_policy (ADR-0096 § 2.1: this turn ran under the local profile's os_user policy — the agent is the operator's own OS user, unsandboxed, with that account's filesystem reach; journalled once per turn, for the arm that really ran unsandboxed, because the policy must be visible on the chat itself, and it states the mode's own claim, never a sandbox verdict — the sandbox read still answers what really ran. ADR-0096 § 2.3's fork means a turn that ran inside a verified sandbox journals no line of this kind at all). Render as a plain system line; never fold it into what the agent said — the mail answer is built from conversation.message.agent rows only) |
         | `conversation.thought` | `conversation_id`, `turn_id`, `chunk_seq`, `text`, `truncated` |
         | `conversation.tool.call` | `conversation_id`, `turn_id`, `tool_call_id`, `title`, `kind`, `status`, `input_preview`, `truncated` |
         | `conversation.tool.update` | `conversation_id`, `turn_id`, `tool_call_id`, `status`, `title`, `output_preview`, `truncated`, `update_seq` |
@@ -9954,6 +9966,58 @@ components:
             edits, tests, builds, local git — never push, network or secrets);
             `all` any prompt. Every answer the orchestrator gives is recorded
             with `decided_by_kind: orchestrator`.
+        kind:
+          type: string
+          enum: [git, local_folder]
+          description: >
+            ADR-0096 § 3 (L-D3): what kind of source this row is. `git` is a
+            remote the worker clones (every row written before that ADR, and
+            every row a team deployment will ever write); `local_folder` is a
+            directory of the machine `communication local` runs on, bound IN
+            PLACE — no clone, no mirror, no worktree, nothing uploaded, and no
+            git command the product itself runs against it. Servers emit the
+            member on every repository; a client must read a missing one as
+            `git`, which is the column's own default (migration 00044). The two
+            kinds differ in what a client may offer next: a folder has no remote
+            to fetch, no branch to name, no credential and no clone to make.
+        path:
+          type:
+            - string
+            - "null"
+          description: >
+            For a `local_folder` row, the directory's real absolute path as the
+            server stored it (symlinks resolved), which is what the folder row
+            renders. Null for a git remote — whose `git_url` names a remote and
+            not a directory on this machine, and which must not be read as a
+            path by stripping a scheme off a column whose form is a detail of
+            storage.
+        local_vcs:
+          type:
+            - string
+            - "null"
+          enum: [git, none, null]
+          description: >
+            For a `local_folder` row, the version control the folder was
+            RECORDED as at the moment it was bound: `git` when it held a `.git`,
+            `none` when it was a plain directory. Not-null for a folder by
+            migration 00044's pair CHECK, precisely so the UI can state
+            "no checkpoint, no rollback" for the plain case (ADR-0096 § 3.4)
+            instead of guessing. Null on every non-folder row, where the
+            question does not arise.
+        execution_policy:
+          type:
+            - string
+            - "null"
+          enum: [os_user, null]
+          description: >
+            For a `local_folder` row, ADR-0096 § 2.2's per-folder opt-in recorded
+            with the binding, labelled "Runs as your OS user": the agent process
+            runs as the same OS user as Communication, with that user's
+            filesystem reach. `os_user` is the only value there is to choose, and
+            a folder cannot be chatted in until it was chosen — so this is never
+            an inferred default. Null on a git remote: a repository inherits its
+            agent profile's permission mode, and inventing a folder policy for
+            one would be a claim nobody made.
       example:
         id: 01987a6f-7a8b-7c9d-a0e1-f2b3c4d5e6f0
         project_id: 01987a6c-4d5e-7f1a-9b2c-3d4e5f6a7b80
@@ -9965,9 +10029,32 @@ components:
         credential: none
         environment_override: auto
         orchestrator_answers: "off"
+        kind: git
+        path: null
+        local_vcs: null
+        execution_policy: null
     RepositoryCreate:
       title: RepositoryCreate
-      description: Request body for adding a repository to a project.
+      description: >
+        Request body for adding a repository to a project. It has two shapes and
+        they do not overlap: a git remote — `name` plus `git_url`, with `kind`
+        absent or `git` — or, on `communication local` only, a directory bound in
+        place (ADR-0096 § 3): `kind: local_folder`, `path`, `execution_policy`,
+        optionally `name`. A body that mixes the two is `422` with
+        `code: invalid_repository_kind`, because the fields disagree about what
+        the row IS, and ignoring that would record a claim nobody made. A
+        `local_folder` body against any other deployment is `422` with
+        `code: local_folder_refused` (and an audit row): the kind is refused,
+        never degraded into a git remote at a `file://` URL, which would be a
+        clone and is exactly what L-D3 forbids.
+      oneOf:
+        - $ref: "#/components/schemas/RepositoryCreateGit"
+        - $ref: "#/components/schemas/RepositoryCreateLocalFolder"
+    RepositoryCreateGit:
+      title: RepositoryCreateGit
+      description: >
+        A git remote attached to a project: the shape every client could send
+        before ADR-0096 § 3, unchanged by it.
       type: object
       required: [name, git_url]
       properties:
@@ -9991,7 +10078,9 @@ components:
             (audit F6: a `file://` clone lets a maintainer read arbitrary
             worker-readable paths, so it is local-development-only); the
             scheme stays in the pattern because existing rows are not
-            migrated.
+            migrated. A `file://` URL is NOT how a folder on this machine is
+            bound — see `RepositoryCreateLocalFolder`, which records the path
+            and its policy as the pair ADR-0096 requires.
         default_branch:
           type: string
           minLength: 1
@@ -10008,6 +10097,91 @@ components:
             Anything else — a missing secret, another project's secret, or a
             secret whose delivery mode is `env`/`env_file` — is `422` with
             `code: invalid_credential_secret`.
+        kind:
+          type: string
+          enum: [git]
+          description: >
+            Absent means git, which is every body written before ADR-0096 § 3;
+            the member is here so the two shapes of `RepositoryCreate` are each
+            describable on their own. Any other value is this arm's `422`
+            `invalid_repository_kind`.
+    RepositoryCreateLocalFolder:
+      title: RepositoryCreateLocalFolder
+      description: >
+        A directory of the machine `communication local` runs on, bound IN PLACE
+        as the conversation's workspace (ADR-0096 § 3, the local-only exception
+        to ADR-0091's clone): no clone, no mirror, no linked worktree, no upload,
+        and no `commit`/`push`/`stash`/`reset`/`clean` the product itself ever
+        runs against it. Accepted only by the local profile's API.
+      type: object
+      required: [kind, path, execution_policy]
+      # The three remote fields are refused by `not`, not declared-and-described:
+      # a member this schema shows as available is a member a generated client will
+      # send, and the honest statement of "a folder body has no git_url, no
+      # default_branch and no credential" is a schema that does not permit them at
+      # all (ADR-0096 § 3 review, finding 11). The refusal still comes back as
+      # `422 invalid_repository_kind` from the route, which names the field it
+      # could not accept; this is the shape half of that sentence.
+      not:
+        anyOf:
+          - required: [git_url]
+          - required: [default_branch]
+          - required: [credential_secret_id]
+      properties:
+        kind:
+          type: string
+          enum: [local_folder]
+        path:
+          type: string
+          minLength: 1
+          description: >
+            The folder, named absolutely. Refused with `422` and a `code` naming
+            the rule when it is not an absolute path (`folder_not_absolute`), not
+            lexically clean or contains `..` (`folder_not_clean`), does not exist
+            (`folder_not_found`), is not a directory (`folder_not_a_directory`),
+            is a symbolic link rather than the directory itself
+            (`folder_is_a_link`), resolves to the filesystem root
+            (`folder_is_root`) or to the user's own home directory
+            (`folder_is_home`), resolves inside the installation's own data dir
+            (`folder_in_data_dir`), or is not readable (`folder_not_readable`).
+            What is stored is the resolved real path, not the string sent. A real
+            path whose casing differs from another binding's is a different
+            directory on a case-sensitive filesystem, and the path index folds it:
+            `409` with `code: folder_bound_other_casing`, naming the path that IS
+            bound rather than the one that was sent.
+        execution_policy:
+          type: string
+          enum: [os_user]
+          description: >
+            ADR-0096 § 2.2's explicit per-folder opt-in, required with the
+            binding: `os_user`, labelled "Runs as your OS user" — the agent
+            process runs as the same OS user as Communication, with that user's
+            filesystem reach. There is no default: a folder cannot be chatted in
+            until its policy was chosen at the moment it was added, so omitting
+            it (or naming any other value) is `422`
+            `code: execution_policy_required`.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: "^[A-Za-z0-9._-]{1,100}$"
+          description: >
+            Optional label, unique within the project (a duplicate is `409`).
+            Absent, the folder is recorded under its own base name — with the
+            characters a repository name may not carry replaced by `-`, since a
+            folder called `my repo` is a real folder and refusing to bind it for
+            a space would be the server's pedantry rather than the user's
+            problem. A collision on that DERIVED name is `409` too, and its
+            sentence names the derived label and this field, because the request
+            never wrote the name it collided with. The path is always in the row
+            and always in the response.
+      # git_url, default_branch and credential_secret_id are absent from
+      # `properties` on purpose. They are not optional members of this body that
+      # happen to be refused — they are members this kind does not have, and a
+      # schema that declared them is a schema a generated client will happily
+      # populate. The `not` above is the shape half of the rule; the route's `422
+      # invalid_repository_kind`, naming the field it could not accept, is the
+      # sentence half (ADR-0096 § 3 review, finding 11).
     RepositoryPatch:
       title: RepositoryPatch
       description: >

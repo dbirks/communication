@@ -1625,20 +1625,46 @@ func cnvNullParam(id string) any {
 }
 
 // cnvRepositoryIDByName resolves a repository NAME within a project (the
-// repositories (project_id, name) unique index — one seek) for the ADR-0067
-// list filter. found=false is the caller's ErrConversationRepositoryNotFound
-// arm (404); err is only ever a database failure.
-func cnvRepositoryIDByName(ctx context.Context, q prjQuerier, projectID, name string) (id string, found bool, err error) {
+// repositories (project_id, name) unique index — one seek) and reports the row's
+// kind. found=false is the caller's ErrConversationRepositoryNotFound arm (404);
+// err is only ever a database failure.
+//
+// The kind travels because ADR-0096 § 3 has made `repositories` two kinds of
+// source, and only one of them a conversation may be born bound to: the LIST
+// filter (the ADR-0067 `?repository=` parameter) resolves either kind — a project
+// that has a folder simply has no chats in it yet, and saying so with an empty
+// list is the truth — while the BIND path refuses the folder arm with
+// cnvFolderNotRunnable. One seek answers both questions; two reads, one of which
+// silently lies about what it found, is how the guard would go stale.
+func cnvRepositoryIDByName(ctx context.Context, q prjQuerier, projectID, name string) (id, kind string, found bool, err error) {
 	err = q.QueryRow(ctx, `
-		SELECT id::text FROM repositories
-		WHERE project_id = $1::uuid AND name = $2`, projectID, name).Scan(&id)
+		SELECT id::text, kind FROM repositories
+		WHERE project_id = $1::uuid AND name = $2`, projectID, name).Scan(&id, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("postgres: resolve project repository: %w", err)
+		return "", "", false, fmt.Errorf("postgres: resolve project repository: %w", err)
 	}
-	return id, true, nil
+	return id, kind, true, nil
+}
+
+// cnvFolderNotRunnable is ADR-0096 L2-B4a's guard at the conversation bind, the
+// 422 every arm of it answers with. The rule it states is a fact about this
+// release, not about the row: a `local_folder` repository records a directory that
+// the worker must run IN PLACE, and until L2-B4b lands that in-place arm the only
+// thing a claimed folder could get is the mirror clone ADR-0096 § 3 exists to
+// forbid. So the bind refuses rather than writing a row whose next turn would do
+// the wrong thing with the operator's own files — and it says plainly that the
+// capability is coming, because "no such repository" would be a lie about a
+// repository the project genuinely has.
+//
+// The code rides inside the detail the way `repository_not_in_project` and
+// `invalid_repository_id` already do on this surface: the 422 problem has no code
+// member, and the store's own naming of the offending value is the contract.
+func cnvFolderNotRunnable() error {
+	return fmt.Errorf("%w: local_folder_not_runnable_yet: Chats in a local folder "+
+		"arrive with the next step", ErrConversationValidation)
 }
 
 // ListConversations returns a project's conversations newest first, capped at
@@ -1661,7 +1687,11 @@ func (s *CnvStore) ListConversations(ctx context.Context, c Caller, projectID, o
 	}
 	repositoryID := ""
 	if repository != "" {
-		id, found, err := cnvRepositoryIDByName(ctx, s.Pool, projectID, repository)
+		// A filter names a repository to list the chats IN it, not a chat to bind,
+		// so it resolves either kind: a project whose only folder is `~/app` and whose
+		// chats are not — and the list says so by being empty, rather than by the 404
+		// that would claim the project has no such repository.
+		id, _, found, err := cnvRepositoryIDByName(ctx, s.Pool, projectID, repository)
 		if err != nil {
 			return nil, err
 		}
@@ -1845,12 +1875,20 @@ func (s *CnvStore) createConversation(ctx context.Context, c Caller, projectID, 
 	// half-made conversation the composite FK then refuses.
 	repositoryID := ""
 	if repository != "" {
-		id, found, err := cnvRepositoryIDByName(ctx, tx, projectID, repository)
+		id, kind, found, err := cnvRepositoryIDByName(ctx, tx, projectID, repository)
 		if err != nil {
 			return CnvConversation{}, err
 		}
 		if !found {
 			return CnvConversation{}, fmt.Errorf("%w: no such repository %q in this project", ErrConversationValidation, repository)
+		}
+		// ADR-0096 L2-B4a: the row exists and is refused anyway. Binding a chat to a
+		// folder is the shape L2-B4b will run in place; today the worker's only path
+		// from a bound repository is the mirror clone, which is the one thing
+		// ADR-0096 § 3 forbids for a folder, so the write is stopped where the kind is
+		// read rather than trusted to the worker to undo later.
+		if kind == RepositoryKindLocalFolder {
+			return CnvConversation{}, cnvFolderNotRunnable()
 		}
 		repositoryID = id
 	}
@@ -2363,20 +2401,27 @@ func (s *CnvStore) ChangeScope(ctx context.Context, c Caller, conversationID, re
 		// The target: "" = the whole project (a NULL binding); otherwise
 		// one of THIS project's repositories, by id — the create path's
 		// predicate with the lookup key swapped (name → id), the project
-		// scoping done by the SQL, never by the caller.
+		// scoping done by the SQL, never by the caller. The kind comes along
+		// for the same reason the create path now reads it: a bound folder is a
+		// scope this release cannot run, and the switcher must be told so in the
+		// same sentence a chat-creation gets rather than by a turn that dies later.
 		var targetID, targetName string
 		if repositoryID != "" {
 			if !prjValidUUID(repositoryID) {
 				return fmt.Errorf("%w: invalid_repository_id: repository_id must be a uuid", ErrConversationValidation)
 			}
+			var targetKind string
 			if err := tx.QueryRow(ctx, `
-				SELECT id::text, name FROM repositories
+				SELECT id::text, name, kind FROM repositories
 				WHERE id = $1::uuid AND project_id = $2::uuid`, repositoryID, project).
-				Scan(&targetID, &targetName); err != nil {
+				Scan(&targetID, &targetName, &targetKind); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return fmt.Errorf("%w: repository_not_in_project: repository_id is not a repository of this conversation's project", ErrConversationValidation)
 				}
 				return fmt.Errorf("postgres: resolve scope repository: %w", err)
+			}
+			if targetKind == RepositoryKindLocalFolder {
+				return cnvFolderNotRunnable()
 			}
 		}
 

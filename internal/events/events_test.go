@@ -1742,3 +1742,54 @@ func TestAgentLoginPayloadCarriesNoCodesOrURLs(t *testing.T) {
 		}
 	}
 }
+
+// TestNoticeKindsAreValidAndExecutionPolicyIsKnown checks the Go side of the
+// transcript's notice vocabulary: every declared kind passes the validator a
+// journal reader uses, the literal wire name of ADR-0096 § 2.1's policy line is
+// pinned, and junk is refused. It is NOT a cross-artifact check — the kinds are
+// prose in api/openapi.yaml's event table and there is no enum to compare
+// against — so the openapi row is scanned separately below, and the UI's own
+// reading of the kind (ui/src/api/sandbox.ts's EXECUTION_POLICY_KIND) is pinned
+// by ui/src/api/sandbox.test.ts. An unknown kind renders as a plain notice, which
+// is why a declared-but-refused kind would be a line the UI is told to distrust.
+func TestNoticeKindsAreValidAndExecutionPolicyIsKnown(t *testing.T) {
+	kinds := []string{
+		NoticeKindWorkspace, NoticeKindMailReadOnly, NoticeKindAgentRetry,
+		NoticeKindNoReply, NoticeKindExecutionPolicy,
+	}
+	for _, kind := range kinds {
+		if !ValidNoticeKind(kind) {
+			t.Errorf("declared notice kind %q is refused by ValidNoticeKind", kind)
+		}
+	}
+	if NoticeKindExecutionPolicy != "execution_policy" {
+		t.Errorf("execution policy kind = %q, want the wire name execution_policy", NoticeKindExecutionPolicy)
+	}
+	for _, bogus := range []string{"", "OS_USER", "sandbox", "execution-policy", "run_as"} {
+		if ValidNoticeKind(bogus) {
+			t.Errorf("ValidNoticeKind accepted %q", bogus)
+		}
+	}
+	// The contract names what the worker writes, because the UI renders from this
+	// row and a kind that exists only in Go is a line every viewer renders plain.
+	// The table is prose, so the check is that each kind is named in it.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read the contract: %v", err)
+	}
+	var noticeRow string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "| `conversation.notice` |") {
+			noticeRow = line
+			break
+		}
+	}
+	if noticeRow == "" {
+		t.Fatal("openapi.yaml has no conversation.notice row to check")
+	}
+	for _, kind := range kinds {
+		if !strings.Contains(noticeRow, kind) {
+			t.Errorf("notice kind %q is declared in Go but absent from the contract's conversation.notice row", kind)
+		}
+	}
+}

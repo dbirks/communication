@@ -58,7 +58,15 @@ PostgreSQL bundle, so that one run needs network.
   --force          adopt a non-empty DIR that carries no Communication marker
   --port N         UI/API port (default: 0 = a free port chosen by the OS)
   --no-open        do not open the sign-in URL in a browser
-  folder ...       folders to work in (bound in place with the next step, L2)
+  folder ...       folders to work in. Each one is bound IN PLACE to the Local
+                   project (no clone, nothing uploaded, and Communication never
+                   runs commit/push/stash/reset/clean against it) and needs the
+                   execution policy "Runs as your OS user", which is what
+                   binding a folder records. Re-running the command with the
+                   same folders reuses the bindings it already made. Folders are
+                   bound by the invocation that starts the instance: a second
+                   invocation against a running one prints a fresh link and
+                   refuses the folder arguments rather than dropping them.
 
 The command refuses to run as root (ADR-0096 § 1.11). It prints the sign-in URL
 once, on stdout only: it is a one-use login link. Run the command again against
@@ -146,6 +154,10 @@ type localDeps struct {
 	// means localAlreadyWait. A unit test shortens it rather than sleeping two
 	// minutes for the same assertion.
 	alreadyWait time.Duration
+	// bindFolders is the folder-binding step. It is a seam for one reason: binding
+	// needs the database this command embeds, so it is the only startup step a unit
+	// test cannot otherwise reach. The production value is bindLocalFolders.
+	bindFolders func(ctx context.Context, databaseURL string, folders []localFolder, dataDir string, out io.Writer) error
 }
 
 func (d localDeps) withDefaults() localDeps {
@@ -173,6 +185,9 @@ func (d localDeps) withDefaults() localDeps {
 	}
 	if d.alreadyWait == 0 {
 		d.alreadyWait = localAlreadyWait
+	}
+	if d.bindFolders == nil {
+		d.bindFolders = bindLocalFolders
 	}
 	return d
 }
@@ -205,12 +220,17 @@ func runLocalWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return 2
 	}
 
-	if err := validateFolders(opts.folders, stdout); err != nil {
+	// The layout resolves before the folders are checked, because the data dir is
+	// one of the refusals a folder is checked against and only the layout knows it.
+	// Resolve performs no write — it composes paths and refuses `/` and the home
+	// directory — so a bad folder is still a refusal that touched nothing, which is
+	// what TestRunLocalRefusesABadFolderBeforeTouchingAnything holds open.
+	layout, err := local.Resolve(opts.dataDir)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-
-	layout, err := local.Resolve(opts.dataDir)
+	folders, err := checkFolders(opts.folders, layout.Root)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -289,6 +309,24 @@ func runLocalWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	if err := seedLocal(ctx, databaseURL); err != nil {
 		fmt.Fprintf(stderr, "communication local: %v\n", err)
 		return 1
+	}
+	// The folders bind after the seed and before anything listens: a binding needs
+	// the project the seed creates, and a folder the operator named that is not in
+	// the UI by the time the browser opens is a command that silently dropped their
+	// argument. Most failures here are runtime failures (exit 1) — the arguments
+	// were already refused-or-accepted by checkFolders, before the cluster came up.
+	// Two of them are not: a name that collides with a repository the project
+	// already has, and a path that collides case-folded with one, are only knowable
+	// once the database is answering (the filesystem cannot see the other project
+	// rows), and they are refusals of the ARGUMENTS, which is what exit 2 means.
+	if len(folders) > 0 {
+		if err := deps.bindFolders(ctx, databaseURL, folders, layout.Root, stdout); err != nil {
+			fmt.Fprintf(stderr, "communication local: %v\n", err)
+			if errors.Is(err, errLocalFolderArgument) {
+				return 2
+			}
+			return 1
+		}
 	}
 	if err := ensureKeyringKey(layout.Keyring); err != nil {
 		fmt.Fprintf(stderr, "communication local: %v\n", err)
@@ -573,23 +611,166 @@ func parseLocalArgs(args []string) (localOptions, error) {
 	return opts, nil
 }
 
-// validateFolders checks the positional arguments and says plainly what happens
-// to them today: nothing. L1 must not bind a folder — that is L2's, and binding
-// one early would mean cloning it, which is precisely what ADR-0096 L-D3 forbids
-// — but refusing to start over a typo is worth having now.
-func validateFolders(folders []string, stdout io.Writer) error {
-	for _, f := range folders {
-		if strings.TrimSpace(f) == "" {
-			return errors.New("communication local: an empty folder argument")
+// localFolder is one positional folder argument, resolved before anything starts:
+// the argument as the operator typed it (which is what a refusal names back) and
+// the checked folder the bind records.
+type localFolder struct {
+	arg     string
+	checked postgres.CheckedFolder
+}
+
+// checkFolders runs ADR-0096 § 3's whole bind rule over the positional arguments
+// and returns the folders the command will bind. It is the FIRST thing that reads
+// the operator's filesystem after the root refusal, and it is deliberately not a
+// warning list: a typo'd or unreadable or forbidden folder is a configuration
+// refusal (exit 2), because a trial whose folders were silently dropped is a
+// command that did not do what it was told, and because a folder that resolves
+// inside the data dir it is about to write would put an agent's working tree over
+// the cluster, the keyring and the artifact store.
+//
+// The rules themselves are the store's (postgres.CheckLocalFolder), for one reason:
+// the same contract has two writers — this command and POST
+// /api/v1/projects/{id}/repos — and two copies of "what is a bindable folder" is
+// how one of them starts accepting a path the other refuses. dataDir is the
+// installation's own root, which this command resolved and nobody else can state.
+func checkFolders(args []string, dataDir string) ([]localFolder, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	out := make([]localFolder, 0, len(args))
+	seen := make(map[string]string, len(args))
+	// The same map of first-argument-by-name, for the collision the operator CAN be
+	// told about before the cluster boots: two directories with the same base name
+	// (`communication local ~/work/app ~/side/app`) are two rows wanting the name
+	// `app`, and repositories are named uniquely within a project (migration 00001,
+	// older than this ADR and unmoved by it). Nothing about the database is needed to
+	// see it, so nothing about the database is waited for: ADR-0096's verification
+	// item is that a bad folder argument is a refusal before the run, and a
+	// name-on-name collision is exactly that.
+	seenName := make(map[string]string, len(args))
+	for _, arg := range args {
+		if strings.TrimSpace(arg) == "" {
+			return nil, errors.New("communication local: an empty folder argument")
 		}
-		info, err := os.Stat(f)
+		abs, err := filepath.Abs(arg)
 		if err != nil {
-			return fmt.Errorf("communication local: folder %s: %w", f, err)
+			return nil, fmt.Errorf("communication local: folder %s: %w", arg, err)
 		}
-		if !info.IsDir() {
-			return fmt.Errorf("communication local: folder %s is not a directory", f)
+		checked, err := postgres.CheckLocalFolder(abs, dataDir)
+		if err != nil {
+			return nil, fmt.Errorf("communication local: %w", err)
 		}
-		fmt.Fprintf(stdout, "Folder binding arrives with the next step (L2); ignoring: %s\n", f)
+		if first, dup := seen[checked.Path]; dup {
+			return nil, fmt.Errorf("communication local: folder %s is the same directory as %s (%s is bound once per project)",
+				arg, first, checked.Path)
+		}
+		seen[checked.Path] = arg
+		if first, dup := seenName[checked.Name]; dup {
+			return nil, fmt.Errorf("communication local: folder %s would be named %q, which %s already took "+
+				"(one project names its repositories once); pass a different name in the app after the run starts",
+				arg, checked.Name, first)
+		}
+		seenName[checked.Name] = arg
+		out = append(out, localFolder{arg: arg, checked: checked})
+	}
+	return out, nil
+}
+
+// localFolderBinder is the write bindLocalFolders performs, as small as the step
+// that needs it: *postgres.ProjectStore is the real value, and a test hands a
+// recorder to watch what one start does with the folders it was given.
+type localFolderBinder interface {
+	BindLocalFolder(ctx context.Context, c postgres.Caller, projectID string, in postgres.LocalFolderInput) (postgres.Repository, bool, error)
+}
+
+// bindLocalFolders binds each checked folder to the one local project, in the one
+// database this command owns, and prints one line per folder. The principal and the
+// project are re-resolved through the same idempotent upserts the seed used rather
+// than carried over from it, so the seed and the bind can be read, and fail,
+// independently.
+func bindLocalFolders(ctx context.Context, databaseURL string, folders []localFolder, dataDir string, out io.Writer) error {
+	pool, err := postgres.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the embedded database: %w", err)
+	}
+	defer pool.Close()
+
+	identity := &postgres.IdentityStore{Pool: pool}
+	org, err := identity.DefaultOrganization(ctx)
+	if err != nil {
+		return fmt.Errorf("default organization: %w", err)
+	}
+	user, err := identity.UpsertOIDCUser(ctx, org.ID, localIssuer, localSubject,
+		localDisplayName, "", "", true)
+	if err != nil {
+		return fmt.Errorf("local user: %w", err)
+	}
+	projects := &postgres.ProjectStore{Pool: pool}
+	caller := postgres.Caller{UserID: user.ID, OrganizationID: org.ID, IsOrgAdmin: true}
+	project, err := localReadProject(ctx, projects, caller)
+	if err != nil {
+		return fmt.Errorf("local project: %w", err)
+	}
+	return bindFoldersTo(ctx, projects, caller, project.ID, dataDir, folders, out)
+}
+
+// errLocalFolderArgument marks a folder bind that the store refused because of the
+// ARGUMENT rather than because of anything broken: the name the bind derived is
+// already a repository of the Local project, or the path it resolved to collides
+// case-folded with one that is. Those two cannot be seen before the cluster answers
+// (they are facts about rows), so the pre-boot refusal in checkFolders cannot cover
+// them; runLocal's bind step maps the mark to exit 2 so an unusable argument stays
+// the configuration refusal the rest of this command treats it as.
+var errLocalFolderArgument = errors.New("communication local: folder argument refused")
+
+// bindFoldersTo is the loop, split out so the printing and the reuse rule are
+// testable without an embedded cluster.
+//
+// Binding is idempotent by construction rather than by a check here: the store's
+// BindLocalFolder answers an existing binding for that real path with the row that
+// already carries it, which is the whole reason a restart of
+// `communication local ~/code/app` is the same command as the first run. The
+// created flag is deliberately not printed as a distinction — "Folder ready" is
+// true either way, and whether this start wrote the row or found it there is a fact
+// about the database, not the answer to the operator's next question (which folder
+// did I just hand an agent). What IS printed as a distinction is the path: the line
+// names the directory the ROW binds, which after a case-folded restart is the
+// canonical spelling rather than the argument's.
+func bindFoldersTo(ctx context.Context, binder localFolderBinder, c postgres.Caller, projectID, dataDir string, folders []localFolder, out io.Writer) error {
+	for _, f := range folders {
+		repo, _, err := binder.BindLocalFolder(ctx, c, projectID, postgres.LocalFolderInput{
+			Path: f.checked.Path,
+			// No Name: the folder's own base name is the binding's name, which is what
+			// makes the line the operator reads match the directory on disk. A project
+			// that wants a different label renames the repository row, as it would for
+			// any other repository.
+			ExecutionPolicy: postgres.LocalFolderExecutionPolicy,
+			// The two facts a bind needs that this command alone can state: the
+			// deployment IS local (it is the process that embedded the database), and
+			// the data dir IS the one it just prepared.
+			Local:   true,
+			DataDir: dataDir,
+		})
+		if err != nil {
+			// The two argument-shaped refusals get the sentence the operator can act
+			// on, and the exit-2 mark, instead of the driver's constraint name — which
+			// is what finding 3 reproduced: `bind folder /home/u/side/app: postgres:
+			// unique constraint violation`, printed AFTER the cluster had booted.
+			var taken *postgres.LocalFolderNameConflict
+			if errors.As(err, &taken) {
+				return fmt.Errorf("%w: %s is already a repository of the Local project, so %s was not bound; "+
+					"rename the folder, or add it in the app under a label of your own",
+					fmt.Errorf("%w (%w)", errLocalFolderArgument, err), taken.Name, f.arg)
+			}
+			var casing *postgres.LocalFolderBoundCasing
+			if errors.As(err, &casing) {
+				return fmt.Errorf("%w: this project already binds %s, which differs from %s in casing alone; "+
+					"name the directory the project binds",
+					fmt.Errorf("%w (%w)", errLocalFolderArgument, err), casing.BoundPath, f.arg)
+			}
+			return fmt.Errorf("bind folder %s: %w", f.arg, err)
+		}
+		fmt.Fprintf(out, "Folder ready: %s (%s)\n", repo.Name, repo.Path)
 	}
 	return nil
 }
@@ -608,6 +789,21 @@ func validateFolders(folders []string, stdout io.Writer) error {
 // given), not reported as a failure — and the mint request is retried while the
 // window lasts, because a port can be recorded before the listener is up.
 func localAlreadyRunning(ctx context.Context, runFile, mintFile string, opts localOptions, deps localDeps, stdout, stderr io.Writer) int {
+	// ADR-0096 § 1.4's second invocation authorises ONE thing: the bearer in
+	// secrets/ is the credential of POST /auth/local/mint, and the answer it returns
+	// is a one-use browser link, not an API token. Binding folders lives behind the
+	// session cookie and the CSRF echo (internal/api/middleware.go RequireCSRF), so
+	// the token that gets the operator a link cannot get their arguments bound. What
+	// it can do is refuse out loud: `communication local ~/a ~/b` against a running
+	// instance used to exit 0 with a fresh link and no word about ~/b, which ADR-0096
+	// § 3's verification forbids — a folder the command silently did not bind is a
+	// command that did something other than what it was told.
+	if len(opts.folders) > 0 {
+		fmt.Fprintln(stderr, "communication is already running; add folders in the app or restart it")
+		fmt.Fprintf(stderr, "communication local: nothing was bound; the running instance keeps: %s\n",
+			strings.Join(opts.folders, ", "))
+		return 2
+	}
 	announced := false
 	announce := func() {
 		if announced {

@@ -163,11 +163,24 @@ export type TranscriptItem =
       id: string;
       text: string;
       at: string;
+      /** The turn this line describes, when the frame named one — every
+       * `conversation.notice` does (`NoticePayload.turn_id`), and so does every
+       * turn-lifecycle line.
+       *
+       * It exists because a system line is a claim about ONE turn, while the
+       * transcript is a whole thread: a surface that must say "this turn ran as
+       * your OS user" (ADR-0096 § 2.1's panel claim) cannot answer that from
+       * "some line in this thread says so", because the controller may have
+       * switched the chat's profile two turns ago (ADR-0068) and the line above
+       * belongs to the run before that. Absent means the line named no turn,
+       * which no notice-writing worker does today.
+       */
+      turnId?: string;
       /** Set on a `conversation.notice` line: the worker's machine name for
-       * what the note is about (`workspace`, `mail_readonly`, or a kind this
-       * build has no words for). A surface that knows more than the frame
-       * does — which repository the note names, which profile ran the turn —
-       * upgrades the sentence from this (`transcriptPresentation.ts`); every
+       * what the note is about (`workspace`, `mail_readonly`, `execution_policy`,
+       * or a kind this build has no words for). A surface that knows more than
+       * the frame does — which repository the note names, which profile ran the
+       * turn — upgrades the sentence from this (`transcriptPresentation.ts`); every
        * other reader keeps the fold's plain line.
        *
        * The kind is never printed on its own: it is the wire's vocabulary, and
@@ -471,6 +484,11 @@ function noteWords(text: string): string {
  */
 function noticeWords(kind: string, text: string): string {
   if (kind === "mail_readonly") return "Read-only: this agent can't change this repository.";
+  // `execution_policy` has NO arm here, on purpose: the worker's line is already the
+  // policy in a person's words, and the surface that renders it
+  // (`conversation/ExecutionPolicyNote.tsx`) prints the app's short label with the
+  // worker's sentence as its tooltip. Shortening it in the fold would throw that
+  // fuller sentence away for every reader that does not cut the item.
   if (kind === "agent_retry") return RETRY_SERIES_BASE;
   const words = noteWords(text);
   if (!words) return "System note";
@@ -1025,6 +1043,7 @@ export function projectTranscript(
               id: event.event_id,
               text: retrySeriesWords(isAttempt ? 1 : 0),
               ...(line.raw ? { raw: line.raw } : {}),
+              ...(turnId ? { turnId } : {}),
               noticeKind: line.noticeKind,
               at,
             });
@@ -1046,6 +1065,7 @@ export function projectTranscript(
             id: event.event_id,
             text: retries !== null && !answered ? noAnswerAfterRetries(retries) : line.text,
             ...(line.raw ? { raw: line.raw } : {}),
+            ...(turnId ? { turnId } : {}),
             ...(line.noticeKind ? { noticeKind: line.noticeKind } : {}),
             at,
           });

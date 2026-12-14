@@ -25,6 +25,7 @@ import (
 	"github.com/dbirks/communication/internal/api/auth"
 	"github.com/dbirks/communication/internal/local"
 	"github.com/dbirks/communication/internal/secrets"
+	"github.com/dbirks/communication/internal/store/postgres"
 )
 
 // --- the command line ------------------------------------------------------
@@ -118,48 +119,368 @@ func TestRunLocalRefusesRoot(t *testing.T) {
 
 // --- folders ---------------------------------------------------------------
 
-func TestValidateFolders(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "a-file")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+// TestCheckFolders is L2's half of the folder arguments: L1 read them, warned that
+// binding was not built yet and started without them. Now a folder that cannot be
+// bound is a refusal (exit 2, before the cluster comes up), and one that can is
+// returned in the shape the bind records — the resolved path, the base name, and
+// what its version control is.
+func TestCheckFolders(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "plain")
+	git := filepath.Join(root, "repo")
+	for _, d := range []string{dir, git} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(git, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "communication-data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	var out strings.Builder
-	if err := validateFolders([]string{dir}, &out); err != nil {
-		t.Fatalf("validateFolders(%s): %v", dir, err)
+	// A relative argument is the operator's relative path, resolved: refusing
+	// `communication local .` would be refusing the most natural way to say "here".
+	t.Chdir(root)
+	got, err := checkFolders([]string{"plain", git}, dataDir)
+	if err != nil {
+		t.Fatalf("checkFolders: %v", err)
 	}
-	if want := "Folder binding arrives with the next step (L2); ignoring: " + dir; !strings.Contains(out.String(), want) {
-		t.Errorf("stdout = %q, want it to contain %q", out.String(), want)
+	if len(got) != 2 {
+		t.Fatalf("folders = %d, want both arguments", len(got))
 	}
+	if got[0].checked.Path != dir {
+		t.Errorf("first path = %q, want the argument resolved against the working directory: %q", got[0].checked.Path, dir)
+	}
+	if got[0].checked.Name != "plain" || got[0].checked.VCS != "none" {
+		t.Errorf("first folder recorded as (%q,%q), want (plain,none)", got[0].checked.Name, got[0].checked.VCS)
+	}
+	if got[1].checked.VCS != "git" {
+		t.Error("a folder with a .git was recorded as version control none")
+	}
+
 	for _, tc := range []struct {
 		name string
 		args []string
+		part string
 	}{
-		{"missing", []string{filepath.Join(dir, "not-here")}},
-		{"not a directory", []string{file}},
-		{"empty argument", []string{""}},
+		{"empty argument", []string{""}, "empty folder argument"},
+		{"missing", []string{filepath.Join(root, "not-here")}, "there is no folder"},
+		{"a file", []string{filepath.Join(root, "file")}, "not a directory"},
+		{"inside the data dir", []string{mkdirForTest(t, dataDir, "workspaces")}, "data dir"},
+		{"the same folder twice", []string{dir, "./plain/"}, "same directory"},
+		// The name collision the command CAN see before the cluster boots: two
+		// directories with the same base name are two rows wanting one name, and the
+		// project names its repositories once (migration 00001). Refusing it here is
+		// the difference between an argument error printed before anything started and
+		// a unique-constraint failure printed after (finding 3).
+		{"two folders, one base name", []string{
+			mkdirForTest(t, root, "work", "app"),
+			mkdirForTest(t, root, "side", "app"),
+		}, "already took"},
 	} {
-		if err := validateFolders(tc.args, &strings.Builder{}); err == nil {
-			t.Errorf("validateFolders accepted %s", tc.name)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "a file" {
+				if err := os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := checkFolders(tc.args, dataDir)
+			if err == nil {
+				t.Fatalf("checkFolders(%v) accepted %s", tc.args, tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.part) {
+				t.Errorf("error = %q, want it to name %q", err, tc.part)
+			}
+		})
 	}
-	if err := validateFolders(nil, &strings.Builder{}); err != nil {
-		t.Errorf("no folders: %v", err)
+
+	// The home directory itself is refused without any configuration, because it is
+	// the one folder that is not a project — it is the account.
+	t.Run("home itself", func(t *testing.T) {
+		t.Setenv("HOME", dir)
+		if _, err := checkFolders([]string{dir}, dataDir); err == nil ||
+			!strings.Contains(err.Error(), "home directory") {
+			t.Errorf("checkFolders(HOME) = %v, want the home refusal", err)
+		}
+	})
+
+	if got, err := checkFolders(nil, dataDir); err != nil || got != nil {
+		t.Errorf("checkFolders(nil) = %v, %v, want no folders and no error", got, err)
 	}
 }
 
-func TestRunLocalRefusesABadFolderBeforeTouchingAnything(t *testing.T) {
-	// A typo'd folder must never reach the database, so the failure names the
-	// folder and nothing else.
-	missing := filepath.Join(t.TempDir(), "typo")
-	var out, errOut strings.Builder
-	deps := localDeps{geteuid: func() int { return 1000 }}
-	if got := runLocalWith(context.Background(), []string{missing}, &out, &errOut, deps); got != 2 {
-		t.Fatalf("runLocalWith(missing folder) = %d, want 2", got)
+func mkdirForTest(t *testing.T, parts ...string) string {
+	t.Helper()
+	path := filepath.Join(parts...)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", path, err)
 	}
-	if !strings.Contains(errOut.String(), missing) {
-		t.Errorf("stderr = %q, want it to name %s", errOut.String(), missing)
+	return path
+}
+
+// lfBinder is the folder-bind seam of the local command: it answers the way
+// postgres.ProjectStore.BindLocalFolder does, including the restart arm (an existing
+// binding returned with created=false), because that difference is the whole reason
+// a second `communication local ~/app` is the same command as the first.
+//
+// The name it answers is the STORE's rule rather than a re-implementation of it: the
+// double calls postgres.CheckLocalFolder, the same exported function the real bind
+// runs to derive a default label, so a folder called `my notes` comes back `my-notes`
+// here exactly as it would from the database. A fake that returned
+// `filepath.Base(in.Path)` instead would let the CLI's own test assert a sentence
+// production is incapable of printing (finding 10).
+type lfBinder struct {
+	calls []postgres.LocalFolderInput
+	paths map[string]postgres.Repository
+	// created counts how many times each path was WRITTEN, which is the one number a
+	// restart must not raise.
+	created map[string]int
+	err     error
+	// nameTaken is the store's NAME-rule refusal, per path: the label the bind
+	// derived is already a repository of the project.
+	nameTaken map[string]*postgres.LocalFolderNameConflict
+	// otherCasing is the store's path-rule refusal, per path: a row binds the same
+	// folded path spelled differently, and the answer carries the row's path.
+	otherCasing map[string]*postgres.LocalFolderBoundCasing
+}
+
+func (b *lfBinder) BindLocalFolder(_ context.Context, _ postgres.Caller, _ string, in postgres.LocalFolderInput) (postgres.Repository, bool, error) {
+	b.calls = append(b.calls, in)
+	if b.err != nil {
+		return postgres.Repository{}, false, b.err
+	}
+	if c, bad := b.nameTaken[in.Path]; bad {
+		return postgres.Repository{}, false, c
+	}
+	if c, bad := b.otherCasing[in.Path]; bad {
+		return postgres.Repository{Path: c.BoundPath}, false, c
+	}
+	repo, seen := b.paths[in.Path]
+	if seen {
+		return repo, false, nil
+	}
+	name := in.Name
+	if name == "" {
+		checked, err := postgres.CheckLocalFolder(in.Path, "")
+		if err != nil {
+			return postgres.Repository{}, false, err
+		}
+		name = checked.Name
+	}
+	repo = postgres.Repository{
+		ID: "r" + in.Path, Name: name, Path: in.Path,
+		Kind: "local_folder", ExecutionPolicy: in.ExecutionPolicy,
+	}
+	b.paths[in.Path] = repo
+	b.created[in.Path]++
+	return repo, true, nil
+}
+
+// TestBindFoldersToIsIdempotentAndSaysSo is the CLI's own contract: one line per
+// folder, printed whether or not this start wrote the row, and the facts the bind
+// needs carried down to the store on every call.
+func TestBindFoldersToIsIdempotentAndSaysSo(t *testing.T) {
+	root := t.TempDir()
+	app := mkdirForTest(t, root, "app")
+	notes := mkdirForTest(t, root, "my notes")
+	dataDir := mkdirForTest(t, root, "data")
+
+	folders, err := checkFolders([]string{app, notes}, dataDir)
+	if err != nil {
+		t.Fatalf("checkFolders: %v", err)
+	}
+	binder := &lfBinder{paths: map[string]postgres.Repository{}, created: map[string]int{}}
+	c := postgres.Caller{UserID: "u", OrganizationID: "o", IsOrgAdmin: true}
+
+	var first strings.Builder
+	if err := bindFoldersTo(context.Background(), binder, c, "project-1", dataDir, folders, &first); err != nil {
+		t.Fatalf("first bind: %v", err)
+	}
+	// The name in the line is the ROW's, and the row's name is the store's defaulting
+	// rule: a folder called `my notes` is recorded as `my-notes`, because a repository
+	// name is one filename-safe component (TestCheckLocalFolderAcceptsAndRecords pins
+	// that against the real function, and the double above derives it the same way
+	// rather than echoing the base name — finding 10). What is asserted here is the
+	// shape of the sentence, the folder getting exactly one, and the line carrying the
+	// label the operator will find in the UI.
+	want := []string{
+		"Folder ready: app (" + app + ")",
+		"Folder ready: my-notes (" + notes + ")",
+	}
+	for _, w := range want {
+		if !strings.Contains(first.String(), w) {
+			t.Errorf("stdout = %q, want it to carry %q", first.String(), w)
+		}
+	}
+	for _, call := range binder.calls {
+		if !call.Local {
+			t.Error("a bind was sent without the local fact: the store's guard 1 would refuse it, and rightly")
+		}
+		if call.DataDir != dataDir {
+			t.Errorf("DataDir = %q, want the layout root the command prepared: %q", call.DataDir, dataDir)
+		}
+		if call.ExecutionPolicy != postgres.LocalFolderExecutionPolicy {
+			t.Errorf("ExecutionPolicy = %q, want the one policy a folder admits", call.ExecutionPolicy)
+		}
+	}
+	if len(binder.calls) != 2 {
+		t.Fatalf("binds = %d, want one per argument", len(binder.calls))
+	}
+
+	// Restart. Same arguments, same data: the second run reuses both rows, prints
+	// the same two lines, and the operator learns nothing new — which is correct,
+	// because nothing new happened.
+	var second strings.Builder
+	if err := bindFoldersTo(context.Background(), binder, c, "project-1", dataDir, folders, &second); err != nil {
+		t.Fatalf("restart bind: %v", err)
+	}
+	if second.String() != first.String() {
+		t.Errorf("restart stdout = %q, want the same lines as the first start: %q", second.String(), first.String())
+	}
+	for path, writes := range binder.created {
+		if writes != 1 {
+			t.Errorf("%s was written %d times across the two starts, want exactly one", path, writes)
+		}
+	}
+	if len(binder.calls) != 4 {
+		t.Errorf("bind calls = %d, want one per folder per start", len(binder.calls))
+	}
+
+	// A bind that fails names the folder the operator typed, and stops the loop: a
+	// command that bound half the arguments and exited 0 would be the trial's worst
+	// failure mode — a folder silently missing from the UI.
+	failing := &lfBinder{paths: map[string]postgres.Repository{}, created: map[string]int{},
+		err: errors.New("database is busy")}
+	var out strings.Builder
+	err = bindFoldersTo(context.Background(), failing, c, "project-1", dataDir, folders, &out)
+	if err == nil {
+		t.Fatal("a failing bind reported no error")
+	}
+	if !strings.Contains(err.Error(), app) {
+		t.Errorf("error = %q, want it to name the folder that failed (%s)", err, app)
+	}
+	if out.String() != "" {
+		t.Errorf("stdout = %q, want no Folder ready line for a bind that did not land", out.String())
+	}
+	// A runtime failure stays exit 1: nothing about the operator's arguments is wrong.
+	if errors.Is(err, errLocalFolderArgument) {
+		t.Error("a database failure was marked as an argument refusal, so the command would exit 2")
+	}
+
+	// The two refusals that ARE about the arguments, and that only the database can
+	// see: the name the folder derived is already taken, and the path collides
+	// case-folded with a binding. Each gets a sentence an operator can act on, the
+	// exit-2 mark runLocal maps to a configuration refusal, and no `Folder ready`
+	// line (finding 3: the constraint text after a booted cluster is not an answer).
+	taken := &lfBinder{
+		paths: map[string]postgres.Repository{}, created: map[string]int{},
+		nameTaken: map[string]*postgres.LocalFolderNameConflict{
+			app: {Name: "app", Path: app},
+		},
+	}
+	var takenOut strings.Builder
+	err = bindFoldersTo(context.Background(), taken, c, "project-1", dataDir, folders, &takenOut)
+	if err == nil {
+		t.Fatal("a name-colliding bind reported no error")
+	}
+	if !errors.Is(err, errLocalFolderArgument) {
+		t.Errorf("error = %v, want it marked as an argument refusal (exit 2)", err)
+	}
+	for _, want := range []string{"already a repository of the Local project", app} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to name %q", err, want)
+		}
+	}
+	if takenOut.String() != "" {
+		t.Errorf("stdout = %q, want no Folder ready line for a refused bind", takenOut.String())
+	}
+
+	folded := &lfBinder{
+		paths: map[string]postgres.Repository{}, created: map[string]int{},
+		otherCasing: map[string]*postgres.LocalFolderBoundCasing{
+			notes: {BoundPath: filepath.Join(root, "MY-NOTES"), AskedPath: notes},
+		},
+	}
+	var foldedOut strings.Builder
+	err = bindFoldersTo(context.Background(), folded, c, "project-1", dataDir, folders, &foldedOut)
+	if err == nil {
+		t.Fatal("a case-folded path collision reported no error")
+	}
+	if !errors.Is(err, errLocalFolderArgument) {
+		t.Errorf("error = %v, want it marked as an argument refusal (exit 2)", err)
+	}
+	if !strings.Contains(err.Error(), filepath.Join(root, "MY-NOTES")) {
+		t.Errorf("error = %q, want it to name the path that IS bound", err)
+	}
+	// The loop stops at the refusal, so the folder before it printed and this one did
+	// not: the assertion is about the REFUSED folder, not about the whole stream.
+	if strings.Contains(foldedOut.String(), "Folder ready: my-notes") {
+		t.Errorf("stdout = %q, want no Folder ready line for the refused bind", foldedOut.String())
+	}
+
+	// And the restart whose path is only spelled differently: the row's path is what
+	// the line prints, never the argument's (finding 4).
+	spelled := &lfBinder{
+		paths: map[string]postgres.Repository{
+			app: {ID: "r-app", Name: "app", Path: filepath.Join(root, "APP"), Kind: "local_folder"},
+		},
+		created: map[string]int{},
+	}
+	var spelledOut strings.Builder
+	if err := bindFoldersTo(context.Background(), spelled, c, "project-1", dataDir, folders, &spelledOut); err != nil {
+		t.Fatalf("bind with a stored path of another spelling: %v", err)
+	}
+	if !strings.Contains(spelledOut.String(), "Folder ready: app ("+filepath.Join(root, "APP")+")") {
+		t.Errorf("stdout = %q, want the line to carry the row's path", spelledOut.String())
+	}
+	if strings.Contains(spelledOut.String(), "("+app+")") {
+		t.Errorf("stdout = %q, want the argument's spelling NOT to be reported as the bound path", spelledOut.String())
+	}
+}
+
+// TestLocalAlreadyRunningRefusesFolderArguments is finding 7: the second invocation
+// holds the mint bearer, which authorises the mint route and nothing else — binding
+// lives behind the session cookie and the CSRF echo. Running it against a live
+// instance used to print a fresh link, exit 0, and say nothing about the folder the
+// operator named. Now it refuses, names what it did not bind, and exits 2.
+func TestLocalAlreadyRunningRefusesFolderArguments(t *testing.T) {
+	dir := preparedLocalDir(t)
+	folder := mkdirForTest(t, t.TempDir(), "app")
+	localWriteSecret(t, dir, localMintFile, "mint-token\n")
+	localWriteRun(t, dir, 4321)
+	release := holdLocalLock(t, dir)
+	defer release()
+
+	var out, errOut strings.Builder
+	deps := localDeps{
+		geteuid: func() int { return 1000 },
+		// A client that fails every request: if the refusal were not first, this
+		// invocation would be waiting on a mint it never gets an answer from, and the
+		// exit code would be 1 rather than the argument refusal's 2.
+		client:      &http.Client{Timeout: 250 * time.Millisecond},
+		mintURL:     func(int) string { return "http://127.0.0.1:1/auth/local/mint" },
+		openBrowser: func(context.Context, string) error { return nil },
+		alreadyWait: 500 * time.Millisecond,
+	}
+	if got := runLocalWith(context.Background(), []string{"--data-dir", dir, "--no-open", folder},
+		&out, &errOut, deps); got != 2 {
+		t.Fatalf("second invocation with a folder argument = %d, want 2 (stdout %q stderr %q)",
+			got, out.String(), errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "communication is already running; add folders in the app or restart it") {
+		t.Errorf("stderr = %q, want the refusal that names what to do instead", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), folder) {
+		t.Errorf("stderr = %q, want it to name the folder that was not bound", errOut.String())
+	}
+	// And the mint was not attempted: the refusal happens before the wait, because
+	// the arguments are unusable against a running instance either way, and printing
+	// a link as though the command had gone through is the lie being fixed.
+	if strings.Contains(out.String(), "Open:") {
+		t.Errorf("stdout = %q, want no sign-in link printed alongside a refusal", out.String())
 	}
 }
 
@@ -1029,6 +1350,27 @@ func embeddedPGScratchDir(t *testing.T, name string) string {
 // postmaster behind. It is gated by COMMUNICATION_TEST_EMBEDDED_PG=1 because the
 // first run on a machine downloads a ~40 MB PostgreSQL bundle; the bundle cache
 // under the scratch directory is deliberately reused between runs.
+// lfRepoView is the repository read of the end-to-end test: the six members the
+// folder rows are judged on, decoded by the JSON names rather than the Go field
+// names so the assertion is about the wire and not about a mirror of the view type.
+type lfRepoView struct {
+	Name            string  `json:"name"`
+	Kind            string  `json:"kind"`
+	Path            *string `json:"path"`
+	DefaultBranch   string  `json:"default_branch"`
+	LocalVCS        *string `json:"local_vcs"`
+	ExecutionPolicy *string `json:"execution_policy"`
+}
+
+// lfStr renders an optional wire member for a failure message, where "<null>" is
+// the interesting answer and printing a raw *string would print an address.
+func lfStr(s *string) string {
+	if s == nil {
+		return "<null>"
+	}
+	return *s
+}
+
 func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	if os.Getenv("COMMUNICATION_TEST_EMBEDDED_PG") != "1" {
 		t.Skip("set COMMUNICATION_TEST_EMBEDDED_PG=1 to run: downloads a ~40 MB PostgreSQL bundle on first use")
@@ -1044,7 +1386,16 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	// The bundle cache lives under HOME/cache and survives; the run tree (the data
 	// dir, ≈50 MB of cluster) does not.
 	cache := filepath.Join(home, "cache")
-	data := filepath.Join(home, "run", "xdg-data")
+	run := filepath.Join(home, "run")
+	// Removed here rather than by a t.Cleanup: the last run may have died mid-test,
+	// and a cluster left holding LAST run's rows would make this run's folder bind
+	// reuse rows for directories that no longer exist — the state in which every
+	// assertion below, and the restart arm especially, would be measuring a fixture
+	// instead of the command.
+	if err := os.RemoveAll(run); err != nil {
+		t.Fatalf("clear the previous run tree: %v", err)
+	}
+	data := filepath.Join(run, "xdg-data")
 	for _, d := range []string{home, cache, data} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatalf("create %s: %v", d, err)
@@ -1061,9 +1412,35 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// Two folders to bind, ADR-0096 § 3's verification item 1 (`local <dir1> <dir2>`).
+	// They are t.TempDir()s rather than paths under the scratch home because the
+	// command refuses a folder that resolves inside the installation's own data dir,
+	// and the whole point of the bind is that the directory survives the run: the
+	// test asserts afterwards that the tree is what the command left it (finding 8 —
+	// until now `deps.bindFolders` was never injected and no observed row proved the
+	// real CLI bind at all).
+	folderOne := mkdirForTest(t, t.TempDir(), "alpha")
+	if err := os.WriteFile(filepath.Join(folderOne, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folderTwo := mkdirForTest(t, t.TempDir(), "beta")
+	if err := os.Mkdir(filepath.Join(folderTwo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folders := []string{folderOne, folderTwo}
+
 	first := newLocalHarness(t, root)
-	first.start(ctx, cancel, t)
+	first.startWith(ctx, cancel, t, folders)
 	signIn := first.waitSignInURL(t, 8*time.Minute)
+
+	// One honest line per folder, naming the directory the ROW binds — not the
+	// argument's spelling and not a summary of intent.
+	for _, f := range []struct{ name, path string }{{"alpha", folderOne}, {"beta", folderTwo}} {
+		want := "Folder ready: " + f.name + " (" + f.path + ")"
+		if !strings.Contains(first.out.String(), want) {
+			t.Errorf("stdout lacks %q; got %q", want, localTail(first.out.String(), 2000))
+		}
+	}
 
 	client := first.browser(t)
 	resp := mustLocalGet(t, client, signIn)
@@ -1089,6 +1466,7 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 
 	var projects struct {
 		Items []struct {
+			ID   string `json:"id"`
 			Slug string `json:"slug"`
 			Name string `json:"name"`
 		} `json:"items"`
@@ -1118,6 +1496,64 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	if code := second.runOnce(ctx, t); code != 0 {
 		t.Fatalf("second invocation = %d, want 0 (stdout %q stderr %q)",
 			code, second.out.String(), second.err.String())
+	}
+	// And the SAME invocation with folder arguments is the one thing it may not do
+	// quietly (finding 7): the bearer the second run holds authorises the mint and
+	// nothing else, so binding is out of reach and silence would be a dropped
+	// argument. Refusal, named, at exit 2.
+	secondFolders := newLocalHarness(t, root)
+	if code := secondFolders.runOnceWith(ctx, t, folders); code != 2 {
+		t.Errorf("second invocation with folder arguments = %d, want 2 (stdout %q stderr %q)",
+			code, secondFolders.out.String(), secondFolders.err.String())
+	}
+	if !strings.Contains(secondFolders.err.String(), "communication is already running; add folders in the app or restart it") {
+		t.Errorf("stderr = %q, want the refusal that says what to do instead", secondFolders.err.String())
+	}
+	for _, p := range folders {
+		if !strings.Contains(secondFolders.err.String(), p) {
+			t.Errorf("stderr = %q, want it to name the folder argument that was not bound: %s", secondFolders.err.String(), p)
+		}
+	}
+	// The two folders the first invocation bound are the project's, on the real read
+	// the UI makes, with the kind and the path the row carries — the end-to-end proof
+	// that the CLI's bind wrote the shape the API serves (finding 8).
+	var repos struct {
+		Items []lfRepoView `json:"items"`
+	}
+	localGetJSON(t, client, first.apiURL()+"/api/v1/projects/"+projects.Items[0].ID+"/repos", &repos)
+	if len(repos.Items) != 2 {
+		t.Fatalf("repos = %+v, want exactly the two bound folders", repos.Items)
+	}
+	byName := map[string]lfRepoView{}
+	for _, r := range repos.Items {
+		byName[r.Name] = r
+		if r.Kind != "local_folder" {
+			t.Errorf("repository %q kind = %q, want local_folder on a folder row", r.Name, r.Kind)
+		}
+		if r.ExecutionPolicy == nil || *r.ExecutionPolicy != "os_user" {
+			t.Errorf("repository %q execution_policy = %v, want the recorded opt-in", r.Name, lfStr(r.ExecutionPolicy))
+		}
+		// A folder has no branch: the row says so in the one value the column can
+		// hold without inventing a name (ADR-0096 § 3.1, finding 11).
+		if r.DefaultBranch != "" {
+			t.Errorf("repository %q default_branch = %q, want the empty string on a folder row", r.Name, r.DefaultBranch)
+		}
+	}
+	for name, path := range map[string]string{"alpha": folderOne, "beta": folderTwo} {
+		got, ok := byName[name]
+		if !ok {
+			t.Errorf("no repository named %q; items = %+v", name, repos.Items)
+			continue
+		}
+		if got.Path == nil || *got.Path != path {
+			t.Errorf("%s path = %v, want the directory the argument named: %s", name, lfStr(got.Path), path)
+		}
+	}
+	if v := byName["beta"].LocalVCS; v == nil || *v != "git" {
+		t.Errorf("beta local_vcs = %v, want git: the folder held a .git when it was bound", lfStr(v))
+	}
+	if v := byName["alpha"].LocalVCS; v == nil || *v != "none" {
+		t.Errorf("alpha local_vcs = %v, want none: a plain directory is recorded as one", lfStr(v))
 	}
 	fresh := regexp.MustCompile(`Open: (http://127\.0\.0\.1:\d+/auth/local\?secret=[^\s"]+)`).
 		FindStringSubmatch(second.out.String())
@@ -1164,10 +1600,14 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	}
 	_ = release()
 
-	// Start again: the rows survived, and they survived exactly once each.
+	// Start again, WITH THE SAME TWO FOLDER ARGUMENTS: the rows survived, they
+	// survived exactly once each, and the bind said "ready" rather than writing a
+	// second row or refusing — the idempotent restart is the whole reason
+	// `communication local ~/app` can be the command an operator runs every morning
+	// (finding 8).
 	third := newLocalHarness(t, root)
 	thirdCtx, thirdCancel := context.WithCancel(context.Background())
-	third.start(thirdCtx, thirdCancel, t)
+	third.startWith(thirdCtx, thirdCancel, t, folders)
 	thirdSignIn := third.waitSignInURL(t, 5*time.Minute)
 	jar := third.browser(t)
 	if resp := mustLocalGet(t, jar, thirdSignIn); resp.StatusCode != http.StatusFound {
@@ -1181,6 +1621,24 @@ func TestLocalEndToEndWithEmbeddedPostgreSQL(t *testing.T) {
 	localGetJSON(t, jar, third.apiURL()+"/api/v1/projects", &after)
 	if len(after.Items) != 1 || after.Items[0].Slug != localProjectSlug {
 		t.Errorf("after the restart projects = %+v, want the one Local project and no duplicate", after.Items)
+	}
+	// The restart printed the two lines again — the folders ARE ready — and the
+	// project still has exactly two of them, so "ready" was a reuse and not a second
+	// binding of one directory under two names.
+	for _, name := range []string{"alpha", "beta"} {
+		if !strings.Contains(third.out.String(), "Folder ready: "+name+" (") {
+			t.Errorf("restarted stdout lacks the Folder ready line for %s; got %q", name, localTail(third.out.String(), 2000))
+		}
+	}
+	var afterRepos struct {
+		Items []struct {
+			Name string `json:"name"`
+			Kind string `json:"kind"`
+		} `json:"items"`
+	}
+	localGetJSON(t, jar, third.apiURL()+"/api/v1/projects/"+projects.Items[0].ID+"/repos", &afterRepos)
+	if len(afterRepos.Items) != 2 {
+		t.Errorf("after the restart repos = %+v, want the same two folder bindings and no duplicate", afterRepos.Items)
 	}
 	var users struct {
 		Items []struct {
@@ -1238,7 +1696,19 @@ func (h *localHarness) port() int {
 // holding this data dir for whatever test comes next.
 func (h *localHarness) start(ctx context.Context, cancel context.CancelFunc, t *testing.T) {
 	t.Helper()
-	go func() { h.done <- runLocalWith(ctx, []string{"--no-open", "--port", "0"}, h.out, h.err, localDeps{}) }()
+	h.startWith(ctx, cancel, t, nil)
+}
+
+// startWith is start with positional folder arguments appended: ADR-0096 § 3's
+// verification item 1 (`local <dir1> <dir2>`) is only observed if something boots
+// the real command with real folders, which is the one thing a fake binder cannot
+// prove (finding 8). Everything else about the run is unchanged, including the
+// --no-open and the OS-chosen port, so the folder arm is the only difference a
+// failure can be attributed to.
+func (h *localHarness) startWith(ctx context.Context, cancel context.CancelFunc, t *testing.T, folders []string) {
+	t.Helper()
+	args := append([]string{"--no-open", "--port", "0"}, folders...)
+	go func() { h.done <- runLocalWith(ctx, args, h.out, h.err, localDeps{}) }()
 	t.Cleanup(func() {
 		cancel()
 		h.waitExit(t, 3*time.Minute)
@@ -1269,9 +1739,17 @@ func (h *localHarness) waitExit(t *testing.T, timeout time.Duration) int {
 // its own, and its exit code is the assertion.
 func (h *localHarness) runOnce(ctx context.Context, t *testing.T) int {
 	t.Helper()
+	return h.runOnceWith(ctx, t, nil)
+}
+
+// runOnceWith is runOnce with positional folder arguments, for the arm of the
+// second invocation that has some (ADR-0096 § 3's refusal to drop them).
+func (h *localHarness) runOnceWith(ctx context.Context, t *testing.T, folders []string) int {
+	t.Helper()
 	res := make(chan int, 1)
+	args := append([]string{"--no-open", "--port", "0"}, folders...)
 	go func() {
-		res <- runLocalWith(ctx, []string{"--no-open", "--port", "0"}, h.out, h.err, localDeps{})
+		res <- runLocalWith(ctx, args, h.out, h.err, localDeps{})
 	}()
 	select {
 	case code := <-res:

@@ -124,6 +124,20 @@ type EnvRequest struct {
 	// the /tmp refusal intact — which also satisfies ADR-0008's per-attempt
 	// isolation better than a shared /tmp ever did.
 	Scratch string
+	// LocalHome is ADR-0096 § 2.1's `os_user` override: the REAL user home the
+	// agent runs as, when the turn runs on the installation's local worker under
+	// the "runs as your OS user" policy. When it is set, HOME (and the XDG
+	// directories derived from it, and the JVM pair) name this directory rather
+	// than `Home`, while TMPDIR still follows `Scratch` — the unit's scratch tree
+	// is worker-owned and disposable, the user's home is neither, and a
+	// per-turn temp file must never be laid into a directory the agent's edits
+	// are the undo for. The env is still built from scratch by this function:
+	// naming the home does not admit os.Environ(), so Communication's own
+	// database URL, launch secret and keyring path stay invisible to the child
+	// (ADR-0019 D1's leak, and ADR-0096 § 2's one honest exception to it).
+	// Requires an absolute, clean path and a named Scratch — see Validate: this one
+	// lands in an unsandboxed agent, so it is refused rather than normalised.
+	LocalHome string
 	// Extra is anything else the caller must set (e.g. APM's own hints). Names
 	// colliding with the fields above lose.
 	Extra []string
@@ -137,17 +151,60 @@ type GitIdentityEnv struct {
 	Email string
 }
 
+// Validate is the request's own shape check, run first thing by LaunchEnv and
+// exported because a caller that is arming an unsandboxed launch wants to ask the
+// question before it has an environment to inspect. Three rules, all of them about
+// a path that ends up in a child process's environment:
+//
+//   - `Home` is required and absolute — unchanged: a relative HOME is an agent
+//     that reads its configuration from wherever the worker happened to start.
+//   - `LocalHome` (ADR-0096 § 2.1's `os_user` HOME) is absolute AND clean.
+//     `os.UserHomeDir()` returns `$HOME` verbatim, so a worker started with
+//     `HOME=foo` reaches here with `foo`, and an agent launched into a relative
+//     account directory reads whatever `./foo` holds while the journal still
+//     says `os_user`. Cleaning it silently would make the plan name a directory
+//     nobody pointed at.
+//   - `LocalHome` requires `Scratch`: with no scratch root TMPDIR falls back to
+//     the home (see the field docs), and that fallback is an `os.MkdirAll` of a
+//     `tmp` directory inside a person's real account. Unreachable from the unit
+//     path today — `wsgit.Layout` always names a scratch root — which is exactly
+//     the kind of fact that stops being true quietly unless something refuses it.
+func (req EnvRequest) Validate() error {
+	if req.Home == "" {
+		return ErrNoAgentHome
+	}
+	if !filepath.IsAbs(req.Home) {
+		return ErrNoAgentHome
+	}
+	if req.LocalHome != "" {
+		if !filepath.IsAbs(req.LocalHome) || req.LocalHome != filepath.Clean(req.LocalHome) {
+			return fmt.Errorf("acp: the os_user LocalHome %q is not an absolute, clean path (ADR-0096 § 2.1)", req.LocalHome)
+		}
+		if req.Scratch == "" {
+			return fmt.Errorf("acp: the os_user LocalHome %q names no Scratch root: an unsandboxed launch would put its TMPDIR inside a person's account directory", req.LocalHome)
+		}
+	}
+	return nil
+}
+
 // LaunchEnv renders the explicit environment for one agent process.
 //
 // It is built from scratch — there is no call to os.Environ() in this function
 // beyond reading PATH when the caller did not supply one, and that read is of a
 // single named variable rather than the whole environment.
 func LaunchEnv(req EnvRequest) ([]string, error) {
-	if req.Home == "" {
-		return nil, ErrNoAgentHome
+	if err := req.Validate(); err != nil {
+		return nil, err
 	}
-	if !filepath.IsAbs(req.Home) {
-		return nil, ErrNoAgentHome
+	// The `os_user` home override (ADR-0096 § 2.1): HOME is the operator's real
+	// account directory, so the XDG dirs and the JVM pair follow it. Home is still
+	// required — it is the unit's own (worker-owned) directory, which is what
+	// TMPDIR is derived from when the caller named no Scratch — and it is cleaned
+	// exactly as every sandboxed launch has always cleaned it: the containment
+	// rules downstream compare this string against granted paths.
+	home := filepath.Clean(req.Home)
+	if req.LocalHome != "" {
+		home = req.LocalHome // Validate proved it absolute and already clean
 	}
 	path := req.Path
 	if path == "" {
@@ -156,7 +213,6 @@ func LaunchEnv(req EnvRequest) ([]string, error) {
 	if path == "" {
 		path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
-	home := filepath.Clean(req.Home)
 	out := []string{
 		"PATH=" + path,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),

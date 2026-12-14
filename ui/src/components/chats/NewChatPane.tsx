@@ -106,7 +106,18 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
       : null;
 
   const repositories = useRepositories(activeProjectId);
-  const repoItems = repositories.data?.items ?? [];
+  // ADR-0096 L2-B4a: the store refuses to bind a chat to a `local_folder` until
+  // L2-B4b runs a folder in place, so the picker never offers one. A chip that
+  // lists a repository the create route will refuse is a control that can only
+  // ever fail — and the failure it would show is the honest `422
+  // local_folder_not_runnable_yet`, which is the server saying the same thing the
+  // chip should have. The row stays in the project's repository list (the
+  // Repositories panel shows it with its path); it is only the SCOPE choice that
+  // omits it. A server that answers no `kind` at all is every server before
+  // ADR-0096 § 3, and every one of those rows is a git remote — so the filter
+  // reads the kind the way `isLocalFolder` does, by the one value that means
+  // folder, never by absence.
+  const repoItems = (repositories.data?.items ?? []).filter((repo) => repo.kind !== "local_folder");
   // The repository rule: exactly one repository is preselected (the chip
   // reads its name and the create body carries it), two or more start on
   // "Whole project". The repositories can land after the project is picked,

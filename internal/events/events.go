@@ -694,12 +694,25 @@ const (
 	// of leaving the reader to infer it from a blank turn — and a mail
 	// answered by such a turn settles failed, never "answered" with no words.
 	NoticeKindNoReply = "no_reply"
+	// NoticeKindExecutionPolicy: ADR-0096 § 2.1 (L-D2) — this turn ran under the
+	// local profile's `os_user` policy: the agent process is the operator's own OS
+	// account with that account's filesystem reach and NO sandbox. The line is
+	// journalled per turn, at the moment the launch's arm is decided and only for
+	// the arm that really ran unsandboxed (§ 2.3 sends a turn with a verified
+	// sandbox to the ordinary `sandbox.verified` evidence instead), because § 2.1
+	// requires the label "again on the chat": a reader of the transcript must
+	// learn the execution policy from the record, not from a chip they have to
+	// open.
+	// It is the mode's own claim, never a sandbox verdict — the sandbox read
+	// (`GET /api/v1/turns/{id}/sandbox`) keeps reporting what really happened
+	// (no verified chain, no grants) beside this sentence.
+	NoticeKindExecutionPolicy = "execution_policy"
 )
 
 // ValidNoticeKind reports whether kind is one of the transcript notice kinds.
 func ValidNoticeKind(kind string) bool {
 	switch kind {
-	case NoticeKindWorkspace, NoticeKindMailReadOnly, NoticeKindAgentRetry, NoticeKindNoReply:
+	case NoticeKindWorkspace, NoticeKindMailReadOnly, NoticeKindAgentRetry, NoticeKindNoReply, NoticeKindExecutionPolicy:
 		return true
 	}
 	return false

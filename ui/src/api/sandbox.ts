@@ -40,6 +40,42 @@ export const ENFORCEMENT_STATE: Record<SandboxEnforcement, StateName> = {
   disabled: "failed",
 };
 
+/**
+ * ADR-0096 § 2.1's label, in the one sentence the app is allowed to use for the
+ * policy: `os_user` is not a sandbox mode and never gets an enforcement word of
+ * its own (ADR-0096 § 2.5 keeps `required`/`permissive-dev`/`disabled` untouched
+ * so no unsandboxed run can read as a sandboxed one — nor this read as one).
+ * The transcript's `execution_policy` notice, the profile row, and a sandbox
+ * panel told the turn ran this way all quote THIS string, so the promise a
+ * person opted into cannot drift between three screens.
+ */
+export const EXECUTION_POLICY_KIND = "execution_policy";
+export const EXECUTION_POLICY_COPY = "Runs as your OS user — no sandbox";
+
+/**
+ * The ONE reading of a turn's sandbox record that says "nothing enforced
+ * anything for this turn": no stage, no verification, no enforcement axis, no
+ * grants. Two surfaces state that shape — the panel's alert (`Sandbox.tsx`) and
+ * the verdict sentence (`turnSandboxCopy`) — and they must not hold two
+ * different tests for it, because the failure mode of the near-miss is exactly
+ * the lie ADR-0096 § 2.5 forbids: a record showing the OS-user label without
+ * the alert, or the alert over a record that reported grants.
+ *
+ * It is deliberately a shape check on the record, not a claim about the policy:
+ * a `permissive-dev` TEAM worker answers this way too, which is why every caller
+ * has to hold the policy fact itself (the turn's own `execution_policy` notice,
+ * read for the turn being shown — `executionPolicyNoticeForTurn`) and ask this of
+ * the record before saying the sentence.
+ */
+export function recordReportsNoSandbox(record: TurnSandbox): boolean {
+  return (
+    record.stage === "none" &&
+    !record.verified &&
+    record.enforcement == null &&
+    (record.grants?.length ?? 0) === 0
+  );
+}
+
 /** State set for one worker's sandbox row: mode *and* verdict together, never mode alone. */
 export function workerSandboxState(worker: WorkerSandboxStatus): StateName {
   // `disabled` is a finding whatever the verdict: there is no sandbox to verify.
@@ -109,8 +145,21 @@ export function sandboxFailureCopy(stage: string, reason: string | null): string
  * The enforcement verdict sentence for one launched unit. `child_started` is
  * the fact `12-test-strategy` case 13 asks about — was a process ever exec'd —
  * so it is always stated, in both directions.
+ *
+ * `asOsUser` is ADR-0096 § 2.1's local policy, said by the caller who knows it —
+ * and by the turn, not the thread: see `executionPolicyNoticeForTurn`, because a
+ * conversation's profile is switchable between turns (ADR-0068) and the sentence
+ * belongs to the one being shown. The read itself cannot tell the two absences
+ * apart: a turn with no sandbox event and no enforcement may be a launch that ran
+ * as the operator's OS user, or a turn that never launched at all — and the
+ * sentence for the first must not borrow the second's "unknown enforcement". That
+ * is why the shape comes from `recordReportsNoSandbox`, the same predicate the
+ * panel's alert uses.
  */
-export function turnSandboxCopy(record: TurnSandbox): string {
+export function turnSandboxCopy(record: TurnSandbox, asOsUser = false): string {
+  if (asOsUser && recordReportsNoSandbox(record)) {
+    return EXECUTION_POLICY_COPY;
+  }
   if (record.stage !== "none") {
     return `Nothing ran: ${sandboxFailureCopy(record.stage, record.reason ?? null)}${
       record.child_started ? "" : " — no process was ever started"

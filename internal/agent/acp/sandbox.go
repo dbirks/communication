@@ -57,8 +57,22 @@ type LaunchPlan struct {
 	// which every event about it must label isolation="none"
 	// (communication-spec/05). It is a string rather than a bool because the
 	// mode name is what the ops page shows.
+	//
+	// ADR-0096 § 2.4 adds a third value that may land here: `os_user`, the local
+	// profile's execution policy. It is not a sandbox enforcement mode — the
+	// `sandbox_enforcement` vocabulary keeps its three names and their fail-closed
+	// meanings untouched (§ 2.5) — it is the plan's label for "this agent runs as
+	// the operator's own OS account, with that account's filesystem reach", so the
+	// journal carries the mode's own word rather than borrowing one from the axis
+	// that has no such value.
 	Unsandboxed string
 }
+
+// UnsandboxedOsUser is the LaunchPlan.Unsandboxed label for an ADR-0096 § 2.4
+// `os_user` launch. It lives beside the plan field it fills because the field is
+// the journal's only source for the sentence: the string a unit puts here is the
+// string the transcript and the sandbox panel show.
+const UnsandboxedOsUser = "os_user"
 
 // Verification is the per-unit result of a sandbox verification chain, in the
 // neutral shape the sandbox adapters fill in.

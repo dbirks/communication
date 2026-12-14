@@ -12,12 +12,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dbirks/communication/internal/api"
+	"github.com/dbirks/communication/internal/sandbox/nono"
 	"github.com/dbirks/communication/internal/store/postgres"
+	"github.com/dbirks/communication/internal/worker"
 )
 
 // The negative half of this file's claim is TestServeOverridesLocalProfileIsGoOnly
@@ -170,5 +176,103 @@ func TestLocalProfilePairIsOneConstant(t *testing.T) {
 	if got := set["COMMUNICATION_SANDBOX_ENFORCEMENT"]; got != api.LocalProfileSandboxEnforcement {
 		t.Errorf("localEnv's sandbox axis = %q, want the constant the profile seam resolves beside os_user (%q)",
 			got, api.LocalProfileSandboxEnforcement)
+	}
+}
+
+// TestArmLocalOsUserHomeRefusesAHomeItCannotName is finding 12, on the arm site
+// itself. `UnitService.LocalOsUserHome`'s doc claims a shared runner cannot arm
+// itself into the machine's own OS-user runner; until now the only thing standing
+// behind that claim was one `if localProfile` with no test beside it, and the value
+// it stored was `os.UserHomeDir()` unchecked — which is `$HOME` verbatim. A worker
+// started with `HOME=foo` would therefore point an UNSANDBOXED agent at a relative
+// directory (`./foo`, resolved wherever the worker happened to start), while the
+// turn journalled "runs as your OS user" and the plan said `os_user`.
+//
+// `os.UserHomeDir` is passed in rather than called so the table can state the four
+// shapes a real `$HOME` arrives in. The field is the same one the real entry point
+// fills (worker.go's `newUnitService`, the only caller), so a change that skipped
+// this helper would fail here rather than in someone's account directory.
+func TestArmLocalOsUserHomeRefusesAHomeItCannotName(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		name  string
+		home  string
+		err   error
+		armed string
+	}{
+		{name: "the ordinary case", home: "/home/ada", armed: "/home/ada"},
+		{name: "a relative home", home: "foo"},
+		{name: "a dot-relative home", home: "./foo"},
+		{name: "a home with a trailing slash", home: "/home/ada/"},
+		{name: "a home spelled through a traversal", home: "/home/ada/../ada"},
+		{name: "an empty home", home: ""},
+		{name: "the resolver failing", err: errors.New("$HOME is not set and the passwd entry is empty")},
+	} {
+		svc := &worker.UnitService{}
+		homeDir := func() (string, error) { return tc.home, tc.err }
+		armLocalOsUserHome(svc, true, homeDir, log)
+		if svc.LocalOsUserHome != tc.armed {
+			t.Errorf("%s: LocalOsUserHome = %q, want %q", tc.name, svc.LocalOsUserHome, tc.armed)
+		}
+	}
+}
+
+// TestArmLocalOsUserHomeIgnoresTheEnvironmentOnASharedRunner is the claim stated
+// from the other end: `localProfile=false` is the answer before the environment is
+// even read. This is the shape a team worker started with someone's shell around it
+// takes — `$HOME` set, `$COMMUNICATION_DATABASE_URL` set, nothing local — and the
+// field stays empty, which is what makes every `os_user` turn it is offered a
+// REFUSAL (internal/worker/unit.go's prepare) rather than a launch.
+func TestArmLocalOsUserHomeIgnoresTheEnvironmentOnASharedRunner(t *testing.T) {
+	t.Setenv("HOME", "/home/ada")
+	t.Setenv("COMMUNICATION_LOCAL_PROFILE", "true")
+	t.Setenv("COMMUNICATION_OS_USER_HOME", "/home/ada")
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := &worker.UnitService{}
+	asked := 0
+	homeDir := func() (string, error) {
+		asked++
+		return os.UserHomeDir()
+	}
+	armLocalOsUserHome(svc, false, homeDir, log)
+	if svc.LocalOsUserHome != "" {
+		t.Errorf("a shared runner armed the operator's HOME (%q): the local fact is a Go value with one writer, and it was not this call", svc.LocalOsUserHome)
+	}
+	if asked != 0 {
+		t.Errorf("the shared runner's arm resolved a HOME at all (%d calls): the refusal must precede the read", asked)
+	}
+	// The same service, on the local arm, does arm — so the emptiness above is the
+	// gate and not a broken helper.
+	armLocalOsUserHome(svc, true, homeDir, log)
+	if svc.LocalOsUserHome == "" {
+		t.Error("the local arm stopped arming a usable HOME: every os_user turn on this machine would be refused")
+	}
+}
+
+// TestLocalSandboxVerificationAnswersNoWithoutAnObservation is ADR-0096 § 2.3's
+// "when present and verified", read as the negative it must give on a machine
+// without the binary: the worker starts, the fact stays unarmed, and every
+// `os_user` turn on it is the unsandboxed arm with the transcript line that says
+// so. The `required` gate's own proofs are docs/compatibility/SANDBOX.md's and
+// lab-verified; this is the local arm's, and it is a real call into a real
+// launcher over a nonexistent binary rather than a fake — the answer under test is
+// the one a laptop gets.
+func TestLocalSandboxVerificationAnswersNoWithoutAnObservation(t *testing.T) {
+	root := t.TempDir()
+	selfRoot := filepath.Join(root, "sandbox-selftest")
+	nano := &nono.Launcher{
+		Binary: filepath.Join(root, "no-such-nono"),
+		Home:   filepath.Join(root, "launcher-home"),
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, ok := localSandboxVerification(nano, selfRoot, log); ok {
+		t.Error("the local sandbox verification reported enforcement it could not have observed")
+	}
+	if _, err := os.Stat(selfRoot); err == nil {
+		t.Error("the scratch root was created before the binary was found: a worker without nono should touch no state")
+	}
+	// A missing scratch root is the same answer, not a failure.
+	if _, ok := localSandboxVerification(nano, "", log); ok {
+		t.Error("the local sandbox verification credited a launcher with no self-test scratch")
 	}
 }

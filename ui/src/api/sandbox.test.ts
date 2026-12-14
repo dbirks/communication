@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ENFORCEMENT_COPY,
+  EXECUTION_POLICY_COPY,
+  EXECUTION_POLICY_KIND,
   SANDBOX_REASON_COPY,
   SANDBOX_STAGE_COPY,
   UNKNOWN_VOLUME_WARNING,
@@ -92,6 +94,43 @@ describe("turnSandboxCopy", () => {
   it("calls an unverified run under a real backend unsandboxed", () => {
     const unverified = { ...turnSandboxFixture, verified: false } as TurnSandbox;
     expect(turnSandboxCopy(unverified)).toContain("treat this unit as unsandboxed");
+  });
+
+  // ADR-0096 § 2.1/§ 2.4, the sandbox panel's half. An `os_user` launch writes no
+  // `sandbox.*` row at all, so the read's honest answer is "no record" — and the
+  // panel's sentence for no record is about a unit that never launched. When the
+  // caller knows the policy, the panel must say the policy.
+  it("says the policy, in the app's one label, when the caller names the os_user turn", () => {
+    const bare = {
+      ...turnSandboxFixture,
+      stage: "none",
+      verified: false,
+      enforcement: null,
+      grants: [],
+      workspace_id: null,
+      worker_id: null,
+    } as TurnSandbox;
+    // Without the caller's fact the panel keeps reporting only what the record holds.
+    expect(turnSandboxCopy(bare)).toContain("unknown enforcement");
+    expect(turnSandboxCopy(bare, true)).toBe("Runs as your OS user — no sandbox");
+    expect(turnSandboxCopy(bare, true)).toBe(EXECUTION_POLICY_COPY);
+    expect(EXECUTION_POLICY_KIND).toBe("execution_policy");
+  });
+
+  it("never lets the os_user label overwrite a recorded verdict", () => {
+    // A refusal is a fact the worker recorded; a policy is what the person opted
+    // into. The first outranks the second — the panel cannot be talked out of a
+    // stage the journal names, and cannot claim `os_user` for a verified run.
+    const failed = { ...turnSandboxFixture, stage: "runtime" } as TurnSandbox;
+    expect(turnSandboxCopy(failed, true)).toContain("Nothing ran");
+    const verified = { ...turnSandboxFixture, verified: true } as TurnSandbox;
+    expect(turnSandboxCopy(verified, true)).toContain("verified");
+    const enforced = {
+      ...turnSandboxFixture,
+      stage: "none",
+      enforcement: "permissive-dev",
+    } as TurnSandbox;
+    expect(turnSandboxCopy(enforced, true)).toContain("permissive-dev");
   });
 
   it("quotes every stage and reason the wire can carry", () => {

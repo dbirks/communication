@@ -174,6 +174,15 @@ func (f *fakeStore) AppendConversationEvent(_ context.Context, _ string, ev work
 	return nil
 }
 
+// appendsSnapshot is the mutex-guarded read of the recorded fenced appends, for
+// tests that assert after a turn's terminal write while the loop's teardown
+// goroutines may still be finishing their own appends.
+func (f *fakeStore) appendsSnapshot() []recordedAppend {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedAppend(nil), f.appends...)
+}
+
 func (f *fakeStore) CancelRequested(_ context.Context, c worker.Claim) (time.Time, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

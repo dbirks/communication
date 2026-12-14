@@ -47,24 +47,26 @@ type Claim struct {
 	// profile's value and reaches a worker only on a turn the claim guard let a
 	// `local_profile` worker lease (internal/store/postgres/turns.go's
 	// trnClaimSQL), which is why the loop reads it as data rather than
-	// re-deriving it. Every worker-side arm refuses it today: the pipeline
-	// attempt path refuses it as a condition that can never run there
-	// (internal/worker/agentturn.go's ErrOsUserAttemptRefused), and the turn
-	// loop names `case "os_user"` and refuses it as NOT YET IMPLEMENTED
-	// (internal/worker/turnloop.go's errOsUserTurnNotWired) because the arm that
-	// runs it — the operator's own unsandboxed launch — is L2-B3's file. Neither
-	// refusal is `default:`'s "unknown permission mode": the mode is known, and
-	// saying so is what keeps an honest refusal from reading like corrupt data.
+	// re-deriving it. The conversation path runs it (L2-B3): `claimRunsOsUser`
+	// pairs this field with the mode, the unit is prepared unsandboxed with the
+	// operator's real HOME, and the turn journals one `execution_policy` notice at
+	// its start. The refusals that remain are two, and neither is a fallback: the
+	// pipeline attempt path refuses it as a condition that can never run there
+	// (internal/worker/agentturn.go's ErrOsUserAttemptRefused — a workflow attempt
+	// has no operator accepting the policy), and a NON-local worker that somehow
+	// holds an `os_user` lease is refused as a claim-guard failure
+	// (internal/worker/turnloop.go's errOsUserOffLocalWorker). Neither refusal is
+	// `default:`'s "unknown permission mode": the mode is known, and saying so is
+	// what keeps an honest refusal from reading like corrupt data.
 	PermissionMode string
 	// WorkerLocal is the claiming worker's registered ADR-0096 § 2.4 fact
 	// (workers.local_profile), read with the rest of the claim. It is carried
 	// because the alternative is a second read of mutable state inside the
 	// lease (ADR-0016's rule), and because the honest answer to "an os_user
 	// turn reached a worker that is not the installation's own" is a refusal
-	// that names what is missing, not a degraded run. L2-B3's `os_user` arm in
-	// internal/worker/turnloop.go is this field's reader; today the refusal
-	// message is the only thing that reads it, and it reads it on every mode
-	// switch that names os_user.
+	// that names what is missing, not a degraded run. The `os_user` arm in
+	// internal/worker/turnloop.go is this field's reader: with PermissionMode it
+	// forms `claimRunsOsUser`, the one gate every local-launch arm asks.
 	WorkerLocal bool
 	// AgentProfileID is the profile this turn runs on (ADR-0068). The turn
 	// loop keeps one live agent instance per conversation AND per profile:

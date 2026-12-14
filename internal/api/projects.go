@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -48,7 +49,145 @@ var (
 	// (auto, none or the five kinds). The HTTP layer maps it to 400
 	// `invalid_environment_override`.
 	ErrRepositoryEnvironmentInvalid = errors.New("api: repository environment override is not valid")
+	// ErrRepositoryFolderBound is ADR-0096 § 3's 409: this project already binds
+	// that path, under this or another name. Two rows for one folder would mean two
+	// bindings, two chips on a chat and two answers to the one question the local
+	// command asks on restart, so the second add is refused and the first stands.
+	ErrRepositoryFolderBound = errors.New("api: this folder is already bound in this project")
+	// ErrRepositoryFolderRefused is every named 422 a local-folder write can meet;
+	// the code travels inside *RepositoryFolderProblem when there is one, exactly as
+	// api/agent_profiles.go carries a coded profile refusal.
+	ErrRepositoryFolderRefused = errors.New("api: local folder request failed validation")
 )
+
+// RepositoryFolderProblem is a 422 on the local_folder write path that names its
+// ADR-0030 code, so a client switches on `folder_is_home` rather than on a
+// sentence — and so the add-folder form can print the server's own reason inline,
+// which is the whole point of validating a path server-side instead of guessing
+// what the client meant.
+type RepositoryFolderProblem struct {
+	Code   string
+	Detail string
+}
+
+func (e *RepositoryFolderProblem) Error() string {
+	if e == nil {
+		return "api: local folder request failed validation"
+	}
+	return "api: local folder request failed validation (" + e.Code + "): " + e.Detail
+}
+
+// Unwrap lets a handler that only understands the sentinel still map it.
+func (e *RepositoryFolderProblem) Unwrap() error { return ErrRepositoryFolderRefused }
+
+// RepositoryNameConflict is the 409 a repository create answers when the NAME is
+// taken, and it carries the name the server was about to write. It exists for the
+// folder arm: a `kind: local_folder` body may name no label at all, in which case
+// the label is the folder's base name as the server sanitizes it — so the generic
+// conflict branch, which interpolates the body's own `name`, answered a folder
+// collision with `A repository named "" already exists in this project` (ADR-0096 § 3
+// review, finding 3). The sentence a caller gets must name the label that collided,
+// because that is the label it has to change; and it must point at `name`, because
+// that is the field that changes it. Unwraps onto ErrProjectConflict so any
+// handler that only knew the conflict branch keeps its 409.
+type RepositoryNameConflict struct {
+	Name string
+	Path string
+}
+
+func (e *RepositoryNameConflict) Error() string {
+	return fmt.Sprintf("api: a repository named %q already exists in this project (folder %s)", e.Name, e.Path)
+}
+
+// Unwrap: the name rule is the conflict the route already answers 409 for.
+func (e *RepositoryNameConflict) Unwrap() error { return ErrProjectConflict }
+
+// RepositoryFolderCasing is the 409 for the collision the path index can only see
+// case-folded: the project binds a path that is the caller's path with different
+// casing (migration 00047 indexes `lower(git_url) COLLATE "C"`, because a path's
+// case is data on Linux and not on macOS or Windows). It is a distinct type, and a
+// distinct `code`, because "you already bind this folder" and "you asked for a
+// different directory than the one bound" are different situations for a client —
+// one is nothing to do, the other is a path to fix. The bound path travels so the
+// answer can name the directory that IS bound instead of echoing the one that is
+// not. Unwraps onto ErrRepositoryFolderBound, so a handler that only knows the
+// sentinel keeps its 409 and loses only the extra precision.
+type RepositoryFolderCasing struct {
+	BoundPath string
+	AskedPath string
+}
+
+func (e *RepositoryFolderCasing) Error() string {
+	return fmt.Sprintf("api: this project already binds %s; %s differs from it in casing", e.BoundPath, e.AskedPath)
+}
+
+// Unwrap: still the already-bound answer, in its one more specific form.
+func (e *RepositoryFolderCasing) Unwrap() error { return ErrRepositoryFolderBound }
+
+// The two kinds of `repositories.kind` (migration 00044), and the one execution
+// policy a folder admits (ADR-0096 § 2). These are the ONE spelling in the
+// repository: they are wire enums, this is the package that owns the wire, and
+// internal/store/postgres aliases them (it already imports this package for its
+// view types, so the dependency direction the AGENTS.md rule allows goes this way).
+// Two spellings of one enum is how a refusal starts meaning something different on
+// the way out than it did on the way in.
+const (
+	RepositoryKindGit         = "git"
+	RepositoryKindLocalFolder = "local_folder"
+	// LocalFolderExecutionPolicy is the one value a folder may be bound with.
+	LocalFolderExecutionPolicy = "os_user"
+)
+
+// The ADR-0030 codes the local_folder write path answers with. They are declared
+// HERE, in the package that owns the wire, because a code is part of the contract
+// and not part of a filesystem check: internal/store/postgres reaches them through
+// this package (adapters depend on api's types, never the reverse), so no refusal
+// can be spelled two ways.
+const (
+	// RepositoryCodeKindInvalid: the body's fields do not belong to the kind it
+	// names — a git body with a path, a folder body with a git_url, a kind outside
+	// the closed pair.
+	RepositoryCodeKindInvalid = "invalid_repository_kind"
+	// LocalFolderCodeRefused is ADR-0096 § 2.4's posture on a team deployment: the
+	// kind itself is refused, not degraded, exactly as `os_user` is. The task names
+	// this code, and the store answers the same one for a write that reached it from
+	// a non-local deployment.
+	LocalFolderCodeRefused = "local_folder_refused"
+	// LocalFolderCodePolicyRequired: a folder body named no execution policy, or
+	// named one that does not exist. L-D2 § 2's opt-in is explicit, so there is no
+	// default for it to fall back to.
+	LocalFolderCodePolicyRequired = "execution_policy_required"
+	// The filesystem refusals, one per rule CheckLocalFolder applies, in the order a
+	// person reads them: name it absolutely, name it cleanly, it must exist, it must
+	// be a real directory and not a link, it must not be `/` or a home or the
+	// installation's own tree, and it must be readable.
+	LocalFolderCodeNotAbsolute  = "folder_not_absolute"
+	LocalFolderCodeNotClean     = "folder_not_clean"
+	LocalFolderCodeNotFound     = "folder_not_found"
+	LocalFolderCodeNotDirectory = "folder_not_a_directory"
+	LocalFolderCodeIsLink       = "folder_is_a_link"
+	LocalFolderCodeIsRoot       = "folder_is_root"
+	LocalFolderCodeIsHome       = "folder_is_home"
+	LocalFolderCodeInDataDir    = "folder_in_data_dir"
+	LocalFolderCodeNotReadable  = "folder_not_readable"
+	// LocalFolderCodeNameUnusable: the folder's base name cannot become a repository
+	// name (nothing filename-safe survived), or an explicit name broke the rule.
+	LocalFolderCodeNameUnusable = "folder_name_unusable"
+	// LocalFolderCodeBoundCasing is the 409 for the collision the path index can only
+	// match case-folded (migration 00047): the project already binds this path with
+	// another casing, which on a case-sensitive filesystem is a DIFFERENT directory.
+	// It is a code rather than a plainer 409 because the caller's next action is
+	// different — an already-bound folder needs nothing, a casing collision names a
+	// path to correct (ADR-0096 § 3 review, finding 4).
+	LocalFolderCodeBoundCasing = "folder_bound_other_casing"
+)
+
+// ValidRepositoryName reports whether s is a single filename-safe path component
+// usable as a repository name — the rule openapi.yaml pins for Repository.name and
+// RepositoryCreate.name, restated as a predicate so the store, which derives a
+// folder's default name from the filesystem and must not invent a name the wire
+// would refuse, can ask the same question the handler asks.
+func ValidRepositoryName(s string) bool { return prjRepoNamePattern.MatchString(s) }
 
 // Caller is the authenticated principal reduced to what project
 // authorization needs. Handlers build it from the session Principal, never
@@ -117,6 +256,30 @@ type RepositoryView struct {
 	// (default), routine or all — how far the project orchestrator may answer
 	// permission prompts of sessions in this repository.
 	OrchestratorAnswers string `json:"orchestrator_answers"`
+	// Kind is ADR-0096 § 3's closed vocabulary: "git" for a remote (every row that
+	// existed before migration 00044, and every row a team deployment writes) and
+	// "local_folder" for a folder of the machine this server runs on, bound in
+	// place. It is served on every repository because the two kinds differ in what
+	// a client may offer next — a folder has no remote to fetch, no branch to name
+	// and no clone to make — and a client reads a missing member as "git", the
+	// default the field's own schema states.
+	Kind string `json:"kind"`
+	// Path is the folder's real, absolute path for a local_folder row, and the JSON
+	// null for a git remote, whose git_url names a remote and not a directory on
+	// this machine. It travels because a client must not re-derive a filesystem path
+	// by stripping a scheme off a URL column — the derivation belongs to the store
+	// that wrote the column, which is the one that knows the form is `file:///abs`.
+	Path *string `json:"path"`
+	// LocalVCS is "git" when the bound folder holds a `.git` and "none" when it was
+	// recorded as a plain directory: the answer the UI renders as "no checkpoint,
+	// no rollback" (ADR-0096 § 3.4). Null on every non-folder row, where the
+	// question does not arise.
+	LocalVCS *string `json:"local_vcs"`
+	// ExecutionPolicy is ADR-0096 § 2's recorded per-folder opt-in, and the only
+	// value it carries is "os_user" ("Runs as your OS user"). Null on a git remote:
+	// a remote inherits its agent profile's policy, and inventing a folder policy
+	// for one would be a claim nobody made.
+	ExecutionPolicy *string `json:"execution_policy"`
 }
 
 // MemberView is the Member schema of api/openapi.yaml.
@@ -136,10 +299,16 @@ type ProjectStore interface {
 	CreateProject(ctx context.Context, c Caller, name, slug, description string) (ProjectView, error)
 	GetProject(ctx context.Context, c Caller, projectID string) (ProjectView, error)
 	ListRepositories(ctx context.Context, c Caller, projectID string) ([]RepositoryView, error)
-	// AddRepository attaches a remote; credentialSecretID (ADR-0061) is ""
-	// for none and must be a same-project (or same-org) integration_broker
-	// secret, else ErrRepositoryCredentialInvalid.
+	// AddRepository attaches a remote; credentialSecretID (ADR-0061) is "" for
+	// none and must be a same-project (or same-org) integration_broker secret,
+	// else ErrRepositoryCredentialInvalid.
 	AddRepository(ctx context.Context, c Caller, projectID, name, gitURL, defaultBranch, credentialSecretID string) (RepositoryView, error)
+	// AddLocalFolder binds a folder of the machine this replica runs on in place
+	// (ADR-0096 § 3): no clone, no mirror, no worktree, and no git command ever run
+	// against it. The store re-checks the path and the pair, refuses the kind on a
+	// deployment that is not `communication local` (in.Local), and answers
+	// ErrRepositoryFolderBound when the project already binds that real path.
+	AddLocalFolder(ctx context.Context, c Caller, projectID string, in LocalFolderInput) (RepositoryView, error)
 	// PatchRepository moves the repository's mutable settings — the
 	// ADR-0061 GitHub credential and/or the ADR-0093 environment override —
 	// in one write: a nil field is "the body did not name it", a non-nil
@@ -252,13 +421,85 @@ type prjProjectCreateBody struct {
 	Description string `json:"description,omitempty"`
 }
 
+// prjRepositoryCreateBody is the RepositoryCreate request body, and it carries two
+// kinds. Which fields are legal is a function of `kind`, not of the schema's
+// required list: a git remote (kind absent — every body written before ADR-0096
+// § 3 — or "git") names a name and a git_url; a bound folder names a path, the
+// execution policy chosen beside it, and optionally the display name to record it
+// under. validate refuses every body whose fields do not belong to the kind it
+// names, before the route reads a project or a filesystem.
 type prjRepositoryCreateBody struct {
-	Name          string `json:"name"`
-	GitURL        string `json:"git_url"`
-	DefaultBranch string `json:"default_branch,omitempty"`
+	Name          string  `json:"name"`
+	GitURL        string  `json:"git_url"`
+	DefaultBranch string  `json:"default_branch,omitempty"`
+	Kind          *string `json:"kind,omitempty"`
+	Path          *string `json:"path,omitempty"`
+	// ExecutionPolicy is ADR-0096 § 2.2's per-folder opt-in: required with kind
+	// local_folder, refused on any other body.
+	ExecutionPolicy *string `json:"execution_policy,omitempty"`
 	// CredentialSecretID (ADR-0061): absent/null means no credential; a uuid
 	// must name a same-project (or same-org) integration_broker secret.
 	CredentialSecretID *string `json:"credential_secret_id,omitempty"`
+}
+
+// kind returns the body's resolved kind: git when the member is absent.
+func (b prjRepositoryCreateBody) kind() string {
+	if b.Kind == nil {
+		return RepositoryKindGit
+	}
+	return strings.TrimSpace(*b.Kind)
+}
+
+// validate is the body's kind-pair rule. The refusals carry the code the route
+// answers with, so a client can tell "you mixed two kinds" from "that folder is
+// not bindable" — the first is a mistake about the request, the second about the
+// machine.
+func (b prjRepositoryCreateBody) validate() *prjProblemText {
+	switch b.kind() {
+	case RepositoryKindGit:
+	case RepositoryKindLocalFolder:
+	default:
+		return &prjProblemText{code: RepositoryCodeKindInvalid, title: "Invalid Repository Kind",
+			detail: "kind must be git or local_folder."}
+	}
+	if b.kind() == RepositoryKindGit {
+		if b.Path != nil {
+			return &prjProblemText{code: RepositoryCodeKindInvalid, title: "Invalid Repository Kind",
+				detail: "path names a directory on this machine and so belongs to a kind: local_folder body; a git remote is named by git_url."}
+		}
+		if b.ExecutionPolicy != nil {
+			return &prjProblemText{code: RepositoryCodeKindInvalid, title: "Invalid Repository Kind",
+				detail: "execution_policy is a folder's own opt-in (ADR-0096 § 2.2); a git repository inherits its agent profile's policy, so the field belongs to a kind: local_folder body."}
+		}
+		// What a git body must name is the existing rule below this function's
+		// caller — the name pattern and the git_url pattern, with their own pinned
+		// sentences. validate's job is the KIND rule and nothing else, so a body that
+		// mixes the two kinds is refused here and a body that is merely incomplete is
+		// refused where it always was.
+		return nil
+	}
+	// A folder body. git_url, default_branch and credential_secret_id are a remote's
+	// fields, and a folder has no remote to clone, no branch to check out (its
+	// checkout state is the person's own working copy, which is L-D3's whole point)
+	// and nothing to authenticate against — so naming them is a mistake about what
+	// the row IS, and it is refused rather than quietly dropped.
+	if strings.TrimSpace(b.GitURL) != "" || strings.TrimSpace(b.DefaultBranch) != "" || b.CredentialSecretID != nil {
+		return &prjProblemText{code: RepositoryCodeKindInvalid, title: "Invalid Repository Kind",
+			detail: "git_url, default_branch and credential_secret_id are a git remote's fields; a kind: local_folder body names path and execution_policy (and optionally name) instead."}
+	}
+	if b.Path == nil || strings.TrimSpace(*b.Path) == "" {
+		return &prjProblemText{code: RepositoryCodeKindInvalid, title: "Invalid Repository Kind",
+			detail: "a kind: local_folder body must name the folder's absolute path."}
+	}
+	if b.ExecutionPolicy == nil {
+		return &prjProblemText{code: LocalFolderCodePolicyRequired, title: "Execution Policy Required",
+			detail: "A folder is chatted in only after its execution policy was chosen beside it (ADR-0096 § 2.2), so the field is required here and has no default."}
+	}
+	if *b.ExecutionPolicy != LocalFolderExecutionPolicy {
+		return &prjProblemText{code: LocalFolderCodePolicyRequired, title: "Execution Policy Required",
+			detail: "execution_policy must be \"" + LocalFolderExecutionPolicy + "\": that is the one policy this deployment can record honestly, and the profile's own pair CHECK refuses any other value."}
+	}
+	return nil
 }
 
 // prjRepositoryPatchBody keeps both fields as raw JSON so "absent" and
@@ -283,6 +524,71 @@ type RepositoryPatch struct {
 	EnvironmentOverride *string
 	// OrchestratorAnswers is ADR-0095's answer level (off | routine | all).
 	OrchestratorAnswers *string
+}
+
+// LocalFolderInput is the validated body of a local-folder binding, in the shape
+// the store writes it: the path as the caller named it (the store checks it
+// again), the display name to record ("" takes the folder's base name), the policy
+// the body carried, and the two facts about the deployment that no request body
+// may supply.
+type LocalFolderInput struct {
+	// Path is the folder to bind. The store runs the whole rule over it again —
+	// absolute, cleaned, no `..`, a real directory rather than a link to one, not
+	// `/`, not the user's home, not inside the installation's data dir, readable —
+	// because a write path that trusts its caller's validation is one handler away
+	// from a bug, and because the same rule has a second caller (`communication
+	// local`, which never goes through this route).
+	Path string
+	// Name is the project-unique display name; "" takes the folder's base name.
+	Name string
+	// ExecutionPolicy is ADR-0096 § 2.2's opt-in. It has one value and the store
+	// refuses the write without it: a folder is chatted in only after its policy was
+	// chosen beside it, so a default here would be the claim the ADR forbids.
+	ExecutionPolicy string
+	// Local is ADR-0096 § 2.4's deployment fact, carried as an argument for the same
+	// reason agent_profiles_write.go carries it — it is a fact about the deployment,
+	// never about the request, and its only writer in production is the serve stack
+	// `communication local` started. False refuses the write before a single
+	// statement runs, at the store as well as at the route.
+	Local bool
+	// DataDir is this installation's own directory, refused as a folder and as an
+	// ancestor of one because it holds the database, the keyring and the artifacts.
+	// The route fills it from LocalDataDir below; an empty value refuses nothing on
+	// that arm, which is why the command that resolved the layout hands it over
+	// rather than leaving the API to guess at somebody else's tree.
+	DataDir string
+}
+
+// LocalDataDir is the folder guard for this replica: the local installation's own
+// data directory, which a bound folder may never be nor live inside (ADR-0096
+// § 1.3 refuses to adopt a foreign tree as a data dir, and § 3 refuses to bind one
+// in the other direction — the tree that holds the cluster, the keyring and the
+// artifact store is not a workspace).
+//
+// It is a path, not a mode: whether this replica IS the local profile stays
+// api.Config.LocalProfile, a Go value with exactly one writer (§ 4.3). The honest
+// source of the path is the layout the local command itself resolved and handed to
+// the stack it started, one row of localEnv's table: the workspace root and the
+// artifact root are direct children of the data dir by construction (§ 1.10), so
+// their parent is the data dir. A dedicated COMMUNICATION_LOCAL_DATA_DIR would be a
+// second spelling of a directory this deployment already names, and the only
+// failure it buys is the two disagreeing — so the derivation stays confined to the
+// callers that already gate on local mode, and an unresolvable value refuses
+// nothing here rather than inventing a home.
+func LocalDataDir(getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	for _, key := range []string{"COMMUNICATION_WORKSPACE_ROOT", "COMMUNICATION_ARTIFACT_ROOT"} {
+		v := strings.TrimSpace(getenv(key))
+		if v == "" || !filepath.IsAbs(v) {
+			// A relative root is not the data dir of anything, and guessing at one
+			// would make a security guard depend on the process's working directory.
+			continue
+		}
+		return filepath.Dir(filepath.Clean(v))
+	}
+	return ""
 }
 
 type prjMemberPutBody struct {
@@ -534,8 +840,21 @@ func (h *prjHandlers) addRepository(w http.ResponseWriter, r *http.Request) {
 		h.badRequest(w, r, err)
 		return
 	}
-	// Validation runs before the visibility check: an invalid body is the
-	// client's mistake and says nothing about whether the project exists.
+	// The kind decides everything that follows, and it is resolved before the
+	// visibility check for the reason the block below states: an invalid body is the
+	// client's mistake and says nothing about whether the project exists. A
+	// kind: local_folder body that is well-formed takes the folder branch, which is
+	// where ADR-0096 § 2.4's posture lives — a team replica refuses the KIND before
+	// it looks at any path, so a request can never make this process stat a directory
+	// it has no business touching.
+	if problem := body.validate(); problem != nil {
+		ghiProblem(w, http.StatusUnprocessableEntity, problem.code, problem.title, problem.detail)
+		return
+	}
+	if body.kind() == RepositoryKindLocalFolder {
+		h.addLocalFolder(w, r, c, projectID, body)
+		return
+	}
 	if !prjRepoNamePattern.MatchString(body.Name) {
 		prjInvalid(w, "repository name must match "+prjRepoNamePattern.String()+".")
 		return
@@ -588,6 +907,128 @@ func (h *prjHandlers) addRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusCreated, repo)
+}
+
+// addLocalFolder is the kind: local_folder arm of the create route (ADR-0096
+// § 3). Three things happen in this order and the order is the security property:
+// the deployment is asked whether it may record a folder at all; only then is the
+// caller's project right checked; and only then does the store touch the
+// filesystem. A team replica therefore never stats a path a request named.
+//
+// The refusals come back from the store with their own codes, because the rules
+// are the store's (it holds the pair CHECK and the second caller, `communication
+// local`, runs the same function): the route's job is to turn a coded refusal into
+// the 422 the client switches on, and the duplicate-path refusal into the 409 the
+// contract promises.
+func (h *prjHandlers) addLocalFolder(w http.ResponseWriter, r *http.Request, c Caller, projectID string, body prjRepositoryCreateBody) {
+	// Not being able to manage the project is 404/403 here exactly as it is on the
+	// git arm: the deployment posture is not a reason to tell a stranger that the
+	// project exists (ADR-0014 §3), and it is not a reason to answer 422 to a
+	// request the caller was never allowed to make.
+	if !h.requireManage(w, r, c, projectID, "repository.add") {
+		return
+	}
+	local := h.srv.localMode()
+	if !local {
+		// ADR-0096 § 2.4, the same posture as the profile route's `os_user` guard: the
+		// kind is refused, never degraded into a git remote at a file:// URL (which
+		// would be a clone, which is exactly what L-D3 forbids), and the audit row
+		// lands BEFORE the document, because this is the only place the refusal is
+		// decided and a coded 422 nobody can find in the audit is a hole.
+		h.denied(w, r, c, projectID, "repository.add",
+			"local_folder is refused on a deployment that is not communication local")
+		prjFolderProblem(w, LocalFolderCodeRefused, "Local Folder Refused",
+			"A local folder is only available in communication local (ADR-0096 § 2.4): the row records a run with your own account's filesystem reach, and a team deployment has one runner per job, not one operator per machine.")
+		return
+	}
+	repo, err := h.store.AddLocalFolder(r.Context(), c, projectID, LocalFolderInput{
+		Path:            strings.TrimSpace(*body.Path),
+		Name:            strings.TrimSpace(body.Name),
+		ExecutionPolicy: *body.ExecutionPolicy,
+		// The deployment facts, from the replica and never from the body: § 2.4's
+		// local profile (the fact the refusal above just resolved), and § 1.3's data
+		// dir, read back off the layout this process was started with. Handing the
+		// store the same fact rather than `true` is deliberate: the store re-runs the
+		// check on its own argument, and a route that asserted locality it had not
+		// asked about is how guard 1 becomes a comment.
+		Local:   local,
+		DataDir: LocalDataDir(nil),
+	})
+	if err != nil {
+		var problem *RepositoryFolderProblem
+		switch {
+		case errors.As(err, &problem):
+			prjFolderProblem(w, problem.Code, prjFolderProblemTitle(problem.Code), problem.Detail)
+		case errors.Is(err, ErrRepositoryFolderRefused):
+			// A refusal that arrived without a code (an adapter with nothing to give)
+			// still answers 422 with one, because the fallback is the posture the ADR
+			// states: this is not a folder server. A lost reason must never become a
+			// 500, which is the answer a client cannot act on.
+			prjFolderProblem(w, LocalFolderCodeRefused, prjFolderProblemTitle(LocalFolderCodeRefused),
+				"The server refused this folder for a reason it did not name; check that this is a communication local installation and that the path is one it may bind.")
+		case errors.As(err, new(*RepositoryFolderCasing)):
+			// The same 409 family with its own code and its own subject: the project
+			// binds a path that folds to the one sent but is not it. The caller named a
+			// directory; the answer names the directory that stands.
+			var casing *RepositoryFolderCasing
+			_ = errors.As(err, &casing)
+			ghiProblem(w, http.StatusConflict, LocalFolderCodeBoundCasing, "Folder Path Differs In Casing",
+				fmt.Sprintf("This project already binds %s. The path you sent, %s, is that path with different casing, and the folder is bound once per project under the path the row carries.",
+					casing.BoundPath, casing.AskedPath))
+		case errors.As(err, new(*RepositoryNameConflict)):
+			// The NAME rule colliding with a folder's derived label. The request did
+			// not name the label the collision is about — the server derived it from the
+			// folder — so the answer says the derived name, and points at the one field
+			// that can be different: `name`.
+			var taken *RepositoryNameConflict
+			_ = errors.As(err, &taken)
+			WriteProblem(w, http.StatusConflict, "Conflict",
+				fmt.Sprintf("A repository named %q already exists in this project, so this folder was not bound. Send \"name\" to record %s under a different label.",
+					taken.Name, taken.Path))
+		case errors.Is(err, ErrRepositoryFolderBound):
+			// 409, and the sentence names the rule rather than the constraint: two rows
+			// for one folder would be two bindings of it, and the person who added it
+			// first is the one whose row stands. This arm sits BELOW the two typed ones
+			// because both of them unwrap onto this sentinel — a switch that tested the
+			// general answer first would answer a casing collision, and a name collision,
+			// with the sentence for a plain reuse and throw away the fact the caller
+			// needs.
+			WriteProblem(w, http.StatusConflict, "Conflict",
+				"This project already binds that folder. A folder is bound once per project; rename the existing repository row if the label is what you meant to change.")
+		default:
+			h.fail(w, r, c, projectID, "repository.add", prjNoConflict, err)
+			return
+		}
+		return
+	}
+	WriteJSON(w, http.StatusCreated, repo)
+}
+
+// prjFolderProblem is the 422 with the folder's own code (ADR-0030's convention,
+// the one prjCredentialProblem plays for ADR-0061): the `type` URI ends in the code
+// and `code` repeats it, so clients switch on `code` and nobody parses a sentence.
+func prjFolderProblem(w http.ResponseWriter, code, title, detail string) {
+	ghiProblem(w, http.StatusUnprocessableEntity, code, title, detail)
+}
+
+// prjFolderProblemTitle is the problem document's title for a code. The detail
+// carries the sentence a person reads; the title names the family, so a client that
+// shows only the title still says something true.
+func prjFolderProblemTitle(code string) string {
+	switch code {
+	case LocalFolderCodeRefused:
+		return "Local Folder Refused"
+	case LocalFolderCodePolicyRequired:
+		return "Execution Policy Required"
+	case LocalFolderCodeNotAbsolute, LocalFolderCodeNotClean:
+		return "Invalid Folder Path"
+	case LocalFolderCodeNotFound, LocalFolderCodeNotDirectory, LocalFolderCodeIsLink,
+		LocalFolderCodeIsRoot, LocalFolderCodeIsHome, LocalFolderCodeInDataDir,
+		LocalFolderCodeNotReadable:
+		return "Folder Not Bindable"
+	default:
+		return "Invalid Local Folder"
+	}
 }
 
 // patchRepository is the repository PATCH route: ADR-0061's GitHub
