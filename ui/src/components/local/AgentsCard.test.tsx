@@ -197,7 +197,15 @@ describe("AgentsCard", () => {
       "npm i -g @agentclientprotocol/codex-acp",
     );
     expect(screen.getByTestId("local-agent-tag-pi").textContent).toBe("Not installed");
-    expect(screen.getByTestId("local-agent-version-pi").textContent).toBe("no version");
+    // No version is not a fact about the agent, it is the absence of one: the row
+    // prints no version slot at all rather than the words "no version".
+    expect(screen.queryByTestId("local-agent-version-pi")).toBeNull();
+    // The command belongs INSIDE the row box it explains: the first live run drew
+    // it under the border, where it read as a third line of a row that had already
+    // ended.
+    expect(
+      screen.getByTestId("local-agent-row-pi").contains(screen.getByTestId("local-agent-hint-pi")),
+    ).toBe(true);
     // Every hint command sits in a <code> the reader can select, with a copy
     // button beside it carrying the same text.
     expect(screen.getByTestId("local-agent-hint-pi").tagName).toBe("DIV");
@@ -243,6 +251,71 @@ describe("AgentsCard", () => {
         calledUrls(fetchMock).some((url) => url.includes("/api/v1/local/agents?refresh=1")),
       ).toBe(true),
     );
+  });
+
+  it("names every discovery state the way the doctor lane reports it", () => {
+    // `communication doctor --agents` prints discovery's own state token per row
+    // (`internal/agent/discovery`: not_installed | found | acp_ok | acp_failed |
+    // acp_unknown, plus the orthogonal sign_in), and the live local run checked the
+    // card against `02-doctor-agents.json` row by row: claude `not_installed`, codex
+    // `found` with no adapter, pi `acp_ok` with `sign_in: unknown`. The card may put
+    // those facts into a person's words, but it may not put them into a different
+    // fact — so one expected label per state, from the same three rows.
+    const rows: Array<[LocalAgent, string]> = [
+      [
+        agent({ id: "claude", state: "not_installed", version: null, signed_in: null }),
+        "Not installed",
+      ],
+      [
+        agent({
+          id: "codex",
+          state: "found",
+          version: "0.172.0",
+          signed_in: false,
+          adapter_path: null,
+        }),
+        "Installed, adapter missing",
+      ],
+      [agent({ id: "pi", state: "acp_failed", signed_in: false }), "Adapter failed to start"],
+      [agent({ id: "pi", state: "acp_unknown", signed_in: null }), "Couldn't check"],
+      [agent({ id: "pi", state: "acp_ok", signed_in: true }), "Ready"],
+      [agent({ id: "pi", state: "acp_ok", signed_in: false }), "Not signed in"],
+      [agent({ id: "pi", state: "acp_ok", signed_in: null }), "Installed, sign-in unknown"],
+    ];
+    for (const [row, label] of rows) {
+      expect(agentRowStatus(row).label, `${row.state} signed_in=${String(row.signed_in)}`).toBe(
+        label,
+      );
+    }
+  });
+
+  it("gives the sign-in-unknown row a glyph, not a letter", () => {
+    // `info`'s glyph is the letter "i", which the tag's own uppercase renders as a
+    // bare "I" — the first live run showed "I INSTALLED, SIGN-IN UNKNOWN" and read
+    // it as a truncated word. The state set has seven non-letter glyphs; this row
+    // takes the one that says "not settled yet".
+    expect(agentRowStatus(agent({ id: "pi", signed_in: null }))).toEqual({
+      state: "queued",
+      label: "Installed, sign-in unknown",
+      ready: false,
+      recheck: false,
+    });
+  });
+
+  it("keeps one tag on the name line and the version at its right", async () => {
+    // The bad wrap at 1280 put the tag on the name's line and the version under
+    // the box. Every row is now: name + tag (+ version right) inside one flex line
+    // that is allowed to wrap, inside a box that grows.
+    renderCard([localProviders, agentsRoute(catalog)]);
+    await waitFor(() => expect(screen.getByTestId("local-agents-rows")).toBeTruthy());
+    const row = screen.getByTestId("local-agent-row-claude");
+    const line = row.firstElementChild as HTMLElement;
+    expect(line.textContent).toContain("Claude Code");
+    expect(line.textContent).toContain("Ready");
+    expect(line.textContent).toContain("2.0.63");
+    expect(row.className).toContain("h-auto");
+    expect(row.className).toContain("min-h-[34px]");
+    expect(screen.queryByText("no version")).toBeNull();
   });
 
   it("shows the loading sentence before the rows arrive", () => {

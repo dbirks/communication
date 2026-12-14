@@ -100,6 +100,14 @@ export interface AgentRowStatus {
  * that read that as "Installed, adapter missing" would be claiming an install
  * nobody observed. So the state — the one field that says who looked — is
  * consulted before any path.
+ *
+ * The state names below are the `ds/states` set, one glyph per state, and only
+ * one of them is a letter: `info`'s "i", which the tag's own `uppercase` renders
+ * as a bare "I" — a stray capital, not a glyph. Nothing here is information at
+ * that strength, so the one row that would have taken `info` (`acp_ok` with an
+ * unproven sign-in) takes `queued`: the honest "not settled yet", and the
+ * difference from "Not installed" rides on the word, which is what the state set
+ * is for (rule 06: glyph + word + colour, never colour alone).
  */
 export function agentRowStatus(agent: LocalAgent): AgentRowStatus {
   if (agent.state === "not_installed") {
@@ -134,16 +142,17 @@ export function agentRowStatus(agent: LocalAgent): AgentRowStatus {
       return { state: "done", label: "Ready", ready: true, recheck: false };
     }
     // acp_ok with an unknown credential state: the adapter answers, nobody
-    // proved the sign-in either way. Not "Ready", and not "Not signed in".
+    // proved the sign-in either way. Not "Ready", and not "Not signed in" — and
+    // not the `info` tag either, whose glyph renders as a bare "I".
     return {
-      state: "info",
+      state: "queued",
       label: "Installed, sign-in unknown",
       ready: false,
       recheck: false,
     };
   }
-  // `found` with an adapter on disk nobody handshook, or `acp_ok` with no
-  // adapter path: the state and the paths disagree, and the weaker claim wins.
+  // `found` with an adapter on disk nobody handshook: the state and the path
+  // disagree, and the weaker claim wins.
   return { state: "queued", label: "Couldn't check", ready: false, recheck: true };
 }
 
@@ -229,65 +238,71 @@ export function AgentsCard() {
             const status = agentRowStatus(agent);
             return (
               <li key={agent.id} data-testid={`local-agent-${agent.id}`}>
-                <Row data-testid={`local-agent-row-${agent.id}`} className="flex-wrap">
-                  <span className="min-w-0 shrink text-[13px] font-semibold text-ink">
-                    {agent.name}
+                {/* One box per agent, and every part of the row inside it. The
+                    ROW-I base is a 34px single line; a row with a command under
+                    it is two lines, so the box is `h-auto items-stretch flex-col`
+                    and keeps the 34px floor (44px on a phone) as its MINIMUM.
+                    The version was the one part that used to be printed on a
+                    third line under the box's own border — a fact outside the
+                    box that reports it is a fact the box does not own. */}
+                <Row
+                  data-testid={`local-agent-row-${agent.id}`}
+                  className="h-auto min-h-[34px] flex-col items-stretch gap-[4px] py-[7px]"
+                >
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-[9px] gap-y-[3px]">
+                    <span className="min-w-0 text-[13px] font-semibold text-ink">{agent.name}</span>
+                    <StatusChip
+                      state={status.state}
+                      label={status.label}
+                      labelProps={{ "data-testid": `local-agent-tag-${agent.id}` }}
+                    />
+                    {/* No version is an unobserved version, and "no version" was
+                        read as a verdict. Nothing stands where a version nobody
+                        saw would go. */}
+                    {agent.version !== null ? (
+                      <span
+                        data-testid={`local-agent-version-${agent.id}`}
+                        className="ml-auto shrink-0 self-center font-mono text-[11px] text-muted"
+                      >
+                        {agent.version}
+                      </span>
+                    ) : null}
                   </span>
-                  <StatusChip
-                    state={status.state}
-                    label={status.label}
-                    labelProps={{ "data-testid": `local-agent-tag-${agent.id}` }}
-                  />
-                  {agent.version !== null ? (
-                    <span
-                      data-testid={`local-agent-version-${agent.id}`}
-                      className="ml-auto shrink-0 font-mono text-[11px] text-muted"
+                  {status.recheck ? (
+                    // No server hint is rendered on a row nobody probed: the one
+                    // command discovery would offer here is an install, and an
+                    // unprobed row has not shown anything is missing. The honest
+                    // action for it is the same look the caller just missed.
+                    <div
+                      data-testid={`local-agent-hint-${agent.id}`}
+                      className="flex min-w-0 items-start gap-[6px]"
                     >
-                      {agent.version}
-                    </span>
-                  ) : (
-                    <span
-                      data-testid={`local-agent-version-${agent.id}`}
-                      className="ml-auto shrink-0 font-mono text-[11px] text-faint"
+                      <span className="min-w-0 flex-1 font-mono text-[11.5px] text-faint">
+                        Nobody finished checking this one.
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Check ${agent.name} again`}
+                        data-testid={`local-agent-check-again-${agent.id}`}
+                        disabled={busy}
+                        onClick={() => setNonce((n) => n + 1)}
+                        className={COPY_CLASS}
+                      >
+                        Check again
+                      </button>
+                    </div>
+                  ) : !status.ready && agent.hint !== null ? (
+                    <div
+                      data-testid={`local-agent-hint-${agent.id}`}
+                      className="flex min-w-0 items-start gap-[6px]"
                     >
-                      no version
-                    </span>
-                  )}
+                      <code className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-ink-2 [user-select:all]">
+                        {agent.hint}
+                      </code>
+                      <CopyHint value={agent.hint} testid={`local-agent-hint-copy-${agent.id}`} />
+                    </div>
+                  ) : null}
                 </Row>
-                {status.recheck ? (
-                  // No server hint is rendered on a row nobody probed: the one
-                  // command discovery would offer here is an install, and an
-                  // unprobed row has not shown anything is missing. The honest
-                  // action for it is the same look the caller just missed.
-                  <div
-                    data-testid={`local-agent-hint-${agent.id}`}
-                    className="mt-[4px] flex items-start gap-[6px] px-[10px]"
-                  >
-                    <span className="min-w-0 flex-1 font-mono text-[11.5px] text-faint">
-                      Nobody finished checking this one.
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Check ${agent.name} again`}
-                      data-testid={`local-agent-check-again-${agent.id}`}
-                      disabled={busy}
-                      onClick={() => setNonce((n) => n + 1)}
-                      className={COPY_CLASS}
-                    >
-                      Check again
-                    </button>
-                  </div>
-                ) : !status.ready && agent.hint !== null ? (
-                  <div
-                    data-testid={`local-agent-hint-${agent.id}`}
-                    className="mt-[4px] flex items-start gap-[6px] px-[10px]"
-                  >
-                    <code className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-ink-2 [user-select:all]">
-                      {agent.hint}
-                    </code>
-                    <CopyHint value={agent.hint} testid={`local-agent-hint-copy-${agent.id}`} />
-                  </div>
-                ) : null}
               </li>
             );
           })}

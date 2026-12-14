@@ -295,6 +295,27 @@ describe("the execution_policy notice", () => {
     }
   });
 
+  it("prints the line as a standing warning, never as a failed run", () => {
+    // The live run of ADR-0096 showed this note drawn in the `failed` set, which
+    // reads as "the turn went wrong". The record says the opposite: the turn ran
+    // and finished, with the reach the operator chose. So the box is the waiting
+    // pale, the glyph is the waiting `!`, and neither the failed bg nor the `×`
+    // may appear anywhere on the note (rule 06: the state is a colour AND a glyph
+    // AND a word — painting the wrong one of the three says the wrong thing).
+    const transcript = projectTranscript(
+      frames(["conversation.notice", { kind: "execution_policy", text: policyText, seq: 3 }]),
+    );
+    render(<div>{renderItemsWithExecutionPolicy(transcript.items, "k", () => null)}</div>);
+    const note = screen.getByTestId("execution-policy-note");
+    expect(note.className).toContain("border-st-waiting-pale-edge");
+    expect(note.className).toContain("bg-st-waiting-pale-body");
+    expect(note.className).toContain("text-st-waiting-pale-fg");
+    expect(note.className).not.toContain("failed");
+    const glyph = note.querySelector('[aria-hidden="true"]');
+    expect(glyph?.textContent).toBe("! ");
+    expect(note.textContent).not.toContain("\u00d7");
+  });
+
   it("leaves an unaffected run as exactly one call with the identical array", () => {
     const transcript = projectTranscript(
       frames(["conversation.notice", { kind: "workspace", text: "workspace: clone failed" }]),

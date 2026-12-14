@@ -28,6 +28,15 @@
  * The sandbox verdict stays where it lives (`TurnSandboxPanel`) and says what the
  * record holds; for this launch the record is empty, because nothing enforced
  * anything.
+ *
+ * The tone is the `waiting` (warning) set, not the `failed` set: this line is a
+ * standing fact about how the turn ran — one you opted into — and a red panel with
+ * an `×` reads as "this turn went wrong", which the record does not say. The
+ * waiting pale (the `#f0a93a` family in `ui/src/styles/tokens.css`) with the `!`
+ * glyph is the treatment every other warning notice in the app uses
+ * (`home/DecisionCallout`, `home/NeedsYouCards`, the transcript's open permission
+ * card), and rule 06 still holds: the state arrives as glyph + word + colour, and
+ * the words here are the policy itself.
  */
 import { Fragment } from "react";
 import type { ReactNode } from "react";
@@ -118,17 +127,17 @@ export function inPlaceFolderFromNotice(text: string): string | null {
 export function ExecutionPolicyNote({ item }: { item: TranscriptItem }) {
   if (item.kind !== "system") return null;
   const folder = inPlaceFolderFromNotice(item.text);
-  const failed = STATES.failed;
+  const warn = STATES.waiting;
   return (
     <div
       data-testid="execution-policy-note"
       role="status"
       title={item.text}
-      className="rounded-[10px] border border-st-failed-pale-edge bg-st-failed-pale-body px-[12px] py-[10px] text-st-failed-pale-fg"
+      className="rounded-[10px] border border-st-waiting-pale-edge bg-st-waiting-pale-body px-[12px] py-[10px] text-st-waiting-pale-fg"
     >
       <div className="flex items-baseline gap-2 text-[12.5px]">
-        <span className={`shrink-0 font-mono text-[10.5px] ${failed.tagFg}`}>
-          <span aria-hidden="true">{failed.glyph} </span>
+        <span className={`shrink-0 font-mono text-[10.5px] ${warn.tagFg}`}>
+          <span aria-hidden="true">{warn.glyph} </span>
           <span className="sr-only">No sandbox. </span>
         </span>
         <span>{EXECUTION_POLICY_COPY}</span>
