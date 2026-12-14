@@ -42,6 +42,9 @@ modes:
             (ADR-0093)
   sessions  (inside an orchestrator session) list, read, send to, start, wait on
             and answer the project's sessions (ADR-0095); "sessions help"
+  visuals   (inside an agent session with visuals enabled) publish, revise, get
+            and list this conversation's visual documents (ADR-0097);
+            "visuals help"
   version   print the binary version
   help      show this help
 `
@@ -93,6 +96,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runEnvPrepare(args[1:], stdout, stderr)
 	case "sessions":
 		return runSessions(args[1:], stdout, stderr)
+	case "visuals":
+		return runVisuals(args[1:], stdout, stderr, os.Stdin)
 	case "acp-echo":
 		// Deliberately absent from the usage text above: it is not a run mode, it is
 		// the ACP peer the Kubernetes launcher's spike S2 needs, and it refuses to

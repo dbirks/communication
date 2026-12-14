@@ -177,13 +177,22 @@ const sessionsGuardWindow = 16
 // When the guard fires the output is dropped entirely and only the refusal
 // line goes to stderr.
 func sessionsGuardedOutput(stdout, stderr, token string, w io.Writer) bool {
+	return sessionsGuardedOutputLine(stdout, stderr, token, w, sessionsTokenRefusalLine)
+}
+
+// sessionsGuardedOutputLine is sessionsGuardedOutput with the refusal line as a
+// parameter. The guard itself is shared with the sibling `visuals` command, but
+// an agent acting on a refusal has to be told WHICH command refused and WHICH
+// credential leaked, so a caller passes its own line rather than printing the
+// orchestrator one.
+func sessionsGuardedOutputLine(stdout, stderr, token string, w io.Writer, refusalLine string) bool {
 	if token == "" {
 		return false
 	}
 	normToken := sessionsNormalise(token)
 	for _, joined := range []string{stdout, stderr, stdout + stderr, stderr + stdout} {
 		if sessionsNormLeaksToken(sessionsNormalise(joined), normToken) {
-			sessionsRefuse(w)
+			sessionsRefuseLine(w, refusalLine)
 			return true
 		}
 	}
@@ -210,8 +219,11 @@ func sessionsNormLeaksToken(norm, normToken string) bool {
 	return false
 }
 
-func sessionsRefuse(w io.Writer) {
-	_, _ = fmt.Fprintln(w, sessionsTokenRefusalLine)
+// sessionsRefuseLine prints one refusal line and drops the output it stands in
+// for. The line is a parameter because the guard below is shared with the
+// sibling `visuals` command, whose refusal must name itself.
+func sessionsRefuseLine(w io.Writer, line string) {
+	_, _ = fmt.Fprintln(w, line)
 }
 
 // sessionsEscapeDecodeRounds caps the repeated escape decoding in
