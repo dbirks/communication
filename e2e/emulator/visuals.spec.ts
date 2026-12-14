@@ -103,7 +103,8 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     // documents instead.
     const railReadIds: string[] = [];
     await page.route(RAIL_READ, (route) => {
-      railReadIds.push(new URL(route.request().url()).pathname.split("/").pop() ?? "");
+      // `/api/v1/conversations/{id}/visuals`: the id is the segment before `visuals`.
+      railReadIds.push(new URL(route.request().url()).pathname.split("/").at(-2) ?? "");
       void route.fulfill({ json: visualsList() });
     });
     await page.route(/\/api\/v1\/visuals\/[^/?]+(\?[^/]*)?$/, (route) => {
