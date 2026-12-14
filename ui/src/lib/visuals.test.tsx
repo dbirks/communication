@@ -14,13 +14,15 @@
  *   and dirties exactly the reads that frame changed. There is no poll left to
  *   stand in for it (ADR-0097 § 4 rules a background refresh out).
  */
-import { renderHook } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
   VISUAL_EVENT_TYPES,
   conversationVisualsKey,
+  fetchConversationVisuals,
   fetchVisualRead,
   invalidateConversationVisuals,
   useConversationVisuals,
@@ -35,7 +37,29 @@ import {
 } from "./visuals";
 import { M2_EVENT_TYPES } from "../api/events";
 import { ApiError } from "../api/client";
-import { conversationId, envelopeFixture, mockFetch, projectFixture } from "../test/fakes";
+import {
+  FakeEventSource,
+  claudeProfile,
+  conversationFixture,
+  conversationId,
+  conversationSummaryFixture,
+  envelopeFixture,
+  meFixture,
+  mockFetch,
+  projectFixture,
+  type RouteStub,
+} from "../test/fakes";
+import type { Conversation, ConversationSummary, Repository } from "../api/types";
+import Chats from "../pages/Chats";
+import {
+  GRAPH_BODY,
+  GRAPH_BODY_REVISION_1,
+  GRAPH_ID,
+  TREE_BODY,
+  TREE_ID,
+  visualRead,
+  visualsList,
+} from "../../../e2e/emulator/fixtures-visuals";
 import { graphFlowDoc } from "../components/visuals/fixtures";
 
 /** The validator's own graph document, as the wire sends it. */
@@ -130,6 +154,175 @@ describe("visualsReadIsAbsence", () => {
     expect(visualsReadIsAbsence(new TypeError("Failed to fetch"))).toBe(false);
   });
 });
+
+describe("the emulator's wire fixtures through the app's own reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("serves the emulator's own list fixture to the emulator's own path — the rail has rows", async () => {
+    // `e2e/emulator/visuals.spec.ts` answers the rail's list read from
+    // `fixtures-visuals.ts` and then asserts the menu entry is there. Acceptance
+    // ran the journey and the entry was missing, so the pair "that body, through
+    // that fetcher, at that path" is pinned here, where it costs 30ms instead of a
+    // full emulator pass: if the body ever stops parsing into rows, or the path the
+    // app asks for ever stops being the path the journey intercepts, this is the
+    // line that says so.
+    mockFetch([{ path: `/api/v1/conversations/${conversationId}/visuals`, body: visualsList() }]);
+    const list = await fetchConversationVisuals(conversationId);
+    const rows = visualRows(list);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.id)).toEqual([GRAPH_ID, TREE_ID]);
+    // Every row names a lens a lens component can actually draw, so a rail that
+    // renders rows never renders an empty frame beside them.
+    for (const body of [GRAPH_BODY, GRAPH_BODY_REVISION_1, TREE_BODY]) {
+      expect(visualDocFrom(body)?.title).toBe(body.title);
+    }
+  });
+
+  it("answers the rail's menu entry when that body is served, and no entry when the mock is keyed on the wrong conversation", async () => {
+    // The journey's failure had nothing to do with the body: it intercepted
+    // `/conversations/new/visuals`. `new` is a legal last segment of a thread URL
+    // (`pages/Chats.tsx:26` reserves it for the New chat pane), so a URL assertion
+    // loose enough to accept it is satisfied by the page the pane was already on,
+    // and the id captured from it is that literal. Real server, `404`,
+    // `hasShows` false (`ChatThread.tsx:102`), no menu entry — silently, forever.
+    // Both halves are asserted here: the entry exists when the read is answered for
+    // the conversation the thread names, and does not when it is answered for `new`.
+    const conversation: Conversation = { ...conversationFixture, id: conversationId };
+    const items: ConversationSummary[] = [conversationSummaryFixture];
+    const stubs = (visualsPath: string): RouteStub[] => [
+      ...threadRoutes(conversation, items, [
+        { path: `/api/v1/visuals/${GRAPH_ID}`, body: visualRead(GRAPH_ID, "https://x/visuals") },
+        { path: `/api/v1/visuals/${TREE_ID}`, body: visualRead(TREE_ID, "https://x/visuals") },
+      ]),
+      { path: visualsPath, body: visualsList() },
+    ];
+    // The suite's `afterEach` unstubs globals, which includes the EventSource the
+    // setup file installs, and an open thread holds a conversation stream.
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    });
+    mockFetch(stubs(`/api/v1/conversations/${conversationId}/visuals`));
+    renderThread(client);
+    await screen.findByTestId("chat-thread");
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    expect(await screen.findByTestId("chat-menu-shows")).toBeTruthy();
+    // The section itself, with the two rows the fixture names.
+    fireEvent.click(screen.getByTestId("chat-menu-shows"));
+    await screen.findByTestId("thread-visuals");
+    expect(screen.getAllByTestId("thread-visual-row")).toHaveLength(2);
+    // Opening a row pays the second read and draws the body it answers with — the
+    // journey's next three assertions, and the reason the fixture's `GRAPH_BODY` is
+    // exercised here rather than only in the Go validator's own tests.
+    fireEvent.click(screen.getAllByTestId("thread-visual-row")[0]);
+    await screen.findByTestId(`visual-${GRAPH_ID}`);
+    expect(screen.getByTestId("thread-visual-count").textContent).toContain("Revision 2 of 2");
+
+    cleanup();
+    FakeEventSource.reset();
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    const wrongClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    });
+    const { requests } = mockFetch(stubs("/api/v1/conversations/new/visuals"));
+    renderThread(wrongClient);
+    await screen.findByTestId("chat-thread");
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    expect(screen.queryByTestId("chat-menu-shows")).toBeNull();
+    // And the reason it is missing is the key the mock went under: the app asked
+    // for the uuid, never for `new`.
+    expect(requests.map((request) => request.url)).toContain(
+      `/api/v1/conversations/${conversationId}/visuals`,
+    );
+    cleanup();
+    FakeEventSource.reset();
+  });
+
+  it("is a body the closed schemas accept — every schema forbids an unknown member", () => {
+    // `api/openapi.yaml` closes all four shapes: VisualList :18443,
+    // VisualDocument :18464, VisualRevision :18505, VisualRead :18555 (whose
+    // `revisions[]` rows are an inline closed object). A fixture that carries a
+    // member the schema does not name is a wire the app tolerates and a contract
+    // test fails, and it teaches the next fixture author that the closedness is
+    // decorative. It is not: `VisualRow.stale` in particular is a member the rail
+    // reads if it arrives and may not assume (`visuals.ts`'s module comment).
+    expect(keysOf(visualsList())).toEqual(["visuals"]);
+    for (const row of visualsList().visuals) {
+      expect(keysOf(row)).toEqual(["head_revision", "id", "lens", "title", "updated_at"]);
+    }
+    for (const id of [GRAPH_ID, TREE_ID]) {
+      const read = visualRead(id, `https://example.invalid/api/v1/visuals/${id}`) as Record<
+        string,
+        unknown
+      >;
+      expect(keysOf(read)).toEqual(["document", "revision", "revisions"]);
+      expect(keysOf(read.document)).toEqual(["head_revision", "id", "lens", "title", "updated_at"]);
+      expect(keysOf(read.revision)).toEqual(["body", "created_at", "revision", "stale", "turn_id"]);
+      for (const entry of read.revisions as Record<string, unknown>[]) {
+        expect(keysOf(entry)).toEqual(["created_at", "revision", "stale"]);
+      }
+    }
+  });
+});
+
+/** Sorted own keys of a JSON object, for the closed-schema assertion above. */
+function keysOf(value: unknown): string[] {
+  return Object.keys(value as Record<string, unknown>).sort();
+}
+
+const webRepo: Repository = {
+  id: "01987a79-aaaa-7000-8000-abcdef044444",
+  project_id: projectFixture.id,
+  name: "web",
+  git_url: "https://git.example/web.git",
+  default_branch: "main",
+  created_at: "2026-10-14T18:00:00Z",
+  credential: "none",
+};
+
+/** Everything an open thread reads besides the rail itself. */
+function threadRoutes(
+  conversation: Conversation,
+  items: ConversationSummary[],
+  extra: RouteStub[] = [],
+): RouteStub[] {
+  return [
+    ...extra,
+    { path: "/api/v1/me", body: meFixture },
+    { path: "/api/v1/users", body: { items: [] } },
+    { path: "/api/v1/projects", body: { items: [projectFixture] } },
+    { path: `/api/v1/projects/${projectFixture.id}`, body: projectFixture },
+    { path: `/api/v1/projects/${projectFixture.id}/repos`, body: { items: [webRepo] } },
+    { path: `/api/v1/projects/${projectFixture.id}/workspaces`, body: { workspaces: [] } },
+    { path: `/api/v1/projects/${projectFixture.id}/assignments`, body: { assignments: [] } },
+    {
+      path: `/api/v1/projects/${projectFixture.id}/issue-triggers`,
+      body: { issue_triggers: [] },
+    },
+    { path: `/api/v1/projects/${projectFixture.id}/runs`, body: { runs: [] } },
+    { path: `/api/v1/projects/${projectFixture.id}/artifacts`, body: { artifacts: [] } },
+    { path: "/api/v1/pipelines", body: { pipelines: [] } },
+    { path: "/api/v1/agent-profiles", body: { items: [claudeProfile] } },
+    { path: "/api/v1/conversations", body: { items, next_cursor: null } },
+    { path: `/api/v1/conversations/${conversation.id}`, method: "GET", body: conversation },
+    { path: `/api/v1/conversations/${conversation.id}/assistant-notes`, body: { notes: [] } },
+  ];
+}
+
+/** The real route → page → ChatThread → ChatHeader path, at one open chat. */
+function renderThread(client: QueryClient) {
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/chats/${conversationId}`]}>
+        <Routes>
+          <Route path="/chats/:conversationId?" element={<Chats />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
 
 describe("the reads themselves", () => {
   afterEach(() => vi.unstubAllGlobals());

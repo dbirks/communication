@@ -26,6 +26,26 @@ test.use({ storageState: EMU_ADMIN_STATE });
 const GRAPH_ROW = `[data-testid="thread-visual-row"]:has-text("Checkout auth flow")`;
 const TREE_ROW = `[data-testid="thread-visual-row"]:has-text("Visuals package layout")`;
 
+/** A conversation id as the server issues one (`api/openapi.yaml`: `format: uuid`). */
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+/**
+ * The rail's list read, whatever conversation it is made for.
+ *
+ * Matched by the request's own path rather than by an id the journey read out of
+ * the address bar, because the address bar lies at this exact moment: the pane is
+ * at `/p/<project>/chats/new` when the send is clicked, `new` is a legal last
+ * segment of the very same shape (`ui/src/pages/Chats.tsx:26` reserves it for the
+ * pane itself), and the first read the rail makes is for the uuid the POST
+ * returned. Capture the segment before the navigation lands and you intercept
+ * `/conversations/new/visuals` — a URL no client will ever request — while the
+ * real read goes to the real server, answers `404`, and `hasShows`
+ * (`ui/src/components/chats/ChatThread.tsx:102`) is false forever. The id is still
+ * asserted below, so a journey that never reached a real thread fails there
+ * instead of at a missing menu entry five seconds later.
+ */
+const RAIL_READ = new RegExp(`/api/v1/conversations/[^/?]+/visuals(\\?[^/]*)?$`);
+
 /** No sideways scroll, at the width the page currently is. Asserted here as well
  * as inside `emu.screen`, because a rail that pushed the page wider than the frame
  * is a defect the journey should stop on rather than only record. */
@@ -67,29 +87,41 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     await page.getByTestId(`agent-option-${profiles[0].id}`).click();
     await page.getByTestId("new-chat-prompt-input").fill(`Shows rail probe ${ts}`);
     await page.getByTestId("new-chat-prompt-send").click();
-    await expect(page).toHaveURL(new RegExp(`/p/${project.id}/chats/[^/]+$`));
+    // The uuid, not any segment: `/chats/new` satisfies a looser pattern and is
+    // where the page already is, so the assertion would pass without the pane ever
+    // having created a thread.
+    await expect(page).toHaveURL(new RegExp(`/p/${project.id}/chats/${UUID}$`));
     const chatId = new URL(page.url()).pathname.split("/").pop() as string;
+    expect(chatId, "the New chat pane navigated to a thread the server issued").toMatch(
+      new RegExp(`^${UUID}$`),
+    );
     await expect(page.getByTestId("chat-thread")).toBeVisible();
 
     // ---- the two reads the rail makes. A thread that never drew anything would
     // answer them honestly with `{"visuals":[]}` and a `404`; this journey is
     // about the rail's rendering, so it answers them with the validator's own
     // documents instead.
-    await page.route(`**/api/v1/conversations/${chatId}/visuals`, (route) =>
-      route.fulfill({ json: visualsList(chatId) }),
-    );
-    await page.route(/\/api\/v1\/visuals\/[^/]+$/, (route) => {
+    const railReadIds: string[] = [];
+    await page.route(RAIL_READ, (route) => {
+      railReadIds.push(new URL(route.request().url()).pathname.split("/").pop() ?? "");
+      void route.fulfill({ json: visualsList() });
+    });
+    await page.route(/\/api\/v1\/visuals\/[^/?]+(\?[^/]*)?$/, (route) => {
       const id = new URL(route.request().url()).pathname.split("/").pop() ?? "";
       if (id !== GRAPH_ID && id !== TREE_ID) {
         void route.fallback();
         return;
       }
-      void route.fulfill({ json: visualRead(id, chatId, route.request().url()) });
+      void route.fulfill({ json: visualRead(id, route.request().url()) });
     });
 
     // ---- the rail appears in the details sheet, with its menu entry
     await page.reload();
     await expect(page.getByTestId("chat-thread")).toBeVisible();
+    // The rail's own read, answered here, for THIS conversation. Asserted before
+    // the menu, because "the fixture never reached the app" and "the app draws no
+    // fixture" are different failures and only this line tells them apart.
+    await expect.poll(() => railReadIds.includes(chatId), { timeout: 10_000 }).toBe(true);
     await page.getByTestId("chat-menu").click();
     await expect(page.getByTestId("chat-menu-shows")).toBeVisible();
     await page.getByTestId("chat-menu-shows").click();

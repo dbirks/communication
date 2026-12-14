@@ -119,14 +119,22 @@ export const GRAPH_ID = "01987a7a-1111-7000-8000-abcdef012345";
 export const TREE_ID = "01987a7a-2222-7000-8000-abcdef012345";
 export const TURN_ID = "01987a73-4444-7000-8000-abcdef012345";
 
-/** `GET /api/v1/conversations/{conversation_id}/visuals` — closed rows, no bodies. */
-export function visualsList(conversationId: string) {
+/**
+ * `GET /api/v1/conversations/{conversation_id}/visuals` — closed rows, no bodies.
+ *
+ * The body carries no conversation id, because the schema says it may not: both
+ * `VisualList` and `VisualDocument` are `additionalProperties: false` (`api/openapi.yaml`
+ * :18443 and :18464), the former's only member is `visuals`, the latter's are
+ * `id, title, lens, head_revision, updated_at`. The conversation the rows belong to
+ * is the URL the reader asked. So the fixture is a function of nothing but its own
+ * two documents — and `visuals.spec.ts` intercepts the read by the request's own
+ * path rather than by an id it captured from the address bar.
+ */
+export function visualsList() {
   return {
-    conversation_id: conversationId,
     visuals: [
       {
         id: GRAPH_ID,
-        conversation_id: conversationId,
         title: GRAPH_BODY.title,
         lens: "graph",
         head_revision: 2,
@@ -134,7 +142,6 @@ export function visualsList(conversationId: string) {
       },
       {
         id: TREE_ID,
-        conversation_id: conversationId,
         title: TREE_BODY.title,
         lens: "tree",
         head_revision: 1,
@@ -150,7 +157,7 @@ export function visualsList(conversationId: string) {
  * read rather than a re-filter: a rail that asked for `?revision=1` and were
  * served revision 2 would fail the spec's own assertion.
  */
-export function visualRead(visualId: string, conversationId: string, url: string) {
+export function visualRead(visualId: string, url: string) {
   const summary = (
     id: string,
     title: string,
@@ -159,7 +166,6 @@ export function visualRead(visualId: string, conversationId: string, url: string
     updatedAt: string,
   ) => ({
     id,
-    conversation_id: conversationId,
     title,
     lens,
     head_revision: headRevision,
@@ -175,7 +181,7 @@ export function visualRead(visualId: string, conversationId: string, url: string
         stale: false,
         created_at: PUBLISHED,
       },
-      revisions: [{ revision: 1, turn_id: TURN_ID, stale: false, created_at: PUBLISHED }],
+      revisions: [{ revision: 1, stale: false, created_at: PUBLISHED }],
     };
   }
   const asked = new URL(url).searchParams.get("revision");
@@ -190,9 +196,13 @@ export function visualRead(visualId: string, conversationId: string, url: string
       stale: revision === 1,
       created_at: revision === 1 ? PUBLISHED : REVISED,
     },
+    // `revisions[]` is the closed history row: `revision`, `created_at`, `stale`
+    // and nothing else (`api/openapi.yaml:18580` — `additionalProperties: false`),
+    // so the turn that wrote each revision rides `revision.turn_id` on the body
+    // read alone.
     revisions: [
-      { revision: 1, turn_id: TURN_ID, stale: true, created_at: PUBLISHED },
-      { revision: 2, turn_id: TURN_ID, stale: false, created_at: REVISED },
+      { revision: 1, stale: true, created_at: PUBLISHED },
+      { revision: 2, stale: false, created_at: REVISED },
     ],
   };
 }
