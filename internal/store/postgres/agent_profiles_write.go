@@ -843,6 +843,21 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 	}
 	p.CreatedAt = p.CreatedAt.UTC()
 
+	// ADR-0097 § 2's opt-in rule, enforced inside THIS transaction: a profile write
+	// that leaves visuals_enabled off may not leave the tokens that flag opted in
+	// standing. Every profile UPDATE in this file passes through the guard, so the
+	// day a body (or a restore) can move the column, the revoke rides the same
+	// commit that moved it and no token survives the write that turned its authority
+	// off — which is the serialization the mint relies on (it holds the profile row
+	// FOR SHARE while it checks the flag and inserts, so the two cannot interleave).
+	// Today no write names the column, so the guard reads the row's own flag and
+	// revokes only when it is off, which is also what makes a raw opt-out (an
+	// operator's UPDATE, a rollback script) end its tokens at the next write to that
+	// profile rather than at the next resolve.
+	if _, err := revokeVisualsOnProfileWrite(ctx, tx, p.ID); err != nil {
+		return CnvProfile{}, err
+	}
+
 	// ADR-0058: the patch lands a version — the bumped token and its history row
 	// ride the same transaction as the UPDATE and the event below. The snapshot is
 	// the profile's whole launch descriptor at the new version (the fields the
@@ -900,6 +915,35 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 		return CnvProfile{}, fmt.Errorf("postgres: commit patch agent profile: %w", err)
 	}
 	return p, nil
+}
+
+// revokeVisualsOnProfileWrite is the profile-write hook of ADR-0097 § 2's opt-in:
+// run inside the profile write's own transaction, it ends that profile's live
+// visuals tokens when the row the transaction just wrote says visuals_enabled is
+// off, and does nothing when it is on. A missing profile row is not this guard's
+// problem (the UPDATE above already refused the write); it revokes nothing and
+// succeeds so the write's own error stays the one the caller hears.
+//
+// The revoke is the package-level RevokeForProfileTx, not the pool-level method, so
+// it cannot commit ahead of the profile UPDATE: roll the transaction back and both
+// the flag and the revocation are undone together.
+func revokeVisualsOnProfileWrite(ctx context.Context, tx pgx.Tx, profileID string) (int64, error) {
+	if tx == nil {
+		return 0, errors.New("postgres: visuals revoke needs the profile write's transaction")
+	}
+	var enabled bool
+	switch err := tx.QueryRow(ctx, `
+		SELECT visuals_enabled FROM agent_profiles WHERE id = $1::uuid`, profileID).Scan(&enabled); {
+	case err == nil:
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, nil
+	default:
+		return 0, fmt.Errorf("postgres: read agent profile visuals opt-in: %w", err)
+	}
+	if enabled {
+		return 0, nil
+	}
+	return RevokeForProfileTx(ctx, tx, profileID)
 }
 
 // modelOrEmpty renders the carried model pin for the CASE arm above: the

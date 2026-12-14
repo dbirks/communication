@@ -59,6 +59,29 @@ var trnErrStaleLease = worker.ErrLeaseLost
 // exercised by migrate_test.go's migClaimSQL): FOR UPDATE SKIP LOCKED over
 // queued turns, affinity through the live binding, fencing token drawn from
 // the sequence at claim time.
+//
+// ADR-0096 § 2.4 (L-D2) adds the third arm: an `os_user` turn is claimed only by
+// a worker that registered itself as this installation's local worker
+// (guard 3 — "shared workers never claim a turn carrying it", written as the
+// claim and not as a comment). The arm needs two joins, both on keys this
+// statement already trusts:
+//
+//   - `ap` is the turn's own agent profile, joined by the SAME COALESCE the
+//     post-claim detail read uses, so the guard sees the mode the turn will
+//     really run and nothing drift-prone is derived twice;
+//   - `wr` is the CLAIMING worker, joined on the statement's own worker-id
+//     parameter. A worker id with no row now claims nothing at all instead of
+//     reaching the write and dying on the worker_id foreign key — the same
+//     honest answer, arrived at sooner.
+//
+// The COALESCE's third arm is the column default `ask` (migrations/00003), not
+// a guess: it is what the mode of a turn with neither an override nor a readable
+// profile row WOULD resolve to. Such a row is refused below rather than claimed,
+// because the post-claim detail read joins the profile with INNER JOIN and would
+// answer "leased, then unreadable" — an honest refusal at the claim beats a
+// turn wedged in `leased` on a read that can never succeed. Nothing here reads
+// the sandbox columns: a team lab runs `permissive-dev` legitimately, so
+// enforcement is no proxy for local.
 const trnClaimSQL = `
 	UPDATE conversation_turns t
 	SET status = 'leased',
@@ -69,12 +92,18 @@ const trnClaimSQL = `
 		SELECT c.id AS conversation_id, t2.id AS turn_id, $1::uuid AS worker_id
 		FROM conversation_turns t2
 		JOIN conversations c ON c.id = t2.conversation_id
+		LEFT JOIN agent_profiles ap
+		       ON ap.id = COALESCE(t2.agent_profile_id, c.agent_profile_id)
+		JOIN workers wr ON wr.id = $1::uuid
 		LEFT JOIN acp_session_bindings b
 		       ON b.conversation_id = c.id AND b.status = 'connected'
 		WHERE t2.status = 'queued'
 		  AND c.status <> 'archived'
+		  AND ap.id IS NOT NULL
 		  AND (b.worker_id IS NULL OR b.worker_id = $1::uuid)
 		  AND ($3::text = '' OR c.kind = $3::text)
+		  AND NOT (COALESCE(t2.permission_override, ap.permission_mode, 'ask') = 'os_user'
+		           AND NOT wr.local_profile)
 		ORDER BY t2.created_at, t2.id
 		FOR UPDATE OF t2 SKIP LOCKED
 		LIMIT 1
@@ -84,8 +113,8 @@ const trnClaimSQL = `
 
 // ClaimTurn wins at most one queued turn for workerID. The detail read is a
 // second statement: the claim itself is the pinned single statement, and
-// what it describes (prompt, profile, project) cannot change while we hold
-// the lease.
+// what it describes (prompt, profile, project, and now the claiming worker's
+// ADR-0096 § 2.4 local fact) cannot change while we hold the lease.
 func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Claim, bool, error) {
 	ttl := s.LeaseTTL
 	if ttl <= 0 {
@@ -117,15 +146,17 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		             WHERE ml.to_conversation_id = c.id
 		         ),
 		       COALESCE(c.repository_id::text, ''),
-		       c.kind, p.name, c.created_by::text, COALESCE(owner.display_name, '')
+		       c.kind, p.name, c.created_by::text, COALESCE(owner.display_name, ''),
+		       COALESCE(wr.local_profile, false)
 		FROM conversation_turns t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = c.project_id
 		JOIN agent_profiles ap ON ap.id = COALESCE(t.agent_profile_id, c.agent_profile_id)
 		LEFT JOIN users owner ON owner.id = c.created_by
+		LEFT JOIN workers wr ON wr.id = t.worker_id
 		WHERE t.id = $1`, turnID).
 		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed, &c.RepositoryID,
-			&c.Kind, &c.ProjectName, &c.OwnerID, &c.OwnerName)
+			&c.Kind, &c.ProjectName, &c.OwnerID, &c.OwnerName, &c.WorkerLocal)
 	if c.Kind == "orchestrator" {
 		// ADR-0095: an orchestrator drives chats through its session tools,
 		// never through agent mail.

@@ -46,6 +46,11 @@ terminal states before exit
 environment:
   COMMUNICATION_DATABASE_URL     required, postgres connection string
   COMMUNICATION_WORKER_NAME      worker identity (default: hostname)
+  (no environment variable states "this is the local worker": that fact is a Go
+                                 value communication local hands the worker it
+                                 starts in-process, and workers.local_profile
+                                 stays false for every runner started otherwise —
+                                 ADR-0096 § 2.4's guard 3)
   COMMUNICATION_WORKER_HEARTBEAT heartbeat interval (default "10s")
   COMMUNICATION_WORKER_PERMISSION_TTL
                                  how long a permission prompt stays open for
@@ -92,6 +97,28 @@ environment:
                                  the enforcement mode above.
   COMMUNICATION_AGENT_GIT_NAME / COMMUNICATION_AGENT_GIT_EMAIL
                                  commit identity seeded into each agent home
+  COMMUNICATION_VISUALS_URL      ADR-0097 § 2: serve's address as an agent sandbox
+                                 reaches it, for the 'communication visuals' tool. An
+                                 http(s) URL with a host and no credentials, query or
+                                 fragment; its hostname is joined into each turn's
+                                 sandbox egress allowlist beside COMMUNICATION_AGENT_EGRESS_ALLOW
+                                 (worker operator configuration — no pipeline document
+                                 can widen it), and an unparseable value is a startup
+                                 refusal naming this variable. Unset, it defaults to
+                                 COMMUNICATION_ORCHESTRATOR_URL: one knob for "serve as
+                                 the agent reaches it". Setting it is not enabling the
+                                 tool — visuals are per agent profile (the store refuses
+                                 a mint for a profile with visuals_enabled off), and a
+                                 worker without this variable simply never mints.
+                                 On a SANDBOXED worker the address must be routable from
+                                 INSIDE the agent's own network namespace: the unit's
+                                 child has no route to the host's loopback, so a URL on
+                                 localhost or 127.0.0.1 is egress-allowlisted and still
+                                 unreachable (the tool then reports a connection failure,
+                                 never a permission one). Name serve's address on the
+                                 network the sandbox is attached to, exactly as
+                                 COMMUNICATION_ORCHESTRATOR_URL has always had to; ADR-0097
+                                 § 2.1 records the observed behaviour.
   COMMUNICATION_SECRET_KEYRING   envelope-encryption keyring directory
                                  (ADR-0018 D2.2; default "/keyring"). The
                                  worker is the only process that materializes
@@ -483,13 +510,52 @@ func workerSchemaCheck(ctx context.Context, databaseURL string,
 	return got, nil
 }
 
+// workerRegistryFor is the ONE construction of the store's worker registry, so
+// the fact ADR-0096 § 2.4 arms — workers.local_profile, the column the turn
+// claim predicate reads and the Runners listing shows — reaches both of its
+// writers (Register through the loop's Registry, UpdateSandboxState through the
+// registration callback) from one line. A second copy of the struct literal is
+// how a refresh starts disagreeing with a registration.
+func workerRegistryFor(pool *pgxpool.Pool, capacity int, ro workerRunOptions) *postgres.WorkerRegistry {
+	return &postgres.WorkerRegistry{Pool: pool, Capacity: capacity, LocalProfile: ro.localProfile}
+}
+
+// workerRunOption is the Go-only half of the worker's configuration: a fact
+// `communication local` states to the worker it starts in its own process, and
+// which NO environment variable can set. ADR-0096 § 2.4's local fact is exactly
+// that kind of value — a team operator who could export their way to
+// `workers.local_profile = true` would turn any shared runner into the machine's
+// own `os_user` runner, which is the one thing the guard exists to prevent. It
+// is variadic so every caller that is not the local command
+// (`communication worker`, `communication dev`) keeps its exact call shape.
+type workerRunOption func(*workerRunOptions)
+
+type workerRunOptions struct {
+	// localProfile arms workers.local_profile on Register and on every
+	// UpdateSandboxState refresh (internal/store/postgres/worker_registry.go).
+	localProfile bool
+}
+
+// workerIsLocalProfile is the option `communication local` passes. Nothing else
+// in this package can produce it, and no environment can.
+func workerIsLocalProfile() workerRunOption {
+	return func(o *workerRunOptions) { o.localProfile = true }
+}
+
 // runWorker implements the "worker" mode. Exit codes: 0 clean shutdown,
 // 2 configuration error, 1 runtime error.
-func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer, runOpts ...workerRunOption) int {
 	for _, a := range args {
 		if a == "-h" || a == "--help" || a == "help" {
 			fmt.Fprint(stdout, workerUsage)
 			return 0
+		}
+	}
+
+	var ro workerRunOptions
+	for _, o := range runOpts {
+		if o != nil {
+			o(&ro)
 		}
 	}
 
@@ -565,7 +631,8 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	// The registry publishes this worker's attempt capacity (§ 4 step 1) from
 	// the first Register onward, so the claim predicate
 	// wr.active_attempts < wr.capacity measures a real number.
-	w, err := worker.New(opts.cfg, &postgres.WorkerRegistry{Pool: pool, Capacity: opts.attemptCapacity}, worker.WithLogger(log))
+	w, err := worker.New(opts.cfg, workerRegistryFor(pool, opts.attemptCapacity, ro),
+		worker.WithLogger(log))
 	if err != nil {
 		stop()
 		log.Error("invalid worker configuration", slog.String("error", err.Error()))
@@ -611,6 +678,30 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		Tokens: workerOrchTokens{s: &postgres.OrchestratorTokenStore{Pool: pool}},
 		MCP:    os.Getenv("COMMUNICATION_ORCHESTRATOR_MCP") != "off",
 	}
+	// ADR-0097 § 2: the visuals tool. Its base URL defaults to the orchestrator's,
+	// because that variable is already this worker's answer to "serve's address, as
+	// an agent sandbox reaches it" — one knob for that fact is better than two that
+	// can disagree, and the egress host the turn's unit publishes is derived from
+	// whichever one this ends up holding. A deployment that must point the diagram
+	// tool somewhere else sets the variable explicitly; an unparseable value is a
+	// startup refusal naming it, because a worker that quietly ran without the tool
+	// would leave every profile with visuals enabled showing nothing and saying
+	// nothing.
+	visURL := strings.TrimSpace(os.Getenv("COMMUNICATION_VISUALS_URL"))
+	if visURL == "" {
+		visURL = orchURL
+	}
+	if visURL != "" {
+		if _, _, err := worker.VisualsURLParts(visURL); err != nil {
+			stop()
+			log.Error("invalid visuals configuration", slog.String("error", err.Error()))
+			return 2
+		}
+	}
+	visCfg := worker.VisualsConfig{
+		URL:    visURL,
+		Tokens: workerVisualsTokens{s: &postgres.VisualsTokenStore{Pool: pool}},
+	}
 	mainKind := ""
 	if orchURL != "" {
 		mainKind = "chat"
@@ -634,6 +725,7 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			worker.WithJournalWake(wakes.Watch),
 			worker.WithUnits(units),
 			worker.WithOrchestrator(orchCfg),
+			worker.WithVisuals(visCfg),
 		)
 	}
 	loop, err := newTurnLoop(mainKind)
@@ -816,7 +908,10 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		log.Error("invalid agent login loop configuration", slog.String("error", agentLoginErr.Error()))
 		return 2
 	}
-	registry := &postgres.WorkerRegistry{Pool: pool, Capacity: opts.attemptCapacity}
+	// The same construction as the loop's Registry, so the sandbox write refreshes
+	// local_profile from the one fact Register wrote and the Runners listing
+	// cannot disagree with the claim guard (ADR-0096 § 2.4).
+	registry := workerRegistryFor(pool, opts.attemptCapacity, ro)
 	w.Registered = func(ctx context.Context, workerID string) {
 		// Registration-time writes, in this order and before any claim:
 		//
@@ -2036,4 +2131,33 @@ func (w workerOrchTokens) OrchestratorTokenValid(ctx context.Context, token stri
 
 func (w workerOrchTokens) RevokeOrchestratorToken(ctx context.Context, tokenID string) error {
 	return w.s.RevokeOrchestratorToken(ctx, tokenID)
+}
+
+// workerVisualsTokens adapts postgres.VisualsTokenStore to the worker's
+// VisualsTokens port (the worker package never imports postgres). The mapping is
+// the whole adapter: mint returns the row plus the token, and the worker only ever
+// names the row; the store's typed mint refusal becomes the port's, so the loop can
+// tell "this turn has no visuals" (a fact about a profile flag) from "the database
+// could not answer" (a fact about the worker) without importing either.
+type workerVisualsTokens struct {
+	s *postgres.VisualsTokenStore
+}
+
+func (w workerVisualsTokens) MintVisualsToken(ctx context.Context, projectID, conversationID, turnID, userID, profileID string,
+	ttl time.Duration) (string, string, error) {
+	token, sc, err := w.s.Mint(ctx, projectID, conversationID, turnID, userID, profileID, ttl)
+	if errors.Is(err, postgres.ErrVisualsMintRefused) {
+		return "", "", fmt.Errorf("%w: %v", worker.ErrVisualsMintRefused, err)
+	}
+	return token, sc.TokenID, err
+}
+
+func (w workerVisualsTokens) ExtendVisualsToken(ctx context.Context, turnID string) (bool, error) {
+	n, err := w.s.Extend(ctx, turnID)
+	return n > 0, err
+}
+
+func (w workerVisualsTokens) RevokeVisualsToken(ctx context.Context, turnID string) error {
+	_, err := w.s.RevokeForTurn(ctx, turnID)
+	return err
 }

@@ -777,6 +777,26 @@ func (u *Unit) launchSpec(launcher acp.Launcher) (nono.LaunchSpec, error) {
 	}, nil
 }
 
+// appendAgentEnv joins launch env entries and egress hosts to a unit that has
+// already been prepared, and it must run before the unit is verified —
+// adapterEnv and the unit's own policy profile are both assembled lazily at
+// Verify, so this is the last point where either can still be shaped.
+//
+// ADR-0097 § 2's per-turn visuals credential is why that seam exists: its launch
+// env names a file under the unit's HOME, and the HOME's path is not known until
+// the unit was prepared. The orchestrator's extras (ADR-0095) do not need it —
+// that credential's path is fixed — and nothing else should: entries added here
+// land in exactly the same two places UnitRequest.ExtraEnv / ExtraEgressHosts do,
+// and for the same reason (a path, a host, never a secret).
+func (u *Unit) appendAgentEnv(env, egressHosts []string) {
+	if len(env) > 0 {
+		u.extraEnv = append(u.extraEnv, env...)
+	}
+	if len(egressHosts) > 0 {
+		u.extraEgress = append(u.extraEgress, egressHosts...)
+	}
+}
+
 // adapterEnv is the agent's environment, built from scratch.
 //
 // This is the leak ADR-0019 D1 names: the pre-M3 runtime fell back to

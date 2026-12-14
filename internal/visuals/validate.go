@@ -56,6 +56,12 @@ const (
 //
 // Unknown fields are rejected at every level, so a misspelled key is reported
 // at its own pointer rather than silently dropped.
+//
+// A message names the rule and nothing else. It never quotes the key, id, path
+// or label it refused — the pointer locates the value, the message says what is
+// wrong with it — because this list is echoed to a caller that may have typed a
+// credential into its document, and ADR-0097 § 2 says a refusal may not carry
+// document text back.
 func Parse(b []byte) (*Doc, []Problem) {
 	p := &parser{}
 	if len(b) > MaxBytes {
@@ -86,7 +92,7 @@ func Parse(b []byte) (*Doc, []Problem) {
 	strict.DisallowUnknownFields()
 	var typed Doc
 	if err := strict.Decode(&typed); err != nil {
-		p.addf("", "document rejected: %s", trimJSONErr(err))
+		p.addf("", "%s", decodeRule(err))
 		return nil, p.finish()
 	}
 	if typed.Graph != nil && typed.Graph.Direction == "" {
@@ -187,25 +193,11 @@ func (p *parser) duplicateKeys(b []byte) {
 			f.keys = map[string]bool{}
 		}
 		if f.keys[name] {
-			p.addf(join(f.path, name), "duplicate object key %s", quotedName(name))
+			p.addf(join(f.path, name), "duplicate object key")
 		}
 		f.keys[name] = true
 		f.key, f.pending = name, true
 	}
-}
-
-// maxNameRunes bounds how much of an untrusted field or key name a message
-// echoes; the pointer path still carries the whole name.
-const maxNameRunes = 64
-
-// quotedName quotes a field name for a message, cutting it short when it is
-// long enough to swamp the report.
-func quotedName(name string) string {
-	r := []rune(name)
-	if len(r) > maxNameRunes {
-		return strconv.Quote(string(r[:maxNameRunes]) + "…")
-	}
-	return strconv.Quote(name)
 }
 
 // objectOf decodes the top-level JSON object, rejecting trailing data.
@@ -213,13 +205,13 @@ func objectOf(b []byte) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	var top map[string]json.RawMessage
 	if err := dec.Decode(&top); err != nil {
-		return nil, fmt.Errorf("invalid JSON: %s", trimJSONErr(err))
+		return nil, decodeRule(err)
 	}
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		if err == nil {
 			return nil, errors.New("invalid JSON: unexpected data after the top-level value")
 		}
-		return nil, fmt.Errorf("invalid JSON: %s", trimJSONErr(err))
+		return nil, decodeRule(err)
 	}
 	if top == nil {
 		return nil, errors.New("invalid JSON: the document must be a JSON object")
@@ -227,9 +219,24 @@ func objectOf(b []byte) (map[string]json.RawMessage, error) {
 	return top, nil
 }
 
-// trimJSONErr keeps the decoder's position noise out of a message.
-func trimJSONErr(err error) string {
-	return strings.TrimSpace(err.Error())
+// decodeRule turns a decoder failure into the rule it broke. The decoder's own
+// text is never used: a syntax error quotes the offending input rune and a
+// DisallowUnknownFields error quotes the field name, so forwarding it would put
+// a caller's text in a refusal — the thing ADR-0097 § 2 and the 422's contract
+// forbid, and the reason the pointer list (not the prose) is the agent-facing
+// error format. The pointer still locates the value; this names the rule.
+func decodeRule(err error) error {
+	m := strings.TrimSpace(err.Error())
+	switch {
+	case strings.Contains(m, "cannot unmarshal"):
+		return errors.New("invalid JSON: a value has the wrong type for its field")
+	case strings.Contains(m, "unknown field"):
+		return errors.New("invalid JSON: an unknown field")
+	case strings.Contains(m, "EOF"):
+		return errors.New("invalid JSON: the document ends in the middle of a value")
+	default:
+		return errors.New("invalid JSON: the bytes are not valid JSON")
+	}
 }
 
 type parser struct {
@@ -341,7 +348,7 @@ func (p *parser) graph(raw json.RawMessage) {
 			continue
 		}
 		if groups[id] {
-			p.addf(join(path, "groups", i, "id"), "duplicate group id %q", id)
+			p.addf(join(path, "groups", i, "id"), "duplicate group id")
 			continue
 		}
 		groups[id] = true
@@ -354,7 +361,7 @@ func (p *parser) graph(raw json.RawMessage) {
 			continue
 		}
 		if nodes[id] {
-			p.addf(join(path, "nodes", i, "id"), "duplicate node id %q", id)
+			p.addf(join(path, "nodes", i, "id"), "duplicate node id")
 			continue
 		}
 		nodes[id] = true
@@ -367,7 +374,7 @@ func (p *parser) graph(raw json.RawMessage) {
 			continue
 		}
 		if edges[id] {
-			p.addf(join(path, "edges", i, "id"), "duplicate edge id %q", id)
+			p.addf(join(path, "edges", i, "id"), "duplicate edge id")
 			continue
 		}
 		edges[id] = true
@@ -465,7 +472,7 @@ func (p *parser) tree(raw json.RawMessage) {
 			p.checkRelPath(ep+"/path", s)
 			if s != "" {
 				if seen[s] {
-					p.addf(ep+"/path", "duplicate path %q", s)
+					p.addf(ep+"/path", "duplicate path")
 				}
 				seen[s] = true
 			}
@@ -490,7 +497,7 @@ func (p *parser) object(path string, raw json.RawMessage, allowed []string) map[
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
-		p.addf(path, "must be a JSON object: %s", trimJSONErr(err))
+		p.addf(path, "must be a JSON object")
 		return nil
 	}
 	p.unknown(path, obj, allowed)
@@ -501,7 +508,7 @@ func (p *parser) object(path string, raw json.RawMessage, allowed []string) map[
 func (p *parser) unknown(path string, obj map[string]json.RawMessage, allowed []string) {
 	for name := range obj {
 		if !slices.Contains(allowed, name) {
-			p.addf(join(path, name), "unknown field %s", quotedName(name))
+			p.addf(join(path, name), "unknown field")
 		}
 	}
 }
@@ -535,7 +542,7 @@ func (p *parser) array(path string, raw json.RawMessage, max int, noun string) [
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		p.addf(path, "must be a JSON array: %s", trimJSONErr(err))
+		p.addf(path, "must be a JSON array")
 		return nil
 	}
 	if len(items) > max {

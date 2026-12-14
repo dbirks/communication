@@ -52,6 +52,10 @@ func TestWorkersListing(t *testing.T) {
 	store := &evtFakeWorkers{workers: []WorkerView{{
 		ID: "01987a6d-0000-7000-8000-000000000001", Name: "worker-a", Hostname: "host-a",
 		Version: "0.1.0", Status: "online", StartedAt: started, LastHeartbeatAt: started.Add(time.Second),
+		// ADR-0096 § 2.4: the fleet view's only source for "is this runner the
+		// installation's own", so the fixture states it and the field-set pin
+		// below proves it is serialized.
+		LocalProfile: true,
 	}}}
 
 	rec := do(t, wklServer(t, store, prjAs("u-1", false)),
@@ -66,12 +70,32 @@ func TestWorkersListing(t *testing.T) {
 	}
 	// Exactly the Worker schema of api/openapi.yaml — no more, no less.
 	fields := prjFields(t, wklMarshal(t, items[0]))
-	want := []string{"hostname", "id", "last_heartbeat_at", "name", "started_at", "status", "version"}
+	want := []string{"hostname", "id", "last_heartbeat_at", "local_profile", "name", "started_at", "status", "version"}
 	if got := strings.Join(fields, ","); got != strings.Join(want, ",") {
 		t.Errorf("worker fields = %v, want %v", got, want)
 	}
 	if got := items[0].(map[string]any)["started_at"]; got != "2026-10-14T17:00:00Z" {
 		t.Errorf("started_at = %v, want RFC 3339 UTC", got)
+	}
+	if got := items[0].(map[string]any)["local_profile"]; got != true {
+		t.Errorf("local_profile = %v, want true (the Runners page cannot tell the installation's own runner without it)", got)
+	}
+
+	// A shared runner says false, and false is SERIALIZED, not omitted: a client
+	// that has to guess a missing field would guess the one answer that widens
+	// what may run as the operator's own OS user.
+	shared := &evtFakeWorkers{workers: []WorkerView{{
+		ID: "01987a6d-0000-7000-8000-000000000002", Name: "worker-b", Hostname: "host-b",
+		Version: "0.1.0", Status: "online", StartedAt: started, LastHeartbeatAt: started,
+	}}}
+	rec = do(t, wklServer(t, shared, prjAs("u-1", false)),
+		request(http.MethodGet, "http://localhost:18080/api/v1/workers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("shared runner status = %d, want 200 (%s)", rec.Code, rec.Body)
+	}
+	body = decodeBody(t, rec)
+	if got := body["items"].([]any)[0].(map[string]any)["local_profile"]; got != false {
+		t.Errorf("shared runner local_profile = %v, want false (present, not omitted)", got)
 	}
 	if store.callCount() != 1 {
 		t.Errorf("store called %d times, want 1", store.callCount())

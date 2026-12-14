@@ -369,10 +369,18 @@ func runLocalWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	// supervision is worth nothing half running.
 	out, errOut := &lockedWriter{w: stdout}, &lockedWriter{w: stderr}
 	codes := make(chan int, 2)
+	// The two facts this command alone can state, carried as Go values and not
+	// as environment: ADR-0096 § 4.3's local identity (through serveOverrides,
+	// which auth.ConfigFromEnv can never produce) and § 2.4's local worker
+	// (workerIsLocalProfile, which is what lets the in-process worker register
+	// workers.local_profile = true and therefore claim the `os_user` turns this
+	// profile exists to run). A team `communication worker` started against this
+	// same data dir registers false and claims none of them.
 	go func() {
-		codes <- runServeWith(ctx, nil, out, errOut, serveOverrides{Auth: &authCfg, LoopbackPort: apiPort})
+		codes <- runServeWith(ctx, nil, out, errOut,
+			serveOverrides{Auth: &authCfg, LoopbackPort: apiPort, LocalProfile: true})
 	}()
-	go func() { codes <- runWorker(ctx, nil, out, errOut) }()
+	go func() { codes <- runWorker(ctx, nil, out, errOut, workerIsLocalProfile()) }()
 
 	if err := waitForLocalReady(ctx, deps.client, deps.readyURL(apiPort), localReadyTimeout, codes); err != nil {
 		// Read before stop(): localInterrupted looks at the context, and stopping it
@@ -799,7 +807,7 @@ func localEnv(layout local.Layout, databaseURL, publicURL string, apiPort int, g
 		"COMMUNICATION_ARTIFACT_ROOT":        layout.Artifacts,
 		"COMMUNICATION_WORKSPACE_ROOT":       layout.Workspaces,
 		"COMMUNICATION_REPOS_ROOT":           layout.Repos,
-		"COMMUNICATION_SANDBOX_ENFORCEMENT":  "permissive-dev",
+		"COMMUNICATION_SANDBOX_ENFORCEMENT":  api.LocalProfileSandboxEnforcement,
 		"COMMUNICATION_SANDBOX_HOME":         layout.SandboxHome,
 		"COMMUNICATION_SANDBOX_POLICY_DIR":   layout.SandboxPolicy,
 		"COMMUNICATION_SANDBOX_SELFTEST_DIR": filepath.Join(layout.Root, "sandbox-selftest"),

@@ -120,7 +120,11 @@ SVG, no embedded scripts, and unknown fields are refused (`internal/visuals/vali
   property/fuzz treatment (Verification).
 - **Rendering is app-owned.** Only `ui/src` components drawn with `@xyflow/react` and dagre —
   reusing the layout helper (`ui/src/lib/pipeline/layout.ts:372`) and the ghost/dashed styling
-  (`ui/src/components/studio/nodes.tsx:348-354`) — draw a visual document. Nothing from a body
+  (`ui/src/components/studio/nodes.tsx:348-354`) — draw a visual document; the shipped lenses are
+  the dagre half of that rule and a hand-drawn canvas (`@dagrejs/dagre`, absolutely-positioned
+  boxes, one SVG edge layer — `ui/src/components/m4/DefinitionGraph.tsx`'s posture, which itself
+  imports no `@xyflow/react`), because hand-drawing keeps the geometry the renderer reads back the
+  geometry dagre was given and keeps every agent string a React text node. Nothing from a body
   reaches `innerHTML`, `dangerouslySetInnerHTML`, an `<iframe srcdoc>`, an `<img src>` or a
   `href`. Text from a body is rendered as a React text node, exactly as transcript text is today.
 - **Agent-authored HTML, SVG and Mermaid never render in the app origin.** An agent that wants to
@@ -132,27 +136,38 @@ SVG, no embedded scripts, and unknown fields are refused (`internal/visuals/vali
 
 ### 2. V-D2 — A `visuals` tool service on ADR-0095's delivery, with its own narrow authority
 
-`serve` gains a `visuals` tool service under **`/api/v1/visuals/`** — a second prefix, a second
+`serve` gains a `visuals` tool service under **`/api/v1/visuals`** — a second prefix, a second
 guard, a second token kind, following `HandleOrchestrator`'s pattern of refusing to mount anything
 outside its own prefix (`internal/api/orchestrator_auth.go:55-67`). Operations, one route each, all
-acting as the token's owner inside the token's project and conversation:
+acting as the token's owner inside the token's project and conversation. The paths below are the
+shipped ones (`internal/api/visuals.go`, `cmd/communication/visuals.go` and
+`api/openapi.yaml` agree with each other and with this table; an earlier draft of this ADR put the
+writes and the token reads under a `/documents` sub-prefix, which nothing ever implemented):
 
 | Operation | Route (bearer) | Meaning |
 |---|---|---|
-| publish | `POST /api/v1/visuals/documents` | create a document and revision 1 from a `visual-doc/v1` body |
-| revise | `POST /api/v1/visuals/documents/{id}/revisions` | append revision `base_revision + 1`; **`base_revision` is required**; a mismatch answers 409 |
-| get | `GET /api/v1/visuals/documents/{id}` | the document's head revision, parsed |
-| list | `GET /api/v1/visuals/documents` | the token's conversation's documents, newest revision summary each |
+| publish | `POST /api/v1/visuals/publish` | create a document and revision 1 from a `visual-doc/v1` body |
+| revise | `POST /api/v1/visuals/{id}/revise` | append revision `base_revision + 1`; **`base_revision` is required**; a mismatch answers 409, a lens change 422 `lens_change_refused` |
+| list | `GET /api/v1/visuals` | the token's conversation's documents, head summary each |
+| get | `GET /api/v1/visuals/{id}` | one document's body at `?revision=N` (default head) — the shared door below |
 
-Browser-side reads are separate, cookie-authenticated routes on the same `HandleAuthed` pattern as
-every other conversation read (`internal/api/conversations.go:631-638`), with the same project
-authorization check as the bearer list/get: a visuals token is refused on them, and they are the
-only way the UI obtains a body.
+Reads and writes are split across two doors, and one path belongs to both of them. **`GET
+/api/v1/visuals/{id}` is one path, two doors: a request that carries `Authorization: Bearer vis_…`
+is served by the token rules (its own conversation only, 403 outside it, 404 outside its project), a
+request that carries the session cookie by the membership rules every other conversation read uses.
+A visuals token is refused on every cookie-only route** — the browser rail
+(`GET /api/v1/conversations/{conversationId}/visuals`) and the whole tool surface's mirror image —
+and a session cookie is refused on every bearer-only route, so no request is ever authorized by two
+credentials at once and neither door can be reached with the other's authority. Which door answered
+is visible in the request's own credential, never guessed from its shape. The cookie reads are the
+only way the UI obtains a body; both mounts run through the same prefix guard
+(`HandleVisuals`, and `HandleVisualsDual` for the door that serves either), so the route that
+accepts a visuals token is covered by the discipline that exists to review scope.
 
 | Read (browser, cookie) | Meaning |
 |---|---|
-| `GET /api/v1/conversations/{conversationId}/visuals` | the conversation's documents, head-revision summary each — what the "Shows" rail lists |
-| `GET /api/v1/visuals/{visualId}?revision=N` | one document's parsed body at `revision` (default head), with its `stale` flag and revision list |
+| `GET /api/v1/conversations/{conversationId}/visuals` | the conversation's documents, head-revision summary each — what the "Shows" rail lists (capped at the 200 rows the schema states) |
+| `GET /api/v1/visuals/{visualId}?revision=N` | one document's parsed body at `revision` (default head), with its `stale` flag and the ordered list of its revisions — both halves travel in the same answer |
 
 `revise` is a compare-and-swap, never a blind overwrite: the store inserts revision
 `base_revision + 1` guarded by `head_revision = base_revision` in one statement (the same
@@ -172,12 +187,19 @@ clobber. A revision over 256 KiB, or one that fails `visuals.Parse`, is refused 
    (`internal/worker/orchestrator_files.go:85`): a path in the environment, never the secret. The
    worker image already carries this binary (`worker/Dockerfile:295`), so this costs no new image
    content. This is the path that works for Pi, and Pi is why it is not optional.
-2. MCP tools named `publish`, `revise`, `get`, `list` on a visuals MCP endpoint, offered only to a
-   launcher that advertises `mcpCapabilities.http`
-   (`internal/agent/acp/handle.go:315-333`), exactly as the orchestrator's are
-   (`internal/worker/turnloop.go:878-897`). Like ADR-0095's MCP server
-   (`internal/api/orchestrator_mcp.go:32-36,337`), its tools dispatch **through the bearer routes
-   themselves**, so authorization is exactly the routes' and there is no second rule to keep in sync.
+2. **Not shipped: MCP tools.** The decision was for MCP tools named `publish`, `revise`, `get`,
+   `list` on a visuals MCP endpoint, offered only to a launcher that advertises
+   `mcpCapabilities.http` (`internal/agent/acp/handle.go:315-333`), exactly as the orchestrator's are
+   (`internal/worker/turnloop.go:878-897`), dispatching **through the bearer routes themselves** like
+   ADR-0095's MCP server (`internal/api/orchestrator_mcp.go:32-36,337`) so authorization is exactly
+   the routes' and there is no second rule to keep in sync. **As of this writing the delivery is
+   CLI-only (item 1): no visuals MCP server exists, `internal/api/visuals.go` mounts no MCP handler,
+   and the `mcpCapabilities.http` arm is built for the orchestrator's tools and nothing else.** The
+   extension point stands — the bearer routes it would dispatch through are shipped and unchanged —
+   and an MCP-capable launcher reaches the same four operations today by running the CLI, which its
+   own tool permission already covers. Claiming the endpoint in this ADR while no code serves it was
+   the defect; V3's compatibility matrix (Verification step 6) records the observed row per launcher,
+   and pi's is CLI-only.
 
 **Credential — a new token kind, not a reuse.** A *visuals token* mirrors the orchestrator token's
 mechanics and narrows the authority:
@@ -212,6 +234,17 @@ mechanics and narrows the authority:
   `Chmod`s it 0400 and renames it into place atomically, so a reader never observes a half-written
   token; the previous turn's file is removed at turn end together with the revoke. No turn overwrites
   or unlinks another turn's live credential.
+- **The URL has to be reachable from inside the sandbox, which is an operator fact and not a
+  detail.** On a sandboxed worker the agent's child runs in its own network namespace
+  (`internal/sandbox/nono/loopback_integration_test.go:29-31`), so it has no route to the host's
+  loopback: a `COMMUNICATION_VISUALS_URL` on `localhost` or `127.0.0.1` is accepted by the parser,
+  joined into the unit's egress allowlist (lazily, at profile materialization — which is why the
+  host must be appended before `Verify`, `internal/worker/unit.go`'s `appendAgentEnv`), and then
+  cannot be connected to. Name the address serve holds on the network the sandbox is attached to —
+  the same rule `COMMUNICATION_ORCHESTRATOR_URL` has always carried, now stated for both because the
+  visuals variable defaults to it and inherits the constraint. The failure mode is a connection
+  error inside the agent's `communication visuals` call, never a 401 and never a refusal, which is
+  why the worker's startup check validates the URL's shape and cannot validate its reachability.
 - **accepted only under `/api/v1/visuals/`**. Browser routes and orchestrator routes refuse it, and
   a visuals token resolves to a principal with `IsOrgAdmin` cleared and no CSRF token, as the
   orchestrator's does (`internal/api/orchestrator_auth.go:96-101`). It carries no session-control
@@ -246,9 +279,10 @@ agent profile has visuals enabled: a new `agent_profiles.visuals_enabled boolean
   (`internal/api/agent_profiles.go:283-290,533-538`, the ADR-0086/0095 audit pattern):
   `agent_profile.visuals.changed` with previous and new value and actor. A missing flag, an
   unresolvable profile or an off flag means no token and the route answers 401 — fail closed.
-- The MCP tools entry and the CLI's `visuals` subcommand appear in a session's prompt brief only when
-  that session actually has the token; a session without one is told nothing (an advertised tool
-  that always 401s is a trap).
+- The CLI's `visuals` subcommand (and, when item 2 above is ever built, the MCP tools entry) appear
+  in a session's prompt brief only when that session actually has the token; a session without one is
+  told nothing (an advertised tool that always 401s is a trap). What the shipped brief says is in
+  `internal/worker/visuals_turn.go`'s `visualsBrief`, and it names the CLI and nothing else.
 
 ### 3. Storage — two tables, immutable revisions, redaction before the row
 
@@ -282,14 +316,22 @@ The document row is the identity and the head pointer; a revision row is the fac
   writes are insert-revision-plus-bump-head (one transaction, one fence, as `PublishArtifact` does
   — a row never without its event, ADR-0016 § 9) and the `stale` flag. `updated_at` comes from the
   database clock, like every ADR-0095 timestamp.
-- **The body is redacted before it is stored.** The publish path runs the body text through
-  `Materialized.Redact`, the same materialized-secret scrubber the transcript sink uses for every
-  journalled string (`internal/worker/sink.go:111-120` for the wiring,
-  `internal/worker/seams.go:33-48` for the seam, built by `redactionHook` at
-  `internal/store/postgres/unit_secrets.go:570,757`), replacing the run-scoped variant
-  `RunSecretValues.Redactor` that `artifact.publish` uses (`internal/store/postgres/run_secret_values.go:211-229`).
-  The count of replacements is journalled and the redaction marker (`[REDACTED]`) is inserted into
-  the stored body, so what a reader sees is what was stored. Spec 05's threat-model note stands:
+- **The body is redacted before it is stored.** The publish path runs the body text through the same
+  materialized-secret scrubber the transcript sink uses for every journalled string (built by
+  `redactionHook` at `internal/store/postgres/unit_secrets.go:570,757` — whole value, each of its
+  lines, and each `KEY=value` right-hand side), and the value set is the conversation's own: the
+  secrets its turns were actually delivered, read from `secret_materializations` and re-resolved
+  through the keyring by `ConversationSecretValues.Redactor`
+  (`internal/store/postgres/conversation_secret_values.go`), which is the conversation-scoped twin of
+  the run-scoped `RunSecretValues.Redactor` that `artifact.publish` uses
+  (`internal/store/postgres/run_secret_values.go:211-229`). It is mounted per request rather than as
+  one static hook — `api.VisualsDeps.Redactor(ctx, projectID, conversationID)` — because the request is
+  what names the conversation, and because a scan that cannot be built must fail the write: the route
+  answers 503 `redaction_unavailable` and stores nothing, so an unscannable conversation never yields
+  a plaintext row. `postgres.APIVisualsDeps` is the only way the routes are mounted, so the scan cannot
+  be left out of the wiring (serve's one call passes its own keyring). The count of replacements is
+  journalled and the redaction marker (`[REDACTED]`) is inserted into the stored body, so what a reader
+  sees is what was stored. Spec 05's threat-model note stands:
   this is defence in depth, not a promise that a secret an agent legitimately holds is unseen —
   which is why a profile with visuals enabled still gets only visuals.
   A body carrying a live `vis_` or `cot_` token is refused (400) rather than laundered, mirroring
@@ -355,9 +397,18 @@ The document row is the identity and the head pointer; a revision row is the fac
 - The `stale` flag is computed, so a document that refs paths touched by a *different* conversation
   is not stale — staleness is per-conversation, matching "what this chat's later work moved".
   Cross-chat staleness is a later question with the evidence registry (open question, below).
+  **DEFERRED as shipped, and the deferral is recorded where a reader meets the field**
+  (`api/openapi.yaml`, `VisualRevision.stale`, and `MarkStale`'s own comment): nothing calls
+  `MarkStale` yet, because the computation needs a turn's changed-path manifest beside it. Every row
+  therefore reads `stale: false`, the write path is tested and has no caller, and § 4's flip and
+  Verification item 1's proof below are *specified, not observed*. A reader must not be shown a
+  computed flag until something computes it, which is why the column ships advisory rather than
+  authoritative.
 - Reader ergonomics land in V2 (the "Shows" rail, revision switcher, accessible list fallback,
   1280/390). This ADR commits to the shape they consume: the browser read route of § 2 returns the
-  head revision by default, with its `stale` flag, its `revision`, and the ordered list of revisions.
+  head revision by default, with its `stale` flag, its `revision`, and the ordered list of revisions
+  — that list (`revisions[]`, ascending, numbers and dates and the stored flag and no bodies) ships
+  with the read rather than being a second round trip a switcher pays per revision.
 - Backwards compatibility: fully additive. Nothing in the transcript, artifact or orchestrator
   surface changes; a chat with no visuals shows what it shows today.
 

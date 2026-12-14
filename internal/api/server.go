@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/dbirks/communication/internal/domain"
 )
 
 // Config configures an API replica.
@@ -49,8 +51,85 @@ type Config struct {
 	// it bound. Zero (team mode) is no guard at all, because a team replica sits
 	// behind a proxy whose Host header is the deployment's public name.
 	LoopbackPort int
+	// LocalProfile marks this replica as the ADR-0096 local profile: the one
+	// deployment whose single worker IS the machine the agent runs on, and so
+	// the only one allowed to record an `os_user` agent profile (§ 2.4). It is a
+	// Go value with exactly one writer — `communication local`, through
+	// serveOverrides — and never an environment variable: a team operator who
+	// could arm it from the environment could then have their shared runners run
+	// agents as the operator's own OS account. The zero value is every team
+	// replica, and it answers the profile create route's deployment seam with
+	// ADR-0069's pair.
+	LocalProfile bool
 	// Logger receives access logs and panic traces; nil discards them.
 	Logger *slog.Logger
+}
+
+// LocalProfileStore adapts a ProfileStore to ADR-0096 § 2.4's local deployment
+// fact. The profile create route reads that fact through an OPTIONAL seam on
+// the store it was mounted with (agent_profiles.go's profileDeploymentReporter),
+// because the fact belongs to the deployment and to nothing in a request body;
+// this is the one writer of that seam in production, applied by the serve stack
+// when — and only when — api.Config.LocalProfile arrived from
+// `communication local` through serveOverrides. A store that reports its own
+// deployment keeps reporting it: the wrapper answers only for the fact the
+// server knows better than the store, and the pair it resolves is the local
+// profile's own — `os_user` beside `permissive-dev`, the axis the local worker
+// registers with (cmd/communication/local.go's localEnv). The store's pair rule
+// and migration 00044's CHECK are what keep that pair honest; neither is
+// bypassed here.
+func LocalProfileStore(store ProfileStore) ProfileStore {
+	if store == nil {
+		return nil
+	}
+	return localProfileStore{ProfileStore: store}
+}
+
+// localProfileStore is LocalProfileStore's adapter; embedding keeps every other
+// ProfileStore answer identical to the wrapped store's.
+type localProfileStore struct {
+	ProfileStore
+}
+
+func (localProfileStore) ProfileDeployment() profileDeployment {
+	return profileDeployment{
+		Local:                true,
+		NeverAsksMode:        ProfileModeOsUser,
+		NeverAsksEnforcement: LocalProfileSandboxEnforcement,
+	}
+}
+
+// LocalProfileSandboxEnforcement is the sandbox axis the local profile's one
+// worker registers with, and so the axis its `os_user` profiles record beside
+// it (ADR-0096 § 2.3: a verified local sandbox records its REAL enforcement).
+// It is ONE constant because it is one fact with two readers — the serve stack
+// that resolves a created profile's pair, and `communication local` writing its
+// own worker's COMMUNICATION_SANDBOX_ENFORCEMENT (cmd/communication/local.go's
+// localEnv). Two spellings of one axis is how a pair goes stale, and migration
+// 00044's CHECK then refuses the row: `os_user` beside `required` is the
+// contradiction constant drift would produce.
+const LocalProfileSandboxEnforcement = string(domain.EnforcePermissiveDev)
+
+// profileLocalRestorer is the optional seam the local profile's version restore
+// rides (ADR-0096 § 2.4). A restore MOVES the permission axis — it writes a
+// frozen snapshot as the profile's next version — so it is guard 1's subject
+// exactly as a create is, and the store needs the same deployment fact the
+// create route reads. That fact has no request body to ride in on, so the
+// wrapper that already answers it for creates answers it here; a store with no
+// such seam keeps its own team refusal, which is the fail-closed arm.
+type profileLocalRestorer interface {
+	RestoreAgentProfileVersionLocal(ctx context.Context, c Caller, profileID string, version int, local bool) (AgentProfileView, int, error)
+}
+
+// RestoreAgentProfileVersion overrides the wrapped store's team restore for the
+// one deployment entitled to admit an `os_user` snapshot. A store that carries
+// no such seam keeps its own answer, which is the team refusal — fail closed,
+// never fail open.
+func (s localProfileStore) RestoreAgentProfileVersion(ctx context.Context, c Caller, profileID string, version int) (AgentProfileView, int, error) {
+	if restorer, ok := s.ProfileStore.(profileLocalRestorer); ok {
+		return restorer.RestoreAgentProfileVersionLocal(ctx, c, profileID, version, true)
+	}
+	return s.ProfileStore.RestoreAgentProfileVersion(ctx, c, profileID, version)
 }
 
 // Readiness is the datastore view required by GET /api/v1/system/readiness.
@@ -115,6 +194,9 @@ func New(cfg Config, ready Readiness, auth Authenticator, ui fs.FS) *Server {
 	// Liveness and readiness need no session.
 	s.Handle("GET /api/v1/system/health", http.HandlerFunc(s.handleHealth))
 	s.Handle("GET /api/v1/system/readiness", http.HandlerFunc(s.handleReadiness))
+
+	// Local-profile-only routes: on a team replica this mounts nothing (ADR-0096 L-D5).
+	s.mountLocalAgents()
 
 	// The innermost-to-outermost chain: request id, replica, access log, security
 	// headers, mux. The local profile's Host guard goes outside all of them but

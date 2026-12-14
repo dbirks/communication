@@ -190,11 +190,50 @@ type AttemptClaim struct {
 // runClaimPredicate is the ADR-0023 § 4 claim predicate, written once and
 // shared by the locked pick and the fencing-token guard below so the two can
 // never disagree about what "claimable" means.
+//
+// ADR-0096 § 2.4 (guard 3, pipeline half) adds the last arm: an `agent.acp`
+// attempt whose OWN pinned plan node names an `os_user` profile of the run's
+// organization is never claimed, by any worker, local included. Two choices
+// inside that one sentence, both deliberate:
+//
+//   - the join is per NODE, not per organization or per run. An org-wide arm
+//     would silently wedge every unrelated agent node the moment one `os_user`
+//     profile existed anywhere in that organization — a stalled queue, which is
+//     a worse answer than an honest refusal. The pinned plan snapshot is the
+//     ADR-0008 authority for what this attempt will run, so it is what the arm
+//     reads: `@.id == $nid` AND `@.scope == $scope` AND `@.profile == $name`,
+//     over the compiled flat node list the claim hydration reads too
+//     (attempt_worker.go's planShape). The scope is part of the match because a
+//     node id is unique only WITHIN its scope (compiler.go's per-scope `s.ids`),
+//     so a for_each body's `implement` and the root's `implement` are different
+//     nodes — matching on id alone would refuse the root attempt forever because
+//     a body node somewhere else in the plan named an os_user profile, which is
+//     the very wedge the arm above exists to avoid. The scope the plan carries is
+//     the instance scope key with its runtime `[i]` segments stripped, exactly as
+//     the hydration's scopePathNoIndexes does it.
+//   - the arm reads NO worker column. A local worker is refused for the same
+//     reason a shared one is: the mode is refused, never degraded, and a
+//     pipeline attempt has no controller to accept what `os_user` claims
+//     (internal/worker/agentturn.go's ErrOsUserAttemptRefused is the same
+//     sentence on the execution side, and it is the arm that catches a profile
+//     named by an expression, which no static read of the snapshot can see).
+//
+// On a team deployment this costs one index probe that finds nothing, because
+// guard 1 (agent_profiles_write.go's `os_user` refusal) keeps the row from ever
+// existing there; it is defence in depth, not the primary gate.
 const runClaimPredicate = `
 		  a2.status = 'queued' AND a2.scheduled_at <= now()
 		  AND r.status = 'running'
 		  AND wr.status = 'online' AND wr.active_attempts < wr.capacity
-		  AND (r.worker_affinity IS NULL OR r.worker_affinity = $1::uuid)`
+		  AND (r.worker_affinity IS NULL OR r.worker_affinity = $1::uuid)
+		  AND NOT (ne.kind = 'agent.acp' AND EXISTS (
+			SELECT 1 FROM agent_profiles ap
+			WHERE ap.organization_id = r.organization_id
+			  AND ap.permission_mode = 'os_user'
+			  AND jsonb_path_exists(r.plan_snapshot,
+			      '$."nodes"[*] ? (@."id" == $nid && @."scope" == $scope && @."profile" == $name)',
+			      jsonb_build_object('nid', ne.node_id, 'name', ap.name,
+			                           'scope', regexp_replace(ne.scope_key, '\[[0-9]+\]', '', 'g')))))`
 
 // runClaimSQL is ADR-0023 § 4's claim statement, mirrored: FOR UPDATE SKIP
 // LOCKED over queued attempts whose run is 'running', gated on worker

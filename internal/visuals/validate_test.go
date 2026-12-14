@@ -209,12 +209,12 @@ func TestParseRawBad(t *testing.T) {
 		{
 			name: "duplicate top-level key",
 			src:  `{"schema":"visual-doc/v1","lens":"graph","title":"A","title":"B","graph":{"kind":"flow","nodes":[]}}`,
-			path: "/title", msg: `duplicate object key "title"`,
+			path: "/title", msg: "duplicate object key",
 		},
 		{
 			name: "duplicate key in a node",
 			src:  `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","nodes":[{"id":"a","id":"b","label":"A","state":"existing"}]}}`,
-			path: "/graph/nodes/0/id", msg: `duplicate object key "id"`,
+			path: "/graph/nodes/0/id", msg: "duplicate object key",
 		},
 		{
 			name: "lone surrogate in title",
@@ -227,7 +227,7 @@ func TestParseRawBad(t *testing.T) {
 			path: "/graph/nodes/0/note", msg: "U+FFFD",
 		},
 		{
-			name: "unknown field name is truncated in the message",
+			name: "unknown field name is never echoed in the message",
 			src:  `{"schema":"visual-doc/v1","lens":"graph","title":"T","` + longName + `":1,"graph":{"kind":"flow","nodes":[]}}`,
 			path: "/" + longName, msg: "unknown field",
 		},
@@ -272,12 +272,14 @@ func TestParseRawBad(t *testing.T) {
 			if !strings.Contains(problems[0].Message, tc.msg) {
 				t.Errorf("message = %q, want it to contain %q", problems[0].Message, tc.msg)
 			}
-			if tc.name == "unknown field name is truncated in the message" {
+			if tc.name == "unknown field name is never echoed in the message" {
+				// The pointer carries the whole name (that is what locates the
+				// member); the message carries none of it, so its length says so.
 				if strings.Contains(problems[0].Message, longName) {
-					t.Errorf("message echoes the whole %d-rune field name: %q", len(longName), problems[0].Message)
+					t.Errorf("message echoes the %d-rune field name: %q", len(longName), problems[0].Message)
 				}
 				if n := utf8.RuneCountInString(problems[0].Message); n > 120 {
-					t.Errorf("message is %d runes, want it bounded near the 64-rune name cap", n)
+					t.Errorf("message is %d runes, want a rule short enough to log", n)
 				}
 			}
 		})
@@ -348,7 +350,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "unknown top-level field",
 			mut:  func(_ *testing.T, d map[string]any) { d["colour"] = "red" },
-			path: "/colour", msg: `unknown field "colour"`,
+			path: "/colour", msg: "unknown field",
 		},
 		{
 			name: "summary empty",
@@ -400,7 +402,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "graph unknown field",
 			mut:  func(_ *testing.T, d map[string]any) { graph(d)["layout"] = "dagre" },
-			path: "/graph/layout", msg: `unknown field "layout"`,
+			path: "/graph/layout", msg: "unknown field",
 		},
 		{
 			name: "groups not an array",
@@ -440,7 +442,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "group unknown field",
 			mut:  func(_ *testing.T, d map[string]any) { groups(d)[0]["colour"] = "red" },
-			path: "/graph/groups/0/colour", msg: `unknown field "colour"`,
+			path: "/graph/groups/0/colour", msg: "unknown field",
 		},
 		{
 			name: "group label missing",
@@ -477,7 +479,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "node unknown field",
 			mut:  func(_ *testing.T, d map[string]any) { nodes(d)[0]["colour"] = "blue" },
-			path: "/graph/nodes/0/colour", msg: `unknown field "colour"`,
+			path: "/graph/nodes/0/colour", msg: "unknown field",
 		},
 		{
 			name: "node id missing",
@@ -561,7 +563,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "ref unknown field",
 			mut:  func(_ *testing.T, d map[string]any) { refs(nodes(d)[0])[0]["url"] = "https://x" },
-			path: "/graph/nodes/0/refs/0/url", msg: `unknown field "url"`,
+			path: "/graph/nodes/0/refs/0/url", msg: "unknown field",
 		},
 		{
 			name: "ref missing path",
@@ -611,7 +613,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "edge unknown field",
 			mut:  func(_ *testing.T, d map[string]any) { edges(d)[0]["dashed"] = true },
-			path: "/graph/edges/0/dashed", msg: `unknown field "dashed"`,
+			path: "/graph/edges/0/dashed", msg: "unknown field",
 		},
 		{
 			name: "edge id missing",
@@ -701,7 +703,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "tree unknown field", src: validTreeJSON,
 			mut:  func(_ *testing.T, d map[string]any) { tree(d)["depth"] = 2 },
-			path: "/tree/depth", msg: `unknown field "depth"`,
+			path: "/tree/depth", msg: "unknown field",
 		},
 		{
 			name: "entries missing", src: validTreeJSON,
@@ -727,7 +729,7 @@ func TestParseBadDocuments(t *testing.T) {
 		{
 			name: "entry unknown field", src: validTreeJSON,
 			mut:  func(_ *testing.T, d map[string]any) { entries(d)[0]["mode"] = "0644" },
-			path: "/tree/entries/0/mode", msg: `unknown field "mode"`,
+			path: "/tree/entries/0/mode", msg: "unknown field",
 		},
 		{
 			name: "entry path missing", src: validTreeJSON,
@@ -885,6 +887,103 @@ func TestParseBadJSON(t *testing.T) {
 
 // TestParseProblemsAreSortedAndCapped feeds a document that breaks the same
 // rule many times and checks the report contract: pointer order, at most 50.
+// TestParseMessagesNeverQuoteInput is ADR-0097 § 2's rule on the validator's own
+// side: a refusal names the rule and the pointer, never the text at them, so the
+// answer a route forwards cannot carry a caller's document (or a credential it
+// hid behind an escape) back to it.
+func TestParseMessagesNeverQuoteInput(t *testing.T) {
+	canary := "CANARY-never-quoted-0123456789"
+	cases := []struct {
+		name string
+		src  string
+		want string // the rule the report must name
+	}{
+		{
+			name: "duplicate node id",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","nodes":[` +
+				`{"id":"` + canary + `","label":"A","state":"existing"},` +
+				`{"id":"` + canary + `","label":"B","state":"existing"}]}}`,
+			want: "duplicate node id",
+		},
+		{
+			name: "duplicate group id",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","groups":[` +
+				`{"id":"` + canary + `","label":"G"},{"id":"` + canary + `","label":"H"}],` +
+				`"nodes":[{"id":"a","label":"A","state":"existing"}]}}`,
+			want: "duplicate group id",
+		},
+		{
+			name: "duplicate edge id",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","nodes":[` +
+				`{"id":"a","label":"A","state":"existing"},{"id":"b","label":"B","state":"existing"}],` +
+				`"edges":[{"id":"` + canary + `","from":"a","to":"b","state":"proposed"},` +
+				`{"id":"` + canary + `","from":"b","to":"a","state":"proposed"}]}}`,
+			want: "duplicate edge id",
+		},
+		{
+			name: "duplicate tree path",
+			src: `{"schema":"visual-doc/v1","lens":"tree","title":"T","tree":{"root":"r","entries":[` +
+				`{"path":"` + canary + `","type":"file","state":"added"},` +
+				`{"path":"` + canary + `","type":"file","state":"modified"}]}}`,
+			want: "duplicate path",
+		},
+		{
+			name: "unknown field name",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","` + canary + `":1,` +
+				`"graph":{"kind":"flow","nodes":[]}}`,
+			want: "unknown field",
+		},
+		{
+			name: "duplicate object key name",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","nodes":[` +
+				`{"id":"a","label":"A","state":"existing","` + canary + `":1,"` + canary + `":2}]}}`,
+			want: "duplicate object key",
+		},
+		{
+			name: "a label that breaks a rule",
+			src: `{"schema":"visual-doc/v1","lens":"graph","title":"T","graph":{"kind":"flow","nodes":[` +
+				`{"id":"a","label":"` + strings.Repeat("x", 200) + `","state":"existing"}]}}`,
+			want: "must be at most 80 characters",
+		},
+		{
+			name: "bytes that are not JSON at all",
+			src:  `{"schema":"` + canary,
+			want: "invalid JSON",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, problems := Parse([]byte(tc.src))
+			if doc != nil {
+				t.Fatal("document accepted, want refused")
+			}
+			if len(problems) == 0 {
+				t.Fatal("no problems reported")
+			}
+			hit := false
+			for _, p := range problems {
+				if !strings.Contains(p.Message, tc.want) {
+					continue
+				}
+				hit = true
+				if strings.Contains(p.Message, canary) {
+					t.Errorf("message %q quotes the input at %q", p.Message, p.Path)
+				}
+			}
+			if !hit {
+				t.Errorf("problems = %+v, want one naming %q", problems, tc.want)
+			}
+			// The whole report is what a route forwards: no message may carry the
+			// canary, whatever pointer it names.
+			for _, p := range problems {
+				if strings.Contains(p.Message, canary) {
+					t.Errorf("message %q at %q carries document text", p.Message, p.Path)
+				}
+			}
+		})
+	}
+}
+
 func TestParseProblemsAreSortedAndCapped(t *testing.T) {
 	mut := func(_ *testing.T, d map[string]any) {
 		g := graph(d)

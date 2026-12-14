@@ -18,12 +18,20 @@
  * the prompt (48px above the greeting, 18px between the greeting and the
  * prompt box; side padding 36 / phone 16, bottom 48 / phone 36), then a
  * max-1100 grid of `1fr 320px` with a 44 gap, one column below 900.
+ *
+ * The first block of the right column is the local profile's agent card
+ * (ADR-0096 L-D5), and it is the only thing here that is not a team fact: it
+ * mounts when `/auth/providers` said `local: true`, because on a
+ * `communication local` server "which agents does this machine have" is the
+ * first question a person arrives with, and that server is the only one that
+ * can answer it. On a team deployment the read is not made and nothing is drawn.
  */
 import { HomePrompt } from "../components/home/HomePrompt";
 import { SinceYouLeft } from "../components/home/SinceYouLeft";
 import { NeedsYouCards } from "../components/home/NeedsYouCards";
 import { RunningList } from "../components/home/RunningList";
 import { FactoryHealth } from "../components/home/FactoryHealth";
+import { AgentsCard, useIsLocalProfile } from "../components/local/AgentsCard";
 import { useBoardRuns } from "../api/board";
 import { useHomeApprovals, useHomeLiveUpdates } from "../api/home";
 import { problemOf } from "../api/client";
@@ -45,6 +53,7 @@ export function greetingLine(now: Date, displayName: string | undefined | null):
 
 export default function Home() {
   const me = useMe();
+  const local = useIsLocalProfile();
   const runs = useBoardRuns({});
   const approvals = useHomeApprovals();
   const brief = useCatchUpBrief("unseen");
@@ -77,6 +86,7 @@ export default function Home() {
       <div className="mx-auto mt-[40px] grid w-full max-w-[1100px] grid-cols-1 gap-x-[44px] gap-y-[28px] min-[900px]:grid-cols-[minmax(0,1fr)_320px]">
         <SinceYouLeft />
         <div className="flex min-w-0 flex-col gap-[28px]">
+          {local ? <AgentsCard /> : null}
           {approvalsMissing ? (
             <p
               className="border border-st-waiting-strong bg-st-waiting-pale-body px-3 py-2 font-mono text-[11px] text-st-waiting-pale-fg"

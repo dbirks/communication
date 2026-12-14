@@ -26,6 +26,7 @@ import { useConversation, useProject, useRepositories, useWorkspaces } from "../
 import { useCreateRun, useProjectRuns } from "../../api/runs";
 import { interruptedCopy, runLinkOf } from "../../api/transcript";
 import { useIssueTriggers } from "../../api/useIssueTriggers";
+import { useConversationVisuals, visualRows } from "../../lib/visuals";
 import { shortId } from "../../lib/format";
 import { routes } from "../../lib/routes";
 import { FormError, ProblemBanner, Spinner } from "../Feedback";
@@ -43,6 +44,7 @@ import { TurnSandboxPanel } from "../Sandbox";
 import { WorkspaceWidget } from "../Workspaces";
 import HandToWorkflowDialog from "../threads/HandToWorkflowDialog";
 import { ThreadArtifacts } from "../threads/ThreadArtifacts";
+import { ThreadVisuals } from "../threads/ThreadVisuals";
 import { ChatComposer } from "./ChatComposer";
 import { DRAFT_PR_PROMPT } from "./draftPr";
 import { sandboxVerdictRecorded } from "./sandboxVerdict";
@@ -83,8 +85,20 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
 
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [detailsSection, setDetailsSection] = useState<"details" | "artifacts">("details");
+  const [detailsSection, setDetailsSection] = useState<"details" | "artifacts" | "shows">(
+    "details",
+  );
   const artifactsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const showsAnchorRef = useRef<HTMLDivElement | null>(null);
+  // ADR-0097 § 2's rail: the header only offers "Shows" once the thread has
+  // actually drawn something, so this read answers `hasShows`. Nothing about it
+  // polls — § 4 rules a background refresh out — and the journal is what keeps it
+  // true: `visual.created` / `visual.revised` are in the conversation stream's
+  // vocabulary (`api/events.ts`), and `useConversationSession` turns each one into
+  // `invalidateConversationVisuals`, which dirties this read and the open
+  // document's body while leaving the transcript's reads alone.
+  const visualsRead = useConversationVisuals(conversationId);
+  const hasShows = visualRows(visualsRead.data).length > 0;
   const [startedRunIds, setStartedRunIds] = useState<string[]>([]);
   // A run started from this chat (the suggestion's Run it or the hand-off
   // dialog) appends its card at the end of the transcript: bring the end into
@@ -114,8 +128,12 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
   }, [conversationId]);
 
   useEffect(() => {
-    if (detailsOpen && detailsSection === "artifacts") {
+    if (!detailsOpen) return;
+    if (detailsSection === "artifacts") {
       artifactsAnchorRef.current?.scrollIntoView?.({ block: "start" });
+    }
+    if (detailsSection === "shows") {
+      showsAnchorRef.current?.scrollIntoView?.({ block: "start" });
     }
   }, [detailsOpen, detailsSection]);
 
@@ -386,6 +404,17 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
           setDetailsSection("artifacts");
           setDetailsOpen(true);
         }}
+        // A menu entry for a thread with nothing drawn would open a heading over
+        // an empty rail, so it rides the same fact the section itself rides (§ 2:
+        // an empty thread is `visuals: []`).
+        onOpenShows={
+          hasShows
+            ? () => {
+                setDetailsSection("shows");
+                setDetailsOpen(true);
+              }
+            : undefined
+        }
       />
 
       {(data.pending_permissions ?? []).some((p) => p.status === "pending") ? (
@@ -532,6 +561,12 @@ export function ChatThread({ conversationId, scope, showBack = false }: ChatThre
               See {project.data?.name ?? "project"}&apos;s artifacts →
             </Link>
           </div>
+
+          {/* ADR-0097 § 4's "Shows": the visual documents this conversation
+              published, beside the artifacts they were drawn from. The component
+              hides itself when the thread has none, so a chat with no visuals is
+              the same sheet it was before the feature existed. */}
+          <ThreadVisuals conversationId={conversationId} anchorRef={showsAnchorRef} />
 
           <div className="space-y-2">
             <h3 className="font-mono text-[10.5px] font-semibold uppercase tracking-[.06em] text-muted">

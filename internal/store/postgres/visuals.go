@@ -41,11 +41,19 @@ import (
 //     form the column and every later read agree on. The bytes stored are the
 //     canonical, redacted bytes.
 //   - The body is redacted before it is stored and re-parsed after. The store
-//     does not build a redactor — it is handed the same `Materialized.Redact`
-//     function the transcript sink uses for every journalled string
-//     (internal/worker/seams.go:33-48, built by redactionHook at
-//     internal/store/postgres/unit_secrets.go:570,757) — so a diagram cannot
-//     smuggle a secret the publishing turn legitimately holds. Redaction can
+//     does not build a redactor and does not decide what is in scope: the caller
+//     hands it a `func(string) (string, int)` built the same way the transcript
+//     sink's is (redactionHook at
+//     internal/store/postgres/unit_secrets.go:570,757, the same needle rule that
+//     covers a whole value, its lines and a `KEY=value` right-hand side). For the
+//     agent's writes that hook comes from ConversationSecretValues
+//     (conversation_secret_values.go): the values this conversation's turns were
+//     actually delivered, read from `secret_materializations` and re-resolved
+//     through the keyring — because the request, not the process, names whose
+//     secrets are in play. A nil hook means that ledger said this conversation
+//     holds no values, and the count stored is 0 rather than a guess. So a
+//     diagram cannot smuggle a secret the publishing conversation legitimately
+//     holds. Redaction can
 //     break a body, never fix one, which is why `visuals.Parse` runs on the
 //     redacted bytes and a refusal writes nothing. Because `[REDACTED]` is
 //     longer than most secrets, the 256 KiB cap is re-checked on the final
@@ -102,6 +110,14 @@ var ErrVisualCarriesToken = errors.New("visual: body carries an API token")
 // has not passed. It is one expression so the two write paths cannot drift.
 const visLiveLease = `t.status IN ('leased', 'running') AND t.lease_expires_at > now()`
 
+// ErrVisualLensMismatch is a revise whose body declares the other lens: a
+// document keeps its lens (ADR-0097 § 2), so a graph is never redrawn as a tree by
+// an append. It is a refusal of the caller's body, not of the server, so it is a
+// sentinel of its own rather than an unclassified error a route can only answer
+// 500 — and never a 409, which would tell the agent to rebase onto a head that has
+// not moved.
+var ErrVisualLensMismatch = errors.New("visual: a document keeps its lens")
+
 // ErrVisualBadID is what a read answers for an id that is not an id at all.
 // The package's existing ErrNotFound is deliberately *not* reused for it:
 // "you asked me for a malformed thing" is a 400-shaped fact about the request,
@@ -131,6 +147,16 @@ type VisualRevision struct {
 	TurnID     string
 	Stale      bool
 	CreatedAt  time.Time
+}
+
+// VisualRevisionSummary is one revision without its body: the number, the cached
+// staleness answer and the instant it landed. It is what the body read's revision
+// list is drawn from — a switcher needs the history of a document, and reading
+// every body to produce it would make one round trip out of the whole list.
+type VisualRevisionSummary struct {
+	Revision  int
+	Stale     bool
+	CreatedAt time.Time
 }
 
 // PublishVisual creates a document with revision 1. It returns the head row
@@ -232,7 +258,15 @@ func (s *VisualStore) PublishVisual(ctx context.Context, projectID, conversation
 // ReviseVisual appends revision base+1 to documentID, published by turnID. It
 // returns the head row (whose HeadRevision is base+1) and the redaction count;
 // the returned error is ErrVisualConflict, with the current head row, when the
-// caller's base is stale.
+// caller's base is stale, and ErrVisualLensMismatch when the body declares the
+// other lens.
+//
+// projectID and conversationID are the grant the caller arrived with, and they sit
+// in the WHERE of the statement that locks the document row: a document of another
+// project, or of another conversation in this one, is the same miss as an unknown
+// id. That is ADR-0097 Security read literally — the scope is checked against the
+// row's own columns in the statement that reads it, so a caller cannot be talked
+// into holding another tenant's row lock, or its bytes.
 //
 // The compare-and-swap is the document row lock: head_revision is read under
 // it, the insert and the bump happen under it, and a head that moved since the
@@ -245,17 +279,20 @@ func (s *VisualStore) PublishVisual(ctx context.Context, projectID, conversation
 // a tree, and a reader animating between revisions of a different lens would be
 // shown a different question. The turn must be a turn of the document's own
 // conversation: an agent may only revise what its own chat can see.
-func (s *VisualStore) ReviseVisual(ctx context.Context, documentID string, base int, turnID string, body []byte, redact func(string) (string, int)) (VisualDoc, int, error) {
+func (s *VisualStore) ReviseVisual(ctx context.Context, projectID, conversationID, documentID string,
+	base int, turnID string, body []byte, redact func(string) (string, int)) (VisualDoc, int, error) {
 	if s == nil || s.Pool == nil {
 		return VisualDoc{}, 0, errors.New("postgres: visual store has no pool")
 	}
-	if !prjValidUUID(documentID) || !prjValidUUID(turnID) {
-		return VisualDoc{}, 0, errors.New("postgres: revise visual needs a document and a turn")
+	if !prjValidUUID(documentID) || !prjValidUUID(turnID) ||
+		!prjValidUUID(projectID) || !prjValidUUID(conversationID) {
+		return VisualDoc{}, 0, errors.New("postgres: revise visual needs a project, a conversation, a document and a turn")
 	}
 	if base < 1 {
 		return VisualDoc{}, 0, fmt.Errorf("postgres: revise visual from base %d: the first base is 1", base)
 	}
 	documentID, turnID = prjCleanUUID(documentID), prjCleanUUID(turnID)
+	projectID, conversationID = prjCleanUUID(projectID), prjCleanUUID(conversationID)
 	parsed, stored, redactions, err := visPrepare(body, redact)
 	if err != nil {
 		return VisualDoc{}, 0, err
@@ -296,20 +333,26 @@ func (s *VisualStore) ReviseVisual(ctx context.Context, documentID string, base 
 		       d.head_revision, d.created_at, d.updated_at, p.organization_id::text
 		FROM visual_documents d
 		JOIN projects p ON p.id = d.project_id
-		WHERE d.id = $1::uuid
-		FOR UPDATE OF d`, documentID).
+		WHERE d.id = $1::uuid AND d.project_id = $2::uuid AND d.conversation_id = $3::uuid
+		FOR UPDATE OF d`, documentID, projectID, conversationID).
 		Scan(&out.ProjectID, &out.ConversationID, &out.Title, &out.Lens,
 			&out.HeadRevision, &out.CreatedAt, &out.UpdatedAt, &org)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return VisualDoc{}, 0, fmt.Errorf("postgres: revise unknown visual document: %w", ErrNotFound)
+		// One miss for "no such document", "not your project" and "not your
+		// conversation": the row was never read, so the answer cannot tell the
+		// three apart and does not try to.
+		return VisualDoc{}, 0, fmt.Errorf("postgres: revise unknown or out-of-scope visual document: %w", ErrNotFound)
 	}
 	if err != nil {
 		return VisualDoc{}, 0, fmt.Errorf("postgres: lock visual document: %w", err)
 	}
 	out.ID = documentID
 	if out.ConversationID != turnConv {
-		// An agent may only revise what its own chat can see; the token's
-		// conversation and the document's must be one row.
+		// Both the document and the turn are pinned to the conversation the caller
+		// named, so this fires only when those two disagree with each other: a
+		// store call that named a document of one chat and a turn of another.
+		// Nothing was written, and the answer is the same miss an out-of-scope
+		// document gets.
 		return VisualDoc{}, 0, fmt.Errorf(
 			"postgres: revise visual %s on a turn of another conversation: %w", out.ID, ErrNotFound)
 	}
@@ -321,11 +364,10 @@ func (s *VisualStore) ReviseVisual(ctx context.Context, documentID string, base 
 	}
 	if parsed.Lens != out.Lens {
 		// The document it was refused against comes back for the same reason
-		// the CAS loser's does: the route answers with the head the agent must
-		// rebase on, not with a hole.
-		return out, 0, fmt.Errorf(
-			"postgres: revise visual %s from lens %q to %q: a document keeps its lens",
-			out.ID, out.Lens, parsed.Lens)
+		// the CAS loser's does: the route answers with what the document is, not
+		// with a hole.
+		return out, 0, fmt.Errorf("%w: document %s is %q and the body is %q",
+			ErrVisualLensMismatch, out.ID, out.Lens, parsed.Lens)
 	}
 
 	next := base + 1
@@ -419,6 +461,14 @@ func (s *VisualStore) GetVisual(ctx context.Context, projectID, documentID strin
 	return doc, rev, nil
 }
 
+// visListLimit is how many documents one list read can return, and it is the
+// number api/openapi.yaml states as VisualList's `maxItems`. A store that returned
+// the 201st row would answer a body that violates the schema it is served under,
+// so the cap lives in the statement, not in the caller's discipline; the order is
+// by recency, so what a very long conversation loses is its oldest documents,
+// which is the half a "Shows" rail does not draw first anyway.
+const visListLimit = 200
+
 // ListVisuals reads one project's documents of one conversation, most recently
 // active first — the order of the chat's "Shows" rail, where what the agent drew
 // last is what a reader wants at the top. A malformed id answers ErrVisualBadID
@@ -436,7 +486,8 @@ func (s *VisualStore) ListVisuals(ctx context.Context, projectID, conversationID
 		       head_revision, created_at, updated_at
 		FROM visual_documents
 		WHERE conversation_id = $1::uuid AND project_id = $2::uuid
-		ORDER BY updated_at DESC, id`, conversationID, projectID)
+		ORDER BY updated_at DESC, id
+		LIMIT $3`, conversationID, projectID, visListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list visuals: %w", err)
 	}
@@ -456,8 +507,64 @@ func (s *VisualStore) ListVisuals(ctx context.Context, projectID, conversationID
 	return out, nil
 }
 
+// ListRevisionSummaries reads one document's history inside projectID, ascending,
+// with no bodies in it: the list ADR-0097 § 2's browser read promises, so a
+// revision switcher does not pay one round trip per revision to discover what the
+// read already knew. An unknown document and a document of another project are the
+// same ErrNotFound they are to every other read here, and the project scope is in
+// the WHERE of the one statement that runs.
+//
+// The list is the whole history, uncapped: `visual_revisions` grows by one row per
+// accepted `revise`, and a document whose history is long enough to matter is a
+// document whose rail already shows the head.
+func (s *VisualStore) ListRevisionSummaries(ctx context.Context, projectID, documentID string) ([]VisualRevisionSummary, error) {
+	if s == nil || s.Pool == nil {
+		return nil, errors.New("postgres: visual store has no pool")
+	}
+	if !prjValidUUID(projectID) || !prjValidUUID(documentID) {
+		return nil, ErrNotFound
+	}
+	projectID, documentID = prjCleanUUID(projectID), prjCleanUUID(documentID)
+	rows, err := s.Pool.Query(ctx, `
+		SELECT r.revision, r.stale, r.created_at
+		FROM visual_revisions r
+		JOIN visual_documents d ON d.id = r.document_id
+		WHERE r.document_id = $1::uuid AND d.project_id = $2::uuid
+		ORDER BY r.revision`, documentID, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list visual revisions: %w", err)
+	}
+	defer rows.Close()
+	var out []VisualRevisionSummary
+	for rows.Next() {
+		var r VisualRevisionSummary
+		if err := rows.Scan(&r.Revision, &r.Stale, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("postgres: scan visual revision list row: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: read visual revision list: %w", err)
+	}
+	if len(out) == 0 {
+		// No history means no document: an id inside no project and an id with no
+		// rows are one answer, and a reader must never be served `revisions: []`
+		// beside a body that exists.
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
 // MarkStale records the staleness answer ADR-0097 § 4 computes on read: a later
-// turn of the same conversation touched a path this revision refs. It is the
+// turn of the same conversation touched a path this revision refs.
+//
+// DEFERRED, and recorded as deferred in ADR-0097 and in the schema's `stale`
+// description: nothing calls this yet. The computation needs a turn's
+// changed-path manifest beside it, and until it lands every read serves the stored
+// flag — false for every row the migration wrote — so ADR-0097 § 4's flip and
+// Verification item 1's proof are open, not observed. The write exists so the flag
+// has exactly one owner when the computation does, and so a reader's answer is
+// never computed twice in two places. It is the
 // only write that touches a revision row, and the only column it touches is
 // the advisory flag — the body stays exactly what the publisher stored. The
 // project scope travels in the statement itself (the document row it joins is

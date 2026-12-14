@@ -410,7 +410,37 @@ func TestMigrateIdempotentAndVersion(t *testing.T) {
 // TestLocalProfileMigration00044DownRefusesFolderRows (which proves the folder
 // refusal, that the refused reset deleted nothing, and that the same Down goes
 // through once the folder row is gone.)
-const migHeadVersion = 44
+// Head bump for 00045 (ADR-0097 § 2, the visuals credential): visuals_tokens —
+// the agent-held bearer token the `visuals` tool service authenticates with, a new
+// kind rather than a narrowing of ADR-0095's, so it is a new table with its own
+// bound. Only the SHA-256 is stored (unique, CHECK length 32); the row is bound to
+// project, conversation and owner exactly as orchestrator_tokens is, plus turn_id
+// (the authority lasts one turn, not one session) and profile_id (the row whose
+// visuals_enabled flag made the mint legal, so switching the flag off has something
+// scoped to revoke). The FK form is 00038's final one, learned from 00041/00042:
+// CASCADE down the ownership chain so a gone tenant leaves no live credential, NO
+// ACTION on the turn and the profile so neither delete silently erases a token — a
+// token is ended by a revoke that leaves its revoked_at, not by housekeeping. Two
+// indexes: a plain one on turn_id for the turn-end revoke, and a partial one on
+// (conversation_id, profile_id, turn_id) over live rows for the conversation- and
+// profile-scoped revokes, the same lesson 00041 taught about a partial index an FK
+// action cannot use. Rollback is
+// TestVisualsTokenMigration00045RoundTrip, and the shape it pins is what
+// internal/store/postgres/visuals_tokens.go enforces in one statement.
+// Head bump for 00046 (ADR-0096 § 2.4, the claim guards' access path):
+// agent_profiles_org_os_user_idx, a PARTIAL index on (organization_id) WHERE
+// permission_mode = 'os_user' — the probe both claim guards issue per candidate
+// row (turns.go's trnClaimSQL and attempts.go's runClaimPredicate), which until
+// now rode 00003's organization_id index and filtered. Partial rather than a
+// (organization_id, permission_mode) pair because a team deployment holds zero
+// os_user rows by construction (guard 1 plus 00044's pair CHECK), so a full
+// index would be an empty index paid for by every profile write. It rides its own
+// file, not 00044, because 00044 is committed AND deployed: a migration that ran
+// is history, not a draft (ADR-0013). Rollback is
+// TestLocalProfileOsUserIndex00046RoundTrip, and dropping it degrades the guards
+// to their pre-00046 probe rather than weakening them — the predicate is the
+// guarantee, the index is only its cost.
+const migHeadVersion = 46
 
 // TestMigration0002EventOrdering proves the gap-safety column exists with the
 // default the reader relies on, rather than merely that goose reported 2.
@@ -655,11 +685,15 @@ func TestMembershipRoleCheckRejectsOwner(t *testing.T) {
 // behaviour, on a database that 00003 was actually applied to.
 
 // migClaimSQL is the claim statement ADR-0016 pins for the execution worker:
-// FOR UPDATE SKIP LOCKED, conversation affinity through the live ACP binding,
+// FOR UPDATE SKIP LOCKED, conversation affinity through the live binding,
 // and a fencing token drawn from the sequence at claim time. It lives here as
 // much to be read as to be exercised — if this shape changes, the ADR and the
 // worker change together. ADR-0095 added the optional conversation-kind
 // filter ($3, empty = every kind) for the worker's orchestrator turn loop.
+// ADR-0096 § 2.4 added the `os_user` claim guard and with it the two joins it
+// needs (the turn's agent profile and the claiming worker's row); the mirror is
+// pinned equal to the store's live statement by
+// TestMigrate0003ClaimQueryPinsTheLiveMirror, so the copy cannot drift.
 const migClaimSQL = `
 	UPDATE conversation_turns t
 	SET status = 'leased',
@@ -670,12 +704,18 @@ const migClaimSQL = `
 		SELECT c.id AS conversation_id, t2.id AS turn_id, $1::uuid AS worker_id
 		FROM conversation_turns t2
 		JOIN conversations c ON c.id = t2.conversation_id
+		LEFT JOIN agent_profiles ap
+		       ON ap.id = COALESCE(t2.agent_profile_id, c.agent_profile_id)
+		JOIN workers wr ON wr.id = $1::uuid
 		LEFT JOIN acp_session_bindings b
 		       ON b.conversation_id = c.id AND b.status = 'connected'
 		WHERE t2.status = 'queued'
 		  AND c.status <> 'archived'
+		  AND ap.id IS NOT NULL
 		  AND (b.worker_id IS NULL OR b.worker_id = $1::uuid)
 		  AND ($3::text = '' OR c.kind = $3::text)
+		  AND NOT (COALESCE(t2.permission_override, ap.permission_mode, 'ask') = 'os_user'
+		           AND NOT wr.local_profile)
 		ORDER BY t2.created_at, t2.id
 		FOR UPDATE OF t2 SKIP LOCKED
 		LIMIT 1

@@ -65,6 +65,15 @@ export const M2_EVENT_TYPES = [
   "conversation.environment.failed",
   "agent.session.connected",
   "agent.session.disconnected",
+  // ADR-0097 § 3: the two frames that keep the chat's SHOWS rail honest. They
+  // join the list the browser sends because an `EventSource` delivers a typed
+  // frame only to a stream that asked for it — the same trap that hid the
+  // environment card and the agent-switch divider — and because the alternatives
+  // are a second socket per open chat or the background refresh § 4 forbids.
+  // `lib/visuals.ts` owns what they invalidate; the guard that they stay here is
+  // in `lib/visuals.test.tsx`.
+  "visual.created",
+  "visual.revised",
 ] as const;
 
 export type ProjectEventType = (typeof M1_EVENT_TYPES)[number];

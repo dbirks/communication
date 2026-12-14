@@ -1,11 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
-import { apiFetch } from "../api/client";
-import type { components } from "../api/schema";
 import { ButtonLink } from "../components/ds/Button";
 import { Mark } from "../components/ds/Mark";
-
-type LoginProvider = components["schemas"]["LoginProvider"];
+import { useAuthProviders } from "../lib/authProviders";
 
 /**
  * Server rule (`GET /auth/login` in api/openapi.yaml): `return_to` must be a
@@ -25,43 +21,6 @@ export function loginHref(returnTo: string, providerId?: string): string {
   const params = new URLSearchParams({ return_to: returnTo });
   if (providerId) params.set("provider", providerId);
   return `/auth/login?${params.toString()}`;
-}
-
-/**
- * What `GET /auth/providers` answers normalised to one shape: the buttons to
- * draw, and whether this is a `communication local` server with no OIDC at all.
- */
-interface ProviderList {
-  items: LoginProvider[];
-  local: boolean;
-}
-
-/**
- * `GET /auth/providers` is public and answers before anyone is signed in. It is
- * read once and kept: the list changes only when the deployment restarts, and a
- * refetch that fails mid-session must not redraw the buttons a person is about
- * to click.
- *
- * A team server answers a bare JSON array of `LoginProvider` (ADR-0083). A
- * local server (ADR-0096 / L-D4) has no identity provider to list and answers
- * the object `{"providers":[],"local":true}` instead; sign-in there happens only
- * through the one-use link `communication local` prints, so the array form
- * means "team" and `local: true` means "no button can work here".
- */
-function useLoginProviders() {
-  return useQuery<ProviderList>({
-    queryKey: ["auth", "providers"],
-    queryFn: async () => {
-      const body = await apiFetch<
-        LoginProvider[] | { providers?: LoginProvider[]; local?: boolean }
-      >("/auth/providers");
-      if (Array.isArray(body)) return { items: body, local: false };
-      const items = Array.isArray(body?.providers) ? body.providers : [];
-      return { items, local: body?.local === true };
-    },
-    retry: false,
-    staleTime: 600_000,
-  });
 }
 
 /**
@@ -112,7 +71,11 @@ function LocalBody() {
 export default function Login() {
   const [params] = useSearchParams();
   const returnTo = safeReturnTo(params.get("return_to"));
-  const providers = useLoginProviders();
+  // The providers read is one shared definition (`ui/src/lib/authProviders.ts`),
+  // cached under one key with the local first-run card: public, answered before
+  // anyone is signed in, and changed only when the deployment restarts — so the
+  // two screens that ask it never hold two answers to one question.
+  const providers = useAuthProviders();
   const items = providers.data?.items ?? [];
   const local = providers.data?.local === true;
 

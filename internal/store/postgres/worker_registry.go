@@ -44,6 +44,10 @@ type Worker struct {
 	// LivenessWindow is the staleness bound this read applied, echoed so the
 	// API can render "no heartbeat for X" without recomputing it.
 	LivenessWindow time.Duration
+	// LocalProfile is the row's own statement of ADR-0096 § 2.4's fact, read
+	// from workers.local_profile — never inferred from the sandbox columns,
+	// which a team lab may legitimately share with the local profile.
+	LocalProfile bool
 }
 
 // WorkerRegistry is the workers-table face of the store: it implements the
@@ -63,6 +67,20 @@ type WorkerRegistry struct {
 	// bumped by the claim transaction and released only by the attempt's
 	// terminal write, the same transaction that lands it (§ 4 step 1).
 	Capacity int
+
+	// LocalProfile is ADR-0096 § 2.4's deployment fact as THIS worker process
+	// states it: true only for the one worker `communication local` started
+	// inside its own process. It arrives as a Go value from `runLocal` — never
+	// from an environment variable — because a team operator must not be able
+	// to turn a shared runner into the machine's own `os_user` runner by
+	// exporting a name.
+	//
+	// Register writes it and UpdateSandboxState refreshes it, so the Runners
+	// listing and the turn-claim predicate (`trnClaimSQL`) read one column and
+	// cannot disagree. `false` widens nothing: the profile-write guard (guard 1)
+	// still refuses an `os_user` row on a non-local deployment, and the claim
+	// guard is what stops a shared worker leasing one that exists.
+	LocalProfile bool
 }
 
 // regValidateCapacity refuses an out-of-range capacity before Postgres does,
@@ -75,8 +93,11 @@ func regValidateCapacity(c int) error {
 }
 
 // regWorkerColumns is the workers projection returned by every read.
+// local_profile rides it because the read side is how the fleet view learns
+// which runner is the installation's own — the same column the claim predicate
+// reads (ADR-0096 § 2.4).
 const regWorkerColumns = `id::text, name, hostname, version, status,
-	started_at, last_heartbeat_at`
+	started_at, last_heartbeat_at, local_profile`
 
 // Register upserts the worker row keyed by name, so a restart keeps the same
 // identity (and the history hanging off it) while refreshing hostname,
@@ -88,7 +109,14 @@ const regWorkerColumns = `id::text, name, hostname, version, status,
 // loop), the upsert also writes workers.capacity and zeroes active_attempts:
 // a fresh process holds no attempts, and the leases a dead process left are
 // still fenced — a re-register does not revive their tokens. A zero Capacity
-// (every M2 caller) writes the statement verbatim unchanged.
+// (every M2 caller) writes no capacity columns.
+//
+// Both statements write workers.local_profile from the caller's Go-side fact,
+// true OR false, and the ON CONFLICT arm updates it too: the row must say what
+// this process is, so a name last held by the local worker and re-registered by
+// a team `communication worker` clears the stale true rather than inheriting
+// someone else's identity. The local fact is not a capacity claim, which is why
+// it rides the zero-Capacity statement as well.
 func (r *WorkerRegistry) Register(ctx context.Context, name, hostname, version string) (string, error) {
 	if r == nil || r.Pool == nil {
 		return "", errors.New("postgres: worker registry has no pool")
@@ -106,8 +134,9 @@ func (r *WorkerRegistry) Register(ctx context.Context, name, hostname, version s
 	var err error
 	if r.Capacity > 0 {
 		err = r.Pool.QueryRow(ctx, `
-			INSERT INTO workers (name, hostname, version, started_at, last_heartbeat_at, status, capacity)
-			VALUES ($1, $2, $3, now(), now(), '`+WorkerStatusOnline+`', $4)
+			INSERT INTO workers (name, hostname, version, started_at, last_heartbeat_at, status,
+			                   capacity, local_profile)
+			VALUES ($1, $2, $3, now(), now(), '`+WorkerStatusOnline+`', $4, $5)
 			ON CONFLICT (name) DO UPDATE SET
 				hostname          = EXCLUDED.hostname,
 				version           = EXCLUDED.version,
@@ -115,19 +144,22 @@ func (r *WorkerRegistry) Register(ctx context.Context, name, hostname, version s
 				last_heartbeat_at = now(),
 				status            = '`+WorkerStatusOnline+`',
 				capacity          = EXCLUDED.capacity,
+				local_profile     = EXCLUDED.local_profile,
 				active_attempts   = 0
-			RETURNING id::text`, name, hostname, version, r.Capacity).Scan(&id)
+			RETURNING id::text`, name, hostname, version, r.Capacity, r.LocalProfile).Scan(&id)
 	} else {
 		err = r.Pool.QueryRow(ctx, `
-			INSERT INTO workers (name, hostname, version, started_at, last_heartbeat_at, status)
-			VALUES ($1, $2, $3, now(), now(), '`+WorkerStatusOnline+`')
+			INSERT INTO workers (name, hostname, version, started_at, last_heartbeat_at, status,
+			                   local_profile)
+			VALUES ($1, $2, $3, now(), now(), '`+WorkerStatusOnline+`', $4)
 			ON CONFLICT (name) DO UPDATE SET
 				hostname          = EXCLUDED.hostname,
 				version           = EXCLUDED.version,
 				started_at        = now(),
 				last_heartbeat_at = now(),
-				status            = '`+WorkerStatusOnline+`'
-			RETURNING id::text`, name, hostname, version).Scan(&id)
+				status            = '`+WorkerStatusOnline+`',
+				local_profile     = EXCLUDED.local_profile
+			RETURNING id::text`, name, hostname, version, r.LocalProfile).Scan(&id)
 	}
 	if err != nil {
 		return "", fmt.Errorf("postgres: register worker %q: %w", name, err)
@@ -249,7 +281,7 @@ func (r *WorkerRegistry) ListWorkersWithLiveness(ctx context.Context, heartbeatI
 	for rows.Next() {
 		var w Worker
 		if err := rows.Scan(&w.ID, &w.Name, &w.Hostname, &w.Version, &w.DBStatus,
-			&w.StartedAt, &w.LastHeartbeatAt, &w.Status); err != nil {
+			&w.StartedAt, &w.LastHeartbeatAt, &w.LocalProfile, &w.Status); err != nil {
 			return nil, fmt.Errorf("postgres: scan worker: %w", err)
 		}
 		w.LivenessWindow = window

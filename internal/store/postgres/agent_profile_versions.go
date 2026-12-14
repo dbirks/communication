@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/dbirks/communication/internal/api"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -94,7 +95,9 @@ type AgentProfileWrite struct {
 	// so it needs the fact too: a frozen snapshot naming os_user is a snapshot
 	// only a local deployment may land, and restoring it anywhere else is the
 	// same permission_mode_invalid refusal as writing it. The team restore path
-	// passes false; the local wiring (B2) passes true.
+	// passes false; the local deployment passes true through the same seam the
+	// create uses (api/server.go's LocalProfileStore, whose
+	// RestoreAgentProfileVersion arms this field and nothing else).
 	Local bool
 }
 
@@ -299,7 +302,30 @@ func (s *CnvStore) GetAgentProfileVersion(ctx context.Context, c Caller, profile
 // it under the token the profile row currently holds, and CommitAgentProfileWrite
 // refuses with ErrProfileVersionConflict when a concurrent write moved the token
 // in between — the client then re-reads the history instead of retrying blind.
+//
+// Because a restore WRITES the launch descriptor, it moves the permission axis,
+// so it is ADR-0096 § 2.4's guard-1 subject exactly as a create is: this method
+// is the TEAM restore, and a frozen snapshot naming `os_user` refuses it with
+// permission_mode_invalid. A local deployment restores through
+// RestoreAgentProfileVersionLocal with the fact true — armed by the same
+// deployment seam that arms a create (internal/api/server.go's
+// LocalProfileStore), which is what lets a local profile's own history come
+// back without letting any other deployment land it.
 func (s *CnvStore) RestoreAgentProfileVersion(ctx context.Context, c Caller, profileID string, version int) (CnvProfile, int, error) {
+	return s.restoreAgentProfileVersion(ctx, c, profileID, version, false)
+}
+
+// RestoreAgentProfileVersionLocal is the restore with ADR-0096 § 2.4's
+// deployment fact in hand. `local` false is byte-identical to
+// RestoreAgentProfileVersion; true admits a snapshot naming `os_user`, and the
+// mode's OWN pair rule still applies — a profile row whose enforcement axis
+// says `required` refuses the mode however the deployment answers, because the
+// contradiction is the row's, not the deployment's.
+func (s *CnvStore) RestoreAgentProfileVersionLocal(ctx context.Context, c Caller, profileID string, version int, local bool) (CnvProfile, int, error) {
+	return s.restoreAgentProfileVersion(ctx, c, profileID, version, local)
+}
+
+func (s *CnvStore) restoreAgentProfileVersion(ctx context.Context, c Caller, profileID string, version int, local bool) (CnvProfile, int, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvProfile{}, 0, err
 	}
@@ -339,12 +365,36 @@ func (s *CnvStore) RestoreAgentProfileVersion(ctx context.Context, c Caller, pro
 		ExpectedVersion: &current.Version,
 		CreatedBy:       c.UserID,
 		Note:            nil,
-		// Local stays false: this is the team restore path, and a frozen
-		// snapshot naming os_user therefore refuses here (ADR-0096 § 2.4).
-		// The local wiring is L2-B2's.
+		// The deployment fact this write needs, from the caller (ADR-0096 § 2.4).
+		// False is the team restore, where a snapshot naming os_user refuses;
+		// true is the local deployment restoring its own history.
+		Local: local,
 	})
 	if err != nil {
 		return CnvProfile{}, 0, err
 	}
 	return p, newVersion, nil
+}
+
+// RestoreAgentProfileVersionLocal is internal/api's profileLocalRestorer seam:
+// the restore route's write with ADR-0096 § 2.4's deployment fact attached.
+//
+// It exists because the fact has no request body to ride in on. The restore
+// route calls ProfileStore.RestoreAgentProfileVersion, whose signature is the
+// contract's; only the WRAPPER the local mount puts on that store (api's
+// LocalProfileStore) knows which deployment it is on, and this is the door it
+// walks through. A store that implements nothing keeps the team behaviour, so
+// the seam arms the local profile's own history and widens nothing else: the
+// mode's pair rule (a row saying `required` may not carry `os_user`) is the
+// store's own and applies to both arms alike.
+func (a APIConversationStore) RestoreAgentProfileVersionLocal(ctx context.Context, c api.Caller, profileID string, version int, local bool) (api.AgentProfileView, int, error) {
+	s, err := a.store()
+	if err != nil {
+		return api.AgentProfileView{}, 0, err
+	}
+	profile, newVersion, err := s.RestoreAgentProfileVersionLocal(ctx, prjAPICaller(c), profileID, version, local)
+	if err != nil {
+		return api.AgentProfileView{}, 0, cnvProfileAPIErr(err)
+	}
+	return cnvProfileView(profile), newVersion, nil
 }

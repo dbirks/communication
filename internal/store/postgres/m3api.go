@@ -615,12 +615,23 @@ func (r *WorkerRegistry) UpdateSandboxState(ctx context.Context, workerID, backe
 	if backendVersion != "" {
 		version = backendVersion
 	}
+	// local_profile is refreshed from the same Go-side fact Register wrote
+	// (ADR-0096 § 2.4): the registry is the one object that knows both, and
+	// writing it here is what stops the Runners page (which reads this column,
+	// through api.WorkerView's local_profile) from showing one answer while the
+	// turn-claim predicate (trnClaimSQL, which reads the same column) acts on
+	// another. It is a write of
+	// what this process IS, never a widening of what it may run: a false here
+	// cannot create an os_user profile (guard 1 refuses that write), it can only
+	// say this runner is not the machine's own.
 	tag, err := r.Pool.Exec(ctx, `
 		UPDATE workers
 		   SET sandbox_backend = $2, sandbox_version = $3, sandbox_enforcement = $4,
-		       sandbox_verified = $5, sandbox_notes = $6::jsonb
+		       sandbox_verified = $5, sandbox_notes = $6::jsonb,
+		       local_profile = $7
 		 WHERE id = $1::uuid`,
-		prjCleanUUID(workerID), backend, version, enforcement, verified, string(raw))
+		prjCleanUUID(workerID), backend, version, enforcement, verified, string(raw),
+		r.LocalProfile)
 	if err != nil {
 		return fmt.Errorf("postgres: update worker sandbox state: %w", err)
 	}

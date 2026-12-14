@@ -219,6 +219,9 @@ type TurnLoop struct {
 	mailBox MailSandboxPort
 	// orch is the ADR-0095 orchestrator wiring (zero: off).
 	orch OrchestratorConfig
+	// visuals is the ADR-0097 § 2 wiring: a per-turn token for a profile that
+	// opted in (zero: off — no mint, no token file, no word of it in the prompt).
+	visuals VisualsConfig
 
 	mu     sync.Mutex
 	live   map[string]*liveSession // conversation id → live agent instance
@@ -549,6 +552,13 @@ type liveSession struct {
 	// racer that overwrote the shared token file can put it back. Never
 	// logged.
 	orchToken string
+	// vis is this conversation turn's ADR-0097 visuals credential: the minted
+	// token's id, the file it was delivered at, and the goroutine that keeps it
+	// bounded to the turn's lease. nil (or a closed handle) means this turn has no
+	// visuals tool, and the prompt brief says nothing about one. Reached by atomic
+	// pointer because the session outlives the turn that launched it and the reap
+	// path reads it while another turn writes it.
+	vis atomic.Pointer[visualsTurn]
 
 	// lastUsed is the unix-nano stamp (TurnLoop.nowFn) of the session's
 	// creation or last finished turn; reapIdle closes sessions that sat
@@ -573,6 +583,15 @@ func (s *liveSession) currentTurn() *runningTurn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.turn
+}
+
+// visualsLive reports whether this session holds a visuals credential minted for
+// turnID: the one question the launch brief asks before it tells the agent about a
+// tool the turn may not have (ADR-0097 § 2 — an advertised tool that always 401s is
+// a trap, so the brief is derived from the credential rather than from the flag).
+func (s *liveSession) visualsLive(turnID string) bool {
+	v := s.vis.Load()
+	return v != nil && v.claim.TurnID == turnID && v.alive()
 }
 
 // emitEvent is the acp handle callback path: route one normalized event to
@@ -680,6 +699,11 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 				// secrets.
 				l.rememberUnit(c.ConversationID, s.unit)
 			}
+			// ADR-0097 § 2: the launch env is fixed at session/new, so a turn that
+			// rides a live session re-mints into the file that env names — the
+			// previous turn's credential is already revoked, so the rewrite
+			// replaces nothing live.
+			l.refreshVisualsTurn(ctx, c, s, rt)
 			rt.session(s)
 			// Honest turn origin: this turn rides a session an earlier turn
 			// created — no new binding, no new agent.session.connected (04
@@ -708,6 +732,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		notes   []string
 		notices []turnNotice
 		unit    *Unit
+		vis     *visualsTurn
 	)
 	// ADR-0072 § 12: on the asked side of an agent-mail link, read-only is a
 	// filesystem rule decided BEFORE the launch rather than a prompt that may
@@ -749,6 +774,23 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// § 12 arm does not apply to it and nothing is claimed about it.
 	if readOnlyRepo && unit == nil {
 		readOnlyRepo = false
+	}
+
+	// ADR-0097 § 2: the turn's visuals credential is minted and written here, before
+	// the sandbox chain, because both halves of its delivery are launch-time facts:
+	// the agent's env has to name the token file, and the unit's egress allowlist has
+	// to admit serve. A worker with no visuals wiring, a profile with the flag off
+	// and a turn with no execution unit to hold the file all mean the same answer —
+	// no env entry, no egress host, and not one word about the tool in the prompt.
+	if unit != nil {
+		// A blip costs this launch its tool and nothing more: the environment cannot be
+		// shaped after the fact, so the session goes without the credential until it is
+		// relaunched, and `start` logged what blinked. A refusal is the profile's flag,
+		// which the next launch is welcome to pick up.
+		if v, _ := l.startVisualsTurn(ctx, c, unit.Layout.Home, nil); v != nil {
+			vis = v
+			unit.appendAgentEnv(vis.files.Env, []string{vis.files.EgressHost})
+		}
 	}
 
 	// `ask`, `deny` and `preapproved_within_sandbox` all need the launcher's
@@ -816,6 +858,21 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		if err := l.requireRequiredSandbox(c.LauncherID); err != nil {
 			return nil, err
 		}
+	case "os_user":
+		// ADR-0096 § 2.4's `os_user` is the local profile's execution policy — the
+		// agent runs as the operator's own OS account, with that account's whole
+		// filesystem reach. This chat path names the mode explicitly rather than
+		// falling through to `default:`, because the honest failure is a refusal
+		// that says WHAT is missing, not "unknown permission mode": the mode is
+		// known, the arm that would run it is not written yet. L2-B3 adds the
+		// execution (the operator's own sandbox-free launch path with its opt-in
+		// and its transcript notice); until then NO worker runs an `os_user` turn,
+		// local included, and this refusal is what a local lease answers. The
+		// worker's registered fact is read from the claim (never re-derived) so the
+		// sentence can name which half is missing — a non-local worker holding one
+		// is a claim-guard failure worth naming, and a local one is simply the
+		// unimplemented arm.
+		return nil, errOsUserTurnNotWired{launcher: c.LauncherID, workerLocal: c.WorkerLocal}
 	default:
 		return nil, errors.New("worker: unknown permission mode " + c.PermissionMode)
 	}
@@ -901,6 +958,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		if c.isOrchestrator() {
 			l.stopOrchestratorSession(ctx, c.ConversationID, orchFiles)
 		}
+		if vis != nil {
+			vis.Close(ctx)
+		}
 		// A harness that will not start without a sign-in is not a workspace
 		// failure: say which component refused, in words a reader cannot
 		// mistake for the repository's git address (launchfailure.go).
@@ -922,6 +982,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		_ = sess.Close()
 		if orchFiles.TokenPath != "" {
 			l.stopOrchestratorSession(ctx, c.ConversationID, orchFiles)
+		}
+		if vis != nil {
+			vis.Close(ctx)
 		}
 		return nil, err
 	}
@@ -945,6 +1008,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		orchToken:      orchToken,
 		done:           make(chan struct{}),
 	}
+	if vis != nil {
+		ls.vis.Store(vis)
+	}
 	// The idle clock starts at birth (ADR-0092): a session that is launched
 	// but whose turn then fails is still a process someone must reclaim.
 	ls.lastUsed.Store(l.nowFn().UnixNano())
@@ -963,12 +1029,30 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 				}
 			}
 		}
+		if vis != nil {
+			// The winning session's own credential stays; this turn's mint is
+			// revoked with its file, so no second turn ever leaves a live token in
+			// the same HOME (ADR-0097 § 2).
+			vis.Close(ctx)
+		}
+		// The turn then rides the live session the way every reused session's
+		// turn does: a fresh credential for this turn, in the file that session's
+		// launch env names.
+		l.refreshVisualsTurn(ctx, c, existing, rt)
 		rt.session(existing)
 		rt.turnOrigin = events.SessionOriginReused
 		return existing, nil
 	}
 	l.live[c.ConversationID] = ls
 	l.mu.Unlock()
+	if vis != nil {
+		// The credential lives exactly as long as the turn that minted it: the beat
+		// extends it on the lease's cadence and ends it when the turn is over, on
+		// every exit path (runningTurn's permVoid is closed by runTurn's defer, and
+		// it also closes the moment a cancel is forwarded — a cancelled turn loses its
+		// credential at once, which is the direction the bound runs).
+		go vis.beatUntil(context.WithoutCancel(ctx), rt.permVoid)
+	}
 	go ls.dispatch()
 	rt.session(ls)
 	// The session was created (new) or restored (resumed) *for this turn*,
@@ -1004,6 +1088,13 @@ func (l *TurnLoop) closeSession(ctx context.Context, s *liveSession, reason stri
 	}
 	if s.orchFiles.TokenPath != "" {
 		l.stopOrchestratorSession(ctx, s.conversationID, s.orchFiles)
+	}
+	// ADR-0097 § 2: the visuals credential goes with the session it was delivered
+	// to, and with the turn that minted it (runVisualsBeat's own exit is the
+	// turn-end arm; this one covers a session closed while its turn still runs —
+	// an agent switch, an idle reap, or a failed turn).
+	if v := s.vis.Swap(nil); v != nil {
+		v.Close(ctx)
 	}
 	l.releaseSessionUnit(ctx, s)
 }
@@ -1055,6 +1146,27 @@ func (l *TurnLoop) appendSessionEvent(ctx context.Context, conversationID string
 		l.log.Warn("session event append failed",
 			slog.String("conversation_id", conversationID), slog.String("error", err.Error()))
 	}
+}
+
+// errOsUserTurnNotWired reports an `os_user` turn this worker refused (ADR-0096
+// § 2.4): the mode is known and refused on the conversation path, not unknown,
+// and the refusal says so and names whose execution path is missing (L2-B3).
+// It is a refusal with no fallback beside it — the mode is never degraded to
+// `ask` (nothing here prompts) nor to `autonomous_within_sandbox` (which would
+// claim a sandbox boundary the mode says is absent).
+type errOsUserTurnNotWired struct {
+	launcher    string
+	workerLocal bool
+}
+
+func (e errOsUserTurnNotWired) Error() string {
+	who := "and the claiming worker is NOT this installation's local worker, so the claim guard let a turn through it should not have"
+	if e.workerLocal {
+		who = "although the claiming worker IS this installation's local worker"
+	}
+	return "worker: permission mode os_user is refused on this worker (" + who +
+		"): os_user execution arrives with L2-B3 (ADR-0096 § 2.4); launcher " + e.launcher +
+		" runs no turn under a mode whose execution is not implemented"
 }
 
 // errNoAskMode reports a profile whose recorded permission mode needs a

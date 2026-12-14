@@ -49,7 +49,10 @@ func (a APIWorkerStore) ListWorkers(ctx context.Context) ([]api.WorkerView, erro
 
 // wklAPIWorker turns a workers row into the API view. Only the contracted
 // fields are exposed: DBStatus and the liveness window are operator detail
-// that api/openapi.yaml does not define.
+// that api/openapi.yaml does not define. local_profile IS contracted (ADR-0096
+// § 2.4): dropping it here would leave the Runners page unable to say which
+// runner is the installation's own, while the claim guard acts on that very
+// column.
 func wklAPIWorker(wk Worker) api.WorkerView {
 	return api.WorkerView{
 		ID:              wk.ID,
@@ -59,5 +62,6 @@ func wklAPIWorker(wk Worker) api.WorkerView {
 		Status:          wk.Status,
 		StartedAt:       wk.StartedAt.UTC(),
 		LastHeartbeatAt: wk.LastHeartbeatAt.UTC(),
+		LocalProfile:    wk.LocalProfile,
 	}
 }

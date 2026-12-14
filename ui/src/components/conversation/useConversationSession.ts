@@ -33,6 +33,11 @@ import {
 } from "../../api/queries";
 import { describeTurn, projectTranscript, type Transcript } from "../../api/transcript";
 import { useAgentProfiles } from "../../api/queries";
+import {
+  VISUAL_EVENT_TYPES,
+  invalidateConversationVisuals,
+  visualFrameDocumentId,
+} from "../../lib/visuals";
 import { launcherNameResolver, launcherNameSource } from "./agentNames";
 import {
   nameAgentSessionLines,
@@ -163,6 +168,19 @@ export function useConversationSession(
           queryClient,
           event.conversation_id ?? conversationId,
           event.project_id,
+        );
+      }
+      // ADR-0097 § 3: the SHOWS rail's two names. They are deliberately NOT
+      // `CONVERSATION_RESOURCE_TYPES` members — a visual frame moves no turn, no
+      // control and no permission, and invalidating the whole conversation tree
+      // for a picture would refetch the transcript on every publish — so they get
+      // their own arm and dirty only the two reads the rail is drawn from.
+      // `lib/visuals.ts` owns what that means; this is the listener it documents.
+      if (VISUAL_EVENT_TYPES.includes(event.type)) {
+        invalidateConversationVisuals(
+          queryClient,
+          event.conversation_id ?? conversationId,
+          visualFrameDocumentId(event) ?? undefined,
         );
       }
     },

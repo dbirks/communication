@@ -1,6 +1,7 @@
 /**
  * ChatHeader — 54px thread header with title, repo chip, participants,
- * control actions and details/artifacts access behind the "…" menu (redesign R3).
+ * control actions and details/artifacts/shows access behind the "…" menu
+ * (redesign R3; the Shows row is ADR-0097 § 4's reader entry).
  *
  * Desktop is the one 54px row; below 768px it breaks into two: row 1 = back
  * arrow · title (full width) · "…" menu, row 2 = repo chip · status line.
@@ -65,6 +66,11 @@ export interface ChatHeaderProps {
   showBack?: boolean;
   onOpenDetails: () => void;
   onOpenArtifacts: () => void;
+  /** The "Shows" entry, when the thread has drawn anything (ADR-0097 § 4). Omit
+   * it and the menu does not carry the row: a thread with no visuals has no
+   * Shows to open, and the caller knows that from the conversation's own list
+   * read, not from a guess. */
+  onOpenShows?: () => void;
 }
 
 export function ChatHeader({
@@ -77,6 +83,7 @@ export function ChatHeader({
   showBack = false,
   onOpenDetails,
   onOpenArtifacts,
+  onOpenShows,
 }: ChatHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -160,6 +167,20 @@ export function ChatHeader({
       },
     },
   ];
+
+  // ADR-0097 § 4: what an agent drew in this chat is a second kind of agent
+  // output beside its artifacts, so it rides the same menu, beside the same row.
+  if (onOpenShows) {
+    menuItems.push({
+      id: "shows",
+      label: "Shows",
+      testId: "chat-menu-shows",
+      onSelect: () => {
+        setMenuOpen(false);
+        onOpenShows();
+      },
+    });
+  }
 
   if (control) {
     menuItems.push({ separator: true });

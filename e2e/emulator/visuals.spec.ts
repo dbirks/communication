@@ -1,0 +1,186 @@
+// visuals.spec.ts — the chat's SHOWS rail in a real browser, at both design
+// widths (ADR-0097 § 2's rail, § 4's reader ergonomics).
+//
+// What this proves and what it cannot. The rail is the only place in the app that
+// draws an agent's picture, and both of its lenses make one claim each that no
+// jsdom test can make: a *proposed* edge is dashed, and a tree's implied parent
+// folders appear above the files they were only named by. Those claims are layout
+// claims, so they are checked here, where dagre has run and CSS exists. The
+// emulator's own checks run with them — `emu.screen("chats", "thread")` asserts no
+// sideways scroll at 1280×900 and 390×844, the phone reflow checks (parity,
+// clipping, touch targets) and the made-up-data guard.
+//
+// What the lab cannot do is draw a picture on demand: a visual document exists only
+// because an agent published one inside a live turn (ADR-0097 § 1's lease), so the
+// rail's two reads are answered from `fixtures-visuals.ts` — the validator's own
+// `internal/visuals/testdata` documents — while the page itself, its routes, its
+// React tree and its stylesheet are the application's. The chat is real: created
+// through the New chat pane exactly as `thread-control.spec.ts` creates one, so the
+// conversation id in the URL is one the server issued.
+import { test, expect, apiMutate } from "./fixtures";
+import { EMU_ADMIN_STATE, EMU_BASE_URL } from "./env";
+import { GRAPH_ID, TREE_ID, visualRead, visualsList } from "./fixtures-visuals";
+
+test.use({ storageState: EMU_ADMIN_STATE });
+
+const GRAPH_ROW = `[data-testid="thread-visual-row"]:has-text("Checkout auth flow")`;
+const TREE_ROW = `[data-testid="thread-visual-row"]:has-text("Visuals package layout")`;
+
+/** No sideways scroll, at the width the page currently is. Asserted here as well
+ * as inside `emu.screen`, because a rail that pushed the page wider than the frame
+ * is a defect the journey should stop on rather than only record. */
+async function expectNoSidewaysScroll(page: import("@playwright/test").Page): Promise<void> {
+  const box = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(
+    box.scrollWidth,
+    `the page is ${box.scrollWidth}px wide in a ${box.clientWidth}px frame`,
+  ).toBeLessThanOrEqual(box.clientWidth);
+}
+
+test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
+  test("draws both lenses, switches revision, and opens as a dialog on phone", async ({
+    page,
+    request,
+    emu,
+  }) => {
+    test.setTimeout(120_000);
+    const ts = Date.now().toString(36);
+
+    // ---- a real chat, created the way a person creates one
+    const projRes = await apiMutate(page, "POST", `${EMU_BASE_URL}/api/v1/projects`, {
+      name: `Emu Shows ${ts}`,
+    });
+    expect(projRes.status()).toBe(201);
+    const project = (await projRes.json()) as { id: string };
+
+    const profilesRes = await request.get(`${EMU_BASE_URL}/api/v1/agent-profiles`);
+    expect(profilesRes.ok()).toBe(true);
+    const profiles = ((await profilesRes.json()) as { items?: { id: string }[] }).items ?? [];
+    expect(profiles.length).toBeGreaterThan(0);
+
+    await page.goto(`${EMU_BASE_URL}/p/${project.id}/chats/new`);
+    await expect(page.getByTestId("chat-new-pane")).toBeVisible();
+    await page.getByTestId("new-chat-agent-picker").click();
+    await page.getByTestId(`agent-option-${profiles[0].id}`).click();
+    await page.getByTestId("new-chat-prompt-input").fill(`Shows rail probe ${ts}`);
+    await page.getByTestId("new-chat-prompt-send").click();
+    await expect(page).toHaveURL(new RegExp(`/p/${project.id}/chats/[^/]+$`));
+    const chatId = new URL(page.url()).pathname.split("/").pop() as string;
+    await expect(page.getByTestId("chat-thread")).toBeVisible();
+
+    // ---- the two reads the rail makes. A thread that never drew anything would
+    // answer them honestly with `{"visuals":[]}` and a `404`; this journey is
+    // about the rail's rendering, so it answers them with the validator's own
+    // documents instead.
+    await page.route(`**/api/v1/conversations/${chatId}/visuals`, (route) =>
+      route.fulfill({ json: visualsList(chatId) }),
+    );
+    await page.route(/\/api\/v1\/visuals\/[^/]+$/, (route) => {
+      const id = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+      if (id !== GRAPH_ID && id !== TREE_ID) {
+        void route.fallback();
+        return;
+      }
+      void route.fulfill({ json: visualRead(id, chatId, route.request().url()) });
+    });
+
+    // ---- the rail appears in the details sheet, with its menu entry
+    await page.reload();
+    await expect(page.getByTestId("chat-thread")).toBeVisible();
+    await page.getByTestId("chat-menu").click();
+    await expect(page.getByTestId("chat-menu-shows")).toBeVisible();
+    await page.getByTestId("chat-menu-shows").click();
+
+    const rail = page.getByTestId("thread-visuals");
+    await expect(rail).toBeVisible();
+    await expect(page.locator(GRAPH_ROW)).toBeVisible();
+    await expect(page.locator(TREE_ROW)).toBeVisible();
+    // The row names its lens and its head revision in words a reader uses.
+    await expect(page.locator(GRAPH_ROW)).toContainText("Graph");
+    await expect(page.locator(GRAPH_ROW)).toContainText("rev 2");
+    await expectNoSidewaysScroll(page);
+    await emu.screen("chats", "thread");
+
+    // ---- the graph: dagre has laid it out, and the proposal is dashed
+    await page.locator(GRAPH_ROW).click();
+    const frame = page.getByTestId(`visual-${GRAPH_ID}`);
+    await expect(frame).toBeVisible();
+    await expect(page.getByTestId(`visual-${GRAPH_ID}-node-login`)).toBeVisible();
+    await expect(page.getByTestId(`visual-${GRAPH_ID}-node-token`)).toBeVisible();
+    // Two nodes in one group sit at different coordinates: the layout ran, the
+    // renderer did not stack them.
+    const boxOf = async (testid: string) =>
+      page.getByTestId(`visual-${GRAPH_ID}-node-${testid}`).boundingBox();
+    const login = await boxOf("login");
+    const token = await boxOf("token");
+    expect(login, "the graph frame lays its nodes out").not.toBeNull();
+    expect(token).not.toBeNull();
+    expect(
+      Math.abs((login as { x: number }).x - (token as { x: number }).x),
+      "an LR layout puts the token service to the right of the login form",
+    ).toBeGreaterThan(40);
+    // § 4's claim, in pixels: a proposed edge carries a dash pattern.
+    const dashed = page.locator(`[data-testid="visual-${GRAPH_ID}-edge-token-refresh"] polyline`);
+    await expect(dashed).toHaveAttribute("stroke-dasharray", /\d/);
+    await expect(
+      page.locator(`[data-testid="visual-${GRAPH_ID}-edge-login-token"] polyline`),
+      "an existing edge is the one that is not dashed",
+    ).not.toHaveAttribute("stroke-dasharray", /\d/);
+    await expectNoSidewaysScroll(page);
+    await emu.screen("chats", "thread");
+
+    // ---- the revision switcher reads the older body, and says what it is
+    await expect(page.getByTestId("thread-visual-count")).toHaveText("Revision 2 of 2");
+    await page.getByLabel("Revision of this visual").selectOption("1");
+    await expect(page.getByTestId("thread-visual-count")).toHaveText("Revision 1 of 2");
+    // The flag § 4 computes on the read, in the reader's words.
+    await expect(page.getByTestId("thread-visual-stale-marker")).toContainText("out of date");
+    // And the older revision really is the older picture: no proposal on it.
+    await expect(page.getByTestId(`visual-${GRAPH_ID}-node-refresh`)).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await emu.screen("chats", "thread");
+
+    // ---- the tree: implied folders appear above the files that named them
+    await page.getByTestId("thread-visual-close").click();
+    await page.locator(TREE_ROW).click();
+    const tree = page.getByTestId(`visual-${TREE_ID}`);
+    await expect(tree).toBeVisible();
+    await expect(
+      page.getByTestId(`visual-${TREE_ID}-entry-internal/visuals/validate.go`),
+    ).toBeVisible();
+    // `internal` is nowhere in the served entries; it is implied by the paths
+    // under it, and the lens must show it for the list to nest.
+    await expect(
+      page
+        .getByTestId(`visual-${TREE_ID}-entry-internal`)
+        .locator(`[data-testid="visual-${TREE_ID}-entry-implied-internal"]`),
+      "an implied directory says it is implied",
+    ).toBeVisible();
+    await expectNoSidewaysScroll(page);
+
+    // ---- phone: the document is a dialog, and Escape gives the list back
+    await page.setViewportSize({ width: 390, height: 844 });
+    const dialog = page.getByTestId("thread-visual-dialog");
+    await expect(dialog).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    // At 390 the details sheet is an overlay, so the rail's row is reached through
+    // it; the row clicked above stays open only as long as the sheet does.
+    const phoneRow = page.locator(GRAPH_ROW);
+    if (await phoneRow.isVisible()) {
+      await phoneRow.click();
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveAttribute("aria-modal", "true");
+      // The covering sheet keeps the page from scrolling under it; the dialog
+      // itself must not push the phone frame sideways.
+      await expectNoSidewaysScroll(page);
+      await emu.screen("chats", "thread");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      // Escape closed the document, not the chat: the rail is still on screen.
+      await expect(rail).toBeVisible();
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatHeader } from "./ChatHeader";
@@ -170,5 +170,27 @@ describe("ChatHeader phone rows", () => {
     expect(mobileOrderOf(title)).toBe(2);
     expect(chip.textContent).toBe("Whole project");
     expect(mobileOrderOf(chip.parentElement as HTMLElement)).toBe(4);
+  });
+});
+
+describe("ChatHeader Shows entry (ADR-0097 § 4)", () => {
+  it("carries a Shows entry beside Artifacts, and it opens the section", async () => {
+    const onOpenShows = vi.fn();
+    renderHeader(makeSession(), { onOpenShows });
+
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    const item = await screen.findByTestId("chat-menu-shows");
+    // The menu names the section by the product's word, not by the schema's.
+    expect(item.textContent).toBe("Shows");
+    fireEvent.click(item);
+    expect(onOpenShows).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Shows entry for a thread that has drawn nothing", async () => {
+    renderHeader(makeSession());
+
+    fireEvent.click(await screen.findByTestId("chat-menu"));
+    expect(await screen.findByTestId("chat-menu-artifacts")).toBeTruthy();
+    expect(screen.queryByTestId("chat-menu-shows")).toBeNull();
   });
 });

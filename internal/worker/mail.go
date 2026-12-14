@@ -149,10 +149,10 @@ func MailRejectionPrompt(results []MailResult) string {
 // instruction, and a failed mail-dispatching read is not a turn failure.
 func (l *TurnLoop) turnPrompt(base context.Context, c Claim) string {
 	if c.isOrchestrator() {
-		return orchestratorPrompt(c, c.Prompt)
+		return l.visualsPrompt(c, orchestratorPrompt(c, c.Prompt))
 	}
 	if !c.MailAllowed || l.mail == nil {
-		return c.Prompt
+		return l.visualsPrompt(c, c.Prompt)
 	}
 	var names []string
 	ctx, cancel := context.WithTimeout(base, 5*time.Second)
@@ -162,7 +162,10 @@ func (l *TurnLoop) turnPrompt(base context.Context, c Claim) string {
 			names = append(names, r.Name)
 		}
 	}
-	return MailPreamble(names) + c.Prompt
+	// ADR-0097 § 2: the tool brief rides the same channel as the mail preamble and
+	// for the same reason — it is the worker telling the agent what this turn can
+	// do, and it appears only when this turn actually holds the credential.
+	return l.visualsPrompt(c, MailPreamble(names)+c.Prompt)
 }
 
 // dispatchMail interprets one completed turn's answer and returns the

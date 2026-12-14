@@ -311,7 +311,7 @@ func TestVisualReviseCAS(t *testing.T) {
 		t.Fatalf("PublishVisual: %v", err)
 	}
 
-	head, next, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Login + refresh"), noRedact)
+	head, next, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Login + refresh"), noRedact)
 	if err != nil {
 		t.Fatalf("ReviseVisual(base 1): %v", err)
 	}
@@ -329,7 +329,7 @@ func TestVisualReviseCAS(t *testing.T) {
 
 	// The stale base: the error is ErrVisualConflict, and the error itself names
 	// the head the caller should have read.
-	_, _, err = s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Ignored"), noRedact)
+	_, _, err = s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Ignored"), noRedact)
 	if !errors.Is(err, ErrVisualConflict) {
 		t.Fatalf("stale base err = %v, want ErrVisualConflict", err)
 	}
@@ -381,7 +381,7 @@ func TestVisualRevisedEventCarriesNoBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PublishVisual: %v", err)
 	}
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t),
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t),
 		visGraph("Checkout flow", "Login + refresh"), noRedact); err != nil {
 		t.Fatalf("ReviseVisual: %v", err)
 	}
@@ -444,7 +444,7 @@ func TestVisualReviseRaceIsSerialized(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			_, _, results[i] = s.ReviseVisual(f.ctx, doc.ID, 1, turn,
+			_, _, results[i] = s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, turn,
 				visGraph("Checkout flow", fmt.Sprintf("Winner %d", i)), noRedact)
 		}(i)
 	}
@@ -487,9 +487,9 @@ func TestVisualLensIsFixed(t *testing.T) {
 		t.Fatalf("PublishVisual: %v", err)
 	}
 
-	got, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visTree("Checkout flow"), noRedact)
-	if err == nil {
-		t.Fatal("a tree body revised a graph document; want a refusal")
+	got, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visTree("Checkout flow"), noRedact)
+	if !errors.Is(err, ErrVisualLensMismatch) {
+		t.Fatalf("err = %v, want ErrVisualLensMismatch", err)
 	}
 	if !strings.Contains(err.Error(), "lens") {
 		t.Errorf("err = %v, want it to name the lens rule it refused on", err)
@@ -510,7 +510,7 @@ func TestVisualLensIsFixed(t *testing.T) {
 	}
 	// And the same body again against the same base, with its lens honoured,
 	// still works: the refusal was the lens, not the document.
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Refresh"), noRedact); err != nil {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Refresh"), noRedact); err != nil {
 		t.Errorf("a same-lens revise after the refused one: %v", err)
 	}
 }
@@ -833,7 +833,7 @@ func TestVisualRefusedBodyWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PublishVisual: %v", err)
 	}
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), []byte(`{"schema":"nope"}`), noRedact); err == nil {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), []byte(`{"schema":"nope"}`), noRedact); err == nil {
 		t.Error("ReviseVisual accepted an invalid body")
 	} else {
 		var head int
@@ -865,7 +865,7 @@ func TestVisualListOrder(t *testing.T) {
 	// a moment later, cannot, so this is what makes the expected order the one
 	// the database produced rather than one assumed from a fast clock.
 	time.Sleep(20 * time.Millisecond)
-	if _, _, err := s.ReviseVisual(f.ctx, first.ID, 1, f.visTurn(t), visGraph("First", "B"), noRedact); err != nil {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, first.ID, 1, f.visTurn(t), visGraph("First", "B"), noRedact); err != nil {
 		t.Fatalf("revise first: %v", err)
 	}
 
@@ -921,7 +921,7 @@ func TestVisualMarkStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PublishVisual: %v", err)
 	}
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Refresh"), noRedact); err != nil {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "Refresh"), noRedact); err != nil {
 		t.Fatalf("ReviseVisual: %v", err)
 	}
 
@@ -1001,7 +1001,7 @@ func TestVisualUnknownAndForeignReads(t *testing.T) {
 		t.Errorf("GetVisual(revision 7 of a 1-revision document) err = %v, want ErrNotFound", err)
 	}
 	// The revise path checks the same fence, after the head.
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, otherTurn, visGraph("x", "z"), noRedact); !errors.Is(err, ErrNotFound) {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, otherTurn, visGraph("x", "z"), noRedact); !errors.Is(err, ErrNotFound) {
 		t.Errorf("ReviseVisual(turn of another conversation) err = %v, want ErrNotFound", err)
 	}
 }
@@ -1023,7 +1023,7 @@ func TestVisualDeadLeaseWritesNothing(t *testing.T) {
 	// it was minted against, and a write arriving now is what the fence exists
 	// for.
 	f.expireTurn(t, turn)
-	_, _, err = s.ReviseVisual(f.ctx, doc.ID, 1, turn, visGraph("Checkout flow", "AfterTheLeaseDied"), noRedact)
+	_, _, err = s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, turn, visGraph("Checkout flow", "AfterTheLeaseDied"), noRedact)
 	if !errors.Is(err, worker.ErrLeaseLost) {
 		t.Fatalf("ReviseVisual on an expired lease err = %v, want worker.ErrLeaseLost", err)
 	}
@@ -1039,7 +1039,7 @@ func TestVisualDeadLeaseWritesNothing(t *testing.T) {
 	if _, _, err := s.PublishVisual(f.ctx, f.project, f.conv, dead, visGraph("x", "y"), noRedact); !errors.Is(err, worker.ErrLeaseLost) {
 		t.Errorf("PublishVisual on a failed turn err = %v, want worker.ErrLeaseLost", err)
 	}
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, dead, visGraph("Checkout flow", "z"), noRedact); !errors.Is(err, worker.ErrLeaseLost) {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, dead, visGraph("Checkout flow", "z"), noRedact); !errors.Is(err, worker.ErrLeaseLost) {
 		t.Errorf("ReviseVisual on a failed turn err = %v, want worker.ErrLeaseLost", err)
 	}
 
@@ -1074,7 +1074,7 @@ func TestVisualDeadLeaseWritesNothing(t *testing.T) {
 
 	// And the same document, with a turn that really holds a lease, still works:
 	// the refusal was the lease, not the document.
-	if _, _, err := s.ReviseVisual(f.ctx, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "LiveAgain"), noRedact); err != nil {
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visGraph("Checkout flow", "LiveAgain"), noRedact); err != nil {
 		t.Errorf("ReviseVisual on a fresh lease: %v", err)
 	}
 }
@@ -1365,5 +1365,216 @@ func TestVisualMigration00043Shape(t *testing.T) {
 	}
 	if left != 0 {
 		t.Errorf("revisions left after the document delete = %d, want 0 (ON DELETE CASCADE down the chain)", left)
+	}
+}
+
+// TestVisualReviseIsScopedByTheGrantIsTheLockStatement is ADR-0097 Security read
+// literally: the caller's project and conversation sit in the WHERE of the statement
+// that locks the document row, so a document the grant does not reach is the same
+// miss as an unknown id — nothing is locked, nothing is read, nothing is written.
+// The route's own scope check picks the answer it shows (403 or 404); this is the
+// check that decides whether another tenant's row was ever touched.
+func TestVisualReviseIsScopedByTheGrantIsTheLockStatement(t *testing.T) {
+	f := visSetup(t)
+	s := f.store()
+
+	// A real document of another project, not a random uuid: the id is right and
+	// the grant is wrong, which is the case that matters.
+	otherTurn := f.leaseTurn(t, f.otherConv)
+	foreign, _, err := s.PublishVisual(f.ctx, f.otherProject, f.otherConv, otherTurn,
+		visGraph("Elsewhere flow", "Not yours"), noRedact)
+	if err != nil {
+		t.Fatalf("publish into the other project: %v", err)
+	}
+
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, foreign.ID, 1,
+		f.visTurn(t), visGraph("Elsewhere flow", "Written in"), noRedact); !errors.Is(err, ErrNotFound) {
+		t.Errorf("revise through another project's grant err = %v, want ErrNotFound", err)
+	}
+	var head, revs int
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT head_revision FROM visual_documents WHERE id = $1::uuid`, foreign.ID).Scan(&head); err != nil {
+		t.Fatalf("read the foreign head: %v", err)
+	}
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM visual_revisions WHERE document_id = $1::uuid`, foreign.ID).Scan(&revs); err != nil {
+		t.Fatalf("count the foreign revisions: %v", err)
+	}
+	if head != 1 || revs != 1 {
+		t.Errorf("foreign document = head %d / %d revisions, want the 1/1 it was: the refused write touched nothing",
+			head, revs)
+	}
+
+	// A document of this project in a chat the grant does not name is the same
+	// miss at this layer, and the same answer: the store does not get to confirm
+	// which of the two the caller meant.
+	sibling := migM2Conversation(t, f.ctx, f.pool, f.project, f.user, visProfileID(t, f), "sibling chat")
+	own := f.leaseTurn(t, sibling)
+	doc, _, err := s.PublishVisual(f.ctx, f.project, sibling, own, visGraph("Sibling flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("publish into the sibling chat: %v", err)
+	}
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, own,
+		visGraph("Sibling flow", "Login + refresh"), noRedact); !errors.Is(err, ErrNotFound) {
+		t.Errorf("revise through another conversation's grant err = %v, want ErrNotFound", err)
+	}
+	if _, _, err := s.ReviseVisual(f.ctx, f.project, sibling, doc.ID, 1, own,
+		visGraph("Sibling flow", "Login + refresh"), noRedact); err != nil {
+		t.Errorf("the same revise through the grant that does reach it: %v", err)
+	}
+}
+
+// TestVisualLensMismatchIsASentinel is the store half of the 422: a revise that
+// changes the lens is refused with a name of its own, so a route maps a rule
+// instead of guessing at an unclassified error and answering 500.
+func TestVisualLensMismatchIsASentinel(t *testing.T) {
+	f := visSetup(t)
+	s := f.store()
+	doc, _, err := s.PublishVisual(f.ctx, f.project, f.conv, f.visTurn(t), visGraph("Checkout flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual: %v", err)
+	}
+
+	got, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, 1, f.visTurn(t), visTree("Checkout flow"), noRedact)
+	if !errors.Is(err, ErrVisualLensMismatch) {
+		t.Fatalf("lens change err = %v, want ErrVisualLensMismatch", err)
+	}
+	// It is not a compare-and-swap miss: telling the agent to rebase onto an
+	// unmoved head would send it away to retry a write that will fail again.
+	if errors.Is(err, ErrVisualConflict) {
+		t.Errorf("lens refusal also reads as ErrVisualConflict: %v", err)
+	}
+	if got.ID != doc.ID || got.Lens != "graph" || got.HeadRevision != 1 {
+		t.Errorf("refused revise returned %+v, want the document it refused on", got)
+	}
+}
+
+// TestVisualListIsCappedAtTheDocumentedMax is api/openapi.yaml's `maxItems: 200`
+// on VisualList enforced by the statement rather than by the caller's restraint: a
+// 201-document conversation must not answer a body that violates the schema it is
+// served under, and what it drops is the oldest activity, not the newest.
+func TestVisualListIsCappedAtTheDocumentedMax(t *testing.T) {
+	f := visSetup(t)
+	s := f.store()
+	turn := f.visTurn(t)
+
+	// Rows written by hand: the cap is a read rule, and 201 publishes would each
+	// need a turn of their own to say the same thing about a SELECT.
+	if _, err := f.pool.Exec(f.ctx, `
+		INSERT INTO visual_documents
+			(project_id, conversation_id, created_by_turn_id, title, lens, head_revision, updated_at)
+		SELECT $1::uuid, $2::uuid, $3::uuid, 'bulk ' || g, 'graph', 1,
+		       now() - make_interval(mins => g)
+		FROM generate_series (1, 201) g`, f.project, f.conv, turn); err != nil {
+		t.Fatalf("seed 201 documents: %v", err)
+	}
+
+	docs, err := s.ListVisuals(f.ctx, f.project, f.conv)
+	if err != nil {
+		t.Fatalf("ListVisuals: %v", err)
+	}
+	if len(docs) != visListLimit {
+		t.Fatalf("list length = %d, want the documented max of %d", len(docs), visListLimit)
+	}
+	if docs[0].Title != "bulk 1" || docs[len(docs)-1].Title != "bulk 200" {
+		t.Errorf("list ends = %q … %q, want the newest 200 (bulk 1 first, bulk 201 cut)",
+			docs[0].Title, docs[len(docs)-1].Title)
+	}
+	if !docs[0].UpdatedAt.After(docs[len(docs)-1].UpdatedAt) {
+		t.Error("the capped list is not newest-first")
+	}
+}
+
+// TestVisualRevisionSummaries is the read the browser's revision switcher needs in
+// one round trip (ADR-0097 § 2): every revision of one document, ascending, with no
+// bodies in it, inside the project that owns the document — and the staleness flag
+// it carries is the stored one, which MarkStale writes and, today, nothing else
+// does (see the deferral recorded on MarkStale and in ADR-0097 § 4).
+func TestVisualRevisionSummaries(t *testing.T) {
+	f := visSetup(t)
+	s := f.store()
+	doc, _, err := s.PublishVisual(f.ctx, f.project, f.conv, f.visTurn(t), visGraph("Checkout flow", "Login"), noRedact)
+	if err != nil {
+		t.Fatalf("PublishVisual: %v", err)
+	}
+	for i, label := range []string{"Login + refresh", "Login + refresh + retry"} {
+		if _, _, err := s.ReviseVisual(f.ctx, f.project, f.conv, doc.ID, i+1,
+			f.visTurn(t), visGraph("Checkout flow", label), noRedact); err != nil {
+			t.Fatalf("revise to %s: %v", label, err)
+		}
+	}
+
+	revs, err := s.ListRevisionSummaries(f.ctx, f.project, doc.ID)
+	if err != nil {
+		t.Fatalf("ListRevisionSummaries: %v", err)
+	}
+	if len(revs) != 3 {
+		t.Fatalf("history = %+v, want three revisions", revs)
+	}
+	for i, r := range revs {
+		if r.Revision != i+1 {
+			t.Errorf("revisions[%d] = %d, want %d (ascending from the publish)", i, r.Revision, i+1)
+		}
+		if r.CreatedAt.IsZero() {
+			t.Errorf("revisions[%d].created_at is zero; a switcher labels its rows with it", i)
+		}
+		if r.Stale {
+			t.Errorf("revisions[%d].stale = true, want false: nothing computes the flag yet", i)
+		}
+	}
+
+	// The project scope is in the statement: another tenant's read of this
+	// document's history is the same miss every other read here gives.
+	if _, err := s.ListRevisionSummaries(f.ctx, f.otherProject, doc.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ListRevisionSummaries(through another project) err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.ListRevisionSummaries(f.ctx, f.project, visRandomUUID()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ListRevisionSummaries(unknown document) err = %v, want ErrNotFound", err)
+	}
+
+	// MarkStale is the flag's only writer, and it writes the flag alone: the body
+	// of an immutable revision is the same bytes after the flip, and the document's
+	// updated_at does not move, because recomputing a cached answer is not activity.
+	var bodyBefore string
+	var headUpdatedBefore time.Time
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT body::text FROM visual_revisions WHERE document_id = $1::uuid AND revision = 2`,
+		doc.ID).Scan(&bodyBefore); err != nil {
+		t.Fatalf("read revision 2: %v", err)
+	}
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT updated_at FROM visual_documents WHERE id = $1::uuid`, doc.ID).Scan(&headUpdatedBefore); err != nil {
+		t.Fatalf("read the document's updated_at: %v", err)
+	}
+	if err := s.MarkStale(f.ctx, f.project, doc.ID, 2); err != nil {
+		t.Fatalf("MarkStale: %v", err)
+	}
+	revs, err = s.ListRevisionSummaries(f.ctx, f.project, doc.ID)
+	if err != nil {
+		t.Fatalf("ListRevisionSummaries after the flip: %v", err)
+	}
+	if !revs[1].Stale || revs[0].Stale || revs[2].Stale {
+		t.Errorf("history after MarkStale(2) = %+v, want only revision 2 stale", revs)
+	}
+	if _, rev, err := s.GetVisual(f.ctx, f.project, doc.ID, 2); err != nil || !rev.Stale {
+		t.Errorf("GetVisual(2) after the flip = stale %v, err %v; a read serves the stored flag", rev.Stale, err)
+	}
+	var bodyAfter string
+	var headUpdatedAfter time.Time
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT body::text FROM visual_revisions WHERE document_id = $1::uuid AND revision = 2`,
+		doc.ID).Scan(&bodyAfter); err != nil {
+		t.Fatalf("re-read revision 2: %v", err)
+	}
+	if err := f.pool.QueryRow(f.ctx,
+		`SELECT updated_at FROM visual_documents WHERE id = $1::uuid`, doc.ID).Scan(&headUpdatedAfter); err != nil {
+		t.Fatalf("re-read the document's updated_at: %v", err)
+	}
+	if bodyAfter != bodyBefore {
+		t.Error("MarkStale changed an immutable body")
+	}
+	if !headUpdatedAfter.Equal(headUpdatedBefore) {
+		t.Errorf("document updated_at moved %v → %v: refreshing a rail must not reorder it",
+			headUpdatedBefore, headUpdatedAfter)
 	}
 }

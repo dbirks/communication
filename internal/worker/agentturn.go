@@ -106,6 +106,15 @@ type AttemptSessionStore interface {
 	CloseBinding(ctx context.Context, conversationID, workerID, reason string) ([]string, error)
 }
 
+// ErrOsUserAttemptRefused is ADR-0096 § 2.4's refusal, typed so the pipeline
+// attempt path's answer to an `os_user` profile is one named condition rather
+// than prose a future refactor could reword into a fallback. "os_user" states
+// that the agent process runs as the operator's own OS account; a workflow
+// attempt has no operator accepting that, and no controller to answer a prompt,
+// so the mode runs only in a chat on the installation's local worker.
+var ErrOsUserAttemptRefused = errors.New(
+	"os_user turns run only in chats on a local worker")
+
 // AgentProfile is the launcher knowledge an agent.acp attempt needs from the
 // pinned agent-profile revision (ADR-0008: a run keeps its revision). The
 // worker never invents a launcher from a profile name, and it never chooses a
@@ -113,10 +122,13 @@ type AttemptSessionStore interface {
 type AgentProfile struct {
 	AgentProfileID string
 	LauncherID     string
-	// PermissionMode is M2's vocabulary plus ADR-0069: ask | deny |
-	// preapproved_within_sandbox | autonomous_within_sandbox. "" means the
-	// profile declared none, which
+	// PermissionMode is M2's vocabulary plus ADR-0069 and ADR-0096 § 2: ask |
+	// deny | preapproved_within_sandbox | autonomous_within_sandbox | os_user.
+	// "" means the profile declared none, which
 	// the static policy answers and the Decider bridge still events.
+	// `os_user` on THIS path is always a refusal (see the mode switch in
+	// executeAttempt): the attempt path has no interactive controller, and
+	// ADR-0096 § 2.4 puts the mode in local chats only.
 	PermissionMode string
 	// CommitGranted is the ADR-0017 D4 axis carried into the sandbox plan.
 	CommitGranted bool
@@ -478,6 +490,21 @@ func (a *AgentTurn) executeAttempt(ctx context.Context, c AttemptClaim, sink Att
 				"agent profile %q requires the prompting permission mode (%s), but launcher %s has no verified prompting mode (docs/compatibility/ACP.md): running its never-asks default would be a lie about review",
 				spec.profileName, prof.PermissionMode, prof.LauncherID)), nil
 		}
+	case "os_user":
+		// ADR-0096 § 2.4 (L-D2): "runs as your OS user" is the LOCAL profile's
+		// policy, and this path has neither a local deployment's single-operator
+		// trust nor a human holding control of the chat (contract § 5.3: run-attempt
+		// prompts reach no controller). Refuse it as itself — the mode is refused,
+		// never degraded to autonomous_within_sandbox (which would claim a
+		// boundary this mode says is absent) nor to ask (which would journal
+		// prompts nobody is there to answer). The claim guard refused the same
+		// turn for a non-local worker on the chat path
+		// (internal/store/postgres/turns.go's trnClaimSQL); this arm is what makes
+		// "workflow attempts never run os_user" true for a pipeline that somehow
+		// named one, whatever the worker registered.
+		return failedResult(ErrorClassInfra, fmt.Sprintf(
+			"agent profile %q declares os_user, which an agent.acp attempt can never run: %s (ADR-0096 § 2.4)",
+			spec.profileName, ErrOsUserAttemptRefused)), nil
 	case "autonomous_within_sandbox":
 		// ADR-0069: the never-asks launcher's only honest mode. modeID stays
 		// empty — the adapter's never-asks default IS the mode's behaviour,

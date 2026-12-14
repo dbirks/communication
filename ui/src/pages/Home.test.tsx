@@ -332,3 +332,75 @@ describe("Home, all projects", () => {
     }
   });
 });
+
+describe("Home on a local server (ADR-0096 L-D5)", () => {
+  const localAgentsBody = {
+    agents: [
+      {
+        id: "claude",
+        name: "Claude Code",
+        state: "acp_ok",
+        version: "2.0.63",
+        signed_in: true,
+        harness_path: "/usr/local/bin/claude",
+        adapter_path: "/usr/local/bin/claude-agent-acp",
+        hint: null,
+      },
+      {
+        id: "codex",
+        name: "Codex",
+        state: "found",
+        version: "0.46.0",
+        signed_in: false,
+        harness_path: "/usr/local/bin/codex",
+        adapter_path: null,
+        hint: "npm i -g @agentclientprotocol/codex-acp",
+      },
+      {
+        id: "pi",
+        name: "Pi",
+        state: "not_installed",
+        version: null,
+        signed_in: null,
+        harness_path: null,
+        adapter_path: null,
+        hint: "npm i -g pi-acp",
+      },
+    ],
+    checked_at: "2026-12-13T12:00:00Z",
+  };
+
+  it("draws the agent card as the first block of the right column", async () => {
+    renderHome(
+      homeRoutes([
+        { path: "/auth/providers", body: { providers: [], local: true } },
+        { path: "/api/v1/local/agents", body: localAgentsBody },
+      ]),
+    );
+    const card = await screen.findByTestId("local-agents");
+    await waitFor(() => expect(screen.getByTestId("local-agents-rows")).toBeTruthy());
+    expect(oneLine(card)).toContain("Agents on this computer");
+    expect(screen.getByTestId("local-agent-tag-claude").textContent).toBe("Ready");
+    expect(screen.getByTestId("local-agent-hint-pi").textContent).toContain("npm i -g pi-acp");
+    // It leads the right column: the block above it is the greeting column's,
+    // and needs-you follows it.
+    const column = card.parentElement as HTMLElement;
+    expect(column.firstElementChild).toBe(card);
+  });
+
+  it("asks nothing of the local route on a team server, where it is not mounted", async () => {
+    const { requests } = renderHome(
+      homeRoutes([{ path: "/auth/providers", body: [{ id: "tsidp", label: "Dev IdP" }] }]),
+    );
+    await screen.findByTestId("home-all");
+    await waitFor(() => expect(requestsTo(requests, "/auth/providers").length).toBe(1));
+    expect(screen.queryByTestId("local-agents")).toBeNull();
+    expect(requestsTo(requests, "/api/v1/local/agents").length).toBe(0);
+  });
+
+  it("stays off a Home whose providers read failed, and still draws the rest", async () => {
+    renderHome(homeRoutes([{ path: "/auth/providers", status: 500, body: NOT_FOUND }]));
+    expect(await screen.findByTestId("since-you-left")).toBeTruthy();
+    expect(screen.queryByTestId("local-agents")).toBeNull();
+  });
+});

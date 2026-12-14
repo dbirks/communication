@@ -54,6 +54,11 @@ function worker(overrides: Partial<Worker> & { name: string }): Worker {
     status: "online",
     started_at: "2026-10-14T18:00:00Z",
     last_heartbeat_at: "2026-10-14T18:20:00Z",
+    // ADR-0096 § 2.4: `local_profile` is a required field of the Worker schema,
+    // so a fixture has to state it. False is the team answer and the one this
+    // page's tests are about — the installation's own runner is a local-profile
+    // concept, and a shared runner is the default shape.
+    local_profile: false,
     ...overrides,
   };
 }

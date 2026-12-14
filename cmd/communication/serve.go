@@ -564,6 +564,28 @@ type serveOverrides struct {
 	// LoopbackPort is the port the server bound: non-zero turns on the local
 	// profile's Host/remote-address guard (api.Config.LoopbackPort).
 	LoopbackPort int
+	// LocalProfile is ADR-0096 § 2.4's deployment fact, carried to
+	// api.Config.LocalProfile so the agent-profile create route may record
+	// `os_user` here and nowhere else. Like Auth it is a Go value with one
+	// writer (`runLocal`): `runServe` passes no override at all, validate()
+	// refuses a local-profile run that did not also arm the loopback guard it
+	// presumes, and nothing in the environment is ever read for it — so no
+	// operator can arm guard 1's exception from a shell.
+	LocalProfile bool
+}
+
+// validate is the override struct's own consistency rule, stated beside
+// authConfig's for the same reason (ADR-0096 § 2.4 and § 4.5): a replica that
+// records `os_user` profiles while answering any Host header at all would carry
+// the local profile's exception without any of its containment, so it is a
+// startup refusal rather than a configuration. runServeWith calls it before it
+// reads a database, and runServe's own zero value passes it trivially.
+func (o serveOverrides) validate() error {
+	if o.LocalProfile && o.LoopbackPort <= 0 {
+		return errors.New("serve: a local-profile replica requires the loopback port it is served on " +
+			"(serveOverrides.LoopbackPort): only communication local may run one (ADR-0096 § 2.4, § 4.5)")
+	}
+	return nil
 }
 
 // authConfig resolves the identity configuration this serve run must use. A Local
@@ -626,6 +648,12 @@ func runServeWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		}
 	}
 
+	if err := ov.validate(); err != nil {
+		// A local-profile replica without the loopback guard could only ever be
+		// wrong, so it is refused before anything is read or bound.
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	databaseURL := os.Getenv("COMMUNICATION_DATABASE_URL")
 	if databaseURL == "" {
 		fmt.Fprintln(stderr, "COMMUNICATION_DATABASE_URL is not set")
@@ -797,6 +825,7 @@ func runServeWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 			AllowFileGitURLs: allowFileGitURLs,
 			Limits:           rateLimits,
 			LoopbackPort:     ov.LoopbackPort,
+			LocalProfile:     ov.LocalProfile,
 		},
 		Readiness:       dbReadiness{pool: pool, url: databaseURL},
 		UI:              webUI,
@@ -1664,6 +1693,24 @@ func m4RunTrigger(drv *postgres.M4Driver, schedulerOff bool) api.M4Trigger {
 	return drv.Trigger
 }
 
+// profileStoreFor arms ADR-0096 § 2.4's guard-1 seam, or does not: the one line
+// the local profile's deployment fact depends on at the mount.
+//
+// The agent-profile route reads its deployment through an optional seam
+// on the profile store (api/agent_profiles.go's profileDeploymentReporter), and
+// the only thing that may arm it is this replica's own api.Config.LocalProfile —
+// which only serveOverrides, i.e. `communication local`, can set, and which
+// serveOverrides.validate refuses to carry without the loopback guard it presumes.
+// Every team replica therefore mounts the bare store and keeps answering
+// ADR-0069's pair, so the exception has exactly one door and that door is a Go
+// value.
+func profileStoreFor(d serveStackDeps, store api.ProfileStore) api.ProfileStore {
+	if d.API.LocalProfile {
+		return api.LocalProfileStore(store)
+	}
+	return store
+}
+
 // serveStack builds the HTTP handler for one replica and returns it with a
 // function that releases its background resources.
 //
@@ -1746,7 +1793,9 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	// The org-level stream multiplexes the same journal across the caller's
 	// projects (ADR-0048); it reuses the project stream's store read.
 	api.RegisterOrgEvents(handler, postgres.APIEventStream{S: projectStore, Wakes: wakes})
-	api.RegisterConversations(handler, apiConversations, apiConversations,
+	// The profile store carries the deployment fact the create route needs
+	// (ADR-0096 § 2.4); the conversation store beside it does not, and is not.
+	api.RegisterConversations(handler, apiConversations, profileStoreFor(d, apiConversations),
 		postgres.APIConversationStream{S: conversationStore, Journal: projectStore, Wakes: wakes})
 	// ADR-0095: the project orchestrator's session tools (bearer-token routes).
 	api.RegisterOrchestratorSessions(handler, apiConversations, apiConversations,
@@ -1755,6 +1804,25 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	// The same tools over MCP (Streamable HTTP, JSON responses) for launchers
 	// that advertise mcpCapabilities.http.
 	api.RegisterOrchestratorMCP(handler)
+	// ADR-0097 § 2: the agent's visuals tool service, and the chat's "Shows" rail
+	// reads beside it. Two doors, one mount: a vis_ token authenticates exactly
+	// under /api/v1/visuals (HandleVisuals panics on any other prefix) and is refused
+	// on the cookie routes, a session cookie is refused on the bearer routes, and the
+	// one path both may reach picks its chain from the credential in the request.
+	// The mount is unconditional and the capability is not: a turn whose profile has
+	// visuals off holds no token, and an unmounted verifier (which is not this
+	// wiring) would answer every tool request 401 rather than pretend.
+	// ADR-0097 § 3's secret scan is part of that mount and cannot be left out of it:
+	// the deps come from one constructor in the store package, which wires the
+	// conversation-scoped ledger scan (internal/store/postgres/conversation_secret_values.go)
+	// with THIS replica's keyring. A body that repeats a value its own conversation was
+	// handed is stored as [REDACTED]; a conversation whose values this process cannot
+	// open is answered 503 `redaction_unavailable` with no row written, rather than
+	// stored unscrubbed. A deployment that splits the worker's keyring from serve's
+	// therefore fails every write in a secret-bearing conversation closed — ADR-0020
+	// D4's rule, not a gap: the alternative is a diagram that quietly carries an API key
+	// into a row every member of the project reads.
+	api.RegisterVisuals(handler, postgres.APIVisualsDeps(d.Pool, d.M3.Keyring, apiConversations))
 	api.RegisterWorkers(handler, postgres.APIWorkerStore{
 		R:                 &postgres.WorkerRegistry{Pool: d.Pool},
 		HeartbeatInterval: d.WorkerHeartbeat,

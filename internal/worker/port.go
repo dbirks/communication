@@ -40,8 +40,32 @@ type Claim struct {
 	// conversation's next-turn profile at enqueue); ModeID resolution (which
 	// session mode makes a launcher ask) is the launcher registry's knowledge,
 	// injected via Config.AskModeID.
-	LauncherID     string
-	PermissionMode string // ask | preapproved_within_sandbox | deny | autonomous_within_sandbox
+	LauncherID string
+	// PermissionMode is the turn's resolved permission axis: ask |
+	// preapproved_within_sandbox | deny | autonomous_within_sandbox, plus
+	// ADR-0096 § 2's `os_user` ("runs as your OS user"). `os_user` is the local
+	// profile's value and reaches a worker only on a turn the claim guard let a
+	// `local_profile` worker lease (internal/store/postgres/turns.go's
+	// trnClaimSQL), which is why the loop reads it as data rather than
+	// re-deriving it. Every worker-side arm refuses it today: the pipeline
+	// attempt path refuses it as a condition that can never run there
+	// (internal/worker/agentturn.go's ErrOsUserAttemptRefused), and the turn
+	// loop names `case "os_user"` and refuses it as NOT YET IMPLEMENTED
+	// (internal/worker/turnloop.go's errOsUserTurnNotWired) because the arm that
+	// runs it — the operator's own unsandboxed launch — is L2-B3's file. Neither
+	// refusal is `default:`'s "unknown permission mode": the mode is known, and
+	// saying so is what keeps an honest refusal from reading like corrupt data.
+	PermissionMode string
+	// WorkerLocal is the claiming worker's registered ADR-0096 § 2.4 fact
+	// (workers.local_profile), read with the rest of the claim. It is carried
+	// because the alternative is a second read of mutable state inside the
+	// lease (ADR-0016's rule), and because the honest answer to "an os_user
+	// turn reached a worker that is not the installation's own" is a refusal
+	// that names what is missing, not a degraded run. L2-B3's `os_user` arm in
+	// internal/worker/turnloop.go is this field's reader; today the refusal
+	// message is the only thing that reads it, and it reads it on every mode
+	// switch that names os_user.
+	WorkerLocal bool
 	// AgentProfileID is the profile this turn runs on (ADR-0068). The turn
 	// loop keeps one live agent instance per conversation AND per profile:
 	// a profile change closes the live session and launches a NEW ACP session
@@ -293,4 +317,47 @@ type MailSandboxPort interface {
 // (communication-spec/05 layout: repos/<name>/, scratch/, meta/).
 type WorkspacePrep interface {
 	Prepare(ctx context.Context, conversationID string, repos []Repo) (workDir string, notes []string, err error)
+}
+
+// VisualsTokens is the worker's port on the ADR-0097 § 2 credential: the
+// per-turn bearer token the `visuals` tool service authenticates. It is a separate
+// port rather than methods bolted onto TurnStore (MailPort's reasoning): a store
+// that does not speak it leaves every turn running without the tool, which is the
+// pre-ADR-0097 shape, and the worker imports no driver, so the mint lives behind
+// an interface exactly as the orchestrator's does.
+//
+// The mint is the ONLY opt-in read on the worker side. It is refused — typed, with
+// ErrVisualsMintRefused — when the turn's stamped profile has visuals_enabled off,
+// and the worker never reads the flag itself to guess ahead of that answer: one
+// authority, in the one statement that also writes the row.
+type VisualsTokens interface {
+	// MintVisualsToken returns the token and its id; the id is nothing the caller
+	// keeps — revoke is by turn, so a turn's teardown ends every credential minted
+	// for it. userID is the conversation's owner as the claim read it, and profileID
+	// is the profile the TURN was stamped with: the mint re-checks both against the
+	// conversation, the membership and the turn row in its own statement, so an owner
+	// or a profile that moved between the claim and the mint refuses the token rather
+	// than minting a wider one. A caller that cannot name the owner its conversation
+	// belongs to (the pipeline attempt's seam today carries no user) passes "" and is
+	// refused — the store's WHERE c.created_by = $5 makes that refusal the honest
+	// answer rather than a guess.
+	MintVisualsToken(ctx context.Context, projectID, conversationID, turnID, userID, profileID string, ttl time.Duration) (token, tokenID string, err error)
+	// ExtendVisualsToken raises one turn's live tokens to that turn's CURRENT
+	// lease_expires_at and reports whether anything was raised. It can never widen
+	// the credential past the lease the control plane wrote: the store applies the
+	// live-lease predicate in the same statement.
+	//
+	// What that predicate is NOT is a fence. The statement matches the turn row's
+	// status and deadline, not the (worker, fencing_token) pair, so a worker that
+	// lost the turn but did not know it yet still gets extended == true while the new
+	// holder renews the same lease — the token's ceiling is the lease's, and this
+	// worker's own dead-handle discovery (the lease renewal refusing it, or
+	// turnloop's lost-lease teardown) is what actually stops it beating. A stale
+	// extension therefore cannot outlive the takeover by more than one tick, and it
+	// cannot outlive the lease at all; saying "the same fact the lease renewal
+	// reports" would overstate what this one statement asserts.
+	ExtendVisualsToken(ctx context.Context, turnID string) (extended bool, err error)
+	// RevokeVisualsToken ends every live token of one turn. A failure is not
+	// fatal by ADR-0097 § 2's own rule: the token dies at lease expiry regardless.
+	RevokeVisualsToken(ctx context.Context, turnID string) error
 }

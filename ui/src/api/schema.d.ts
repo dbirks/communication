@@ -200,6 +200,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/local/agents": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Which coding agents this machine has (local profile only)
+     * @description ADR-0096 L-D5. The first-run card's read: one row per catalog agent (`claude`, `codex`, `pi`, in that order) as **this machine** was found to be, from the same `internal/agent/discovery` probe that `communication doctor --agents` prints — the same states, the same orthogonality between "is it installed" and "is it signed in", and the same install / sign-in hint for the same row. The card can therefore never disagree with the doctor lane, and neither can guess.
+     *     Three rules keep it honest:
+     *     * Nothing secret. No environment value, no credential file contents,
+     *       and no home directory. The only paths published are the two
+     *       binaries discovery resolved, which are the paths the doctor lane
+     *       already prints to a terminal.
+     *     * `null` always means "not observed", never "no": a null `version` is
+     *       a CLI that did not answer `--version` in time, and a null
+     *       `signed_in` is a harness discovery has no local probe for.
+     *     * A probe that ran out of time reports `acp_unknown` and answers `200`.
+     *       An adapter nobody finished probing is not a broken adapter, so this
+     *       route has no failure code for it — the ten-second overall discovery
+     *       budget ends in rows, not in a `5xx`.
+     *
+     *     Mounted only by a local replica, and only behind the local owner's session (ADR-0096 L-D4): on a team deployment the path is unregistered and answers the standard `404` for an unknown endpoint. The result is cached in process memory for sixty seconds because a probe costs a handshake per adapter; `?refresh=1` bypasses the cache (the card's "Check again"), and concurrent readers share one in-flight probe — with one exception: a refresh request never accepts a probe that began before the request arrived. Waiting for the older probe and then running its own is slower, and an answer to nobody's question is not the answer this caller asked for.
+     */
+    get: operations["listLocalAgents"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me": {
     parameters: {
       query?: never;
@@ -1491,6 +1525,111 @@ export interface paths {
      * @description ADR-0095 § 5: the same tools as the routes above, served as an MCP server over the Streamable HTTP transport in JSON-response mode — every request answers `application/json` and no SSE stream is ever opened. Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications (no `id`) answer `202` with no body; JSON-RPC protocol errors (parse, invalid request, method not found, invalid params) answer `200` with an `error` member. Batch requests are rejected (the transport removed batching in 2025-06-18). Each `tools/call` dispatches through this same server, so authorization is exactly the routes' own and the bearer token is forwarded verbatim.
      */
     post: operations["orchestratorMcpPost"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/conversations/{conversationId}/visuals": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * The thread's visual documents, head summary each (ADR-0097)
+     * @description What the chat's **Shows** rail lists: every visual document this conversation holds, newest activity first, `head_revision` and title read off the head body. Not nested under a project for the reason every other conversation route has — the thread's own project membership is the authorization — so a caller outside that project gets the same `404` as an unknown thread, and the refusal writes the thread's denial row (ADR-0014 § 3). **No body travels here**: a document is fetched by `GET /api/v1/visuals/{id}`, which is also the rule that keeps an agent-authored body out of the event journal. `visuals` is `[]` for a thread with nothing drawn — a chat with no visuals looks exactly like a chat with no visuals.
+     */
+    get: operations["listConversationVisuals"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/visuals/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * One document's parsed body at one revision
+     * @description The document view and the body read: `document` is the identity and the head pointer, `revision` the body it asks for — the head when `?revision` is absent, else that revision of the immutable history. `stale` is ADR-0097 § 4's advisory flag: a later turn of this conversation touched a path this revision refs. Nothing in the body is ever interpreted as markup by the app: `internal/visuals` is the validator, and the renderers are `ui/src` components (V-D1).
+     *     **Two credentials, one route, chosen by what the request carries.** With `Authorization: Bearer vis_…` the caller is the tool service: the token reads the documents of its own conversation and `403`s on any other in the project, because it proved it knows that id. Without it the caller is a browser session: the authorization is the document's own conversation's project membership, and anything the caller may not see is the `404` that hides existence. A document of another project is `404` to a token too, for the same reason.
+     *     One consequence of the two doors is worth naming, because both answers are correct and they are not the same one: an `id` that is not a uuid at all is `422` through the cookie door, which points at `/id` and is the answer a person's typo deserves, and `404` through the token door, which is byte-identical to the answer for an unknown document so the route cannot be used to tell a malformed id from a real one. Which door answered is a fact about the credential the request carried.
+     *     The answer is the document, the revision asked for, and `revisions[]`: the whole history, ascending, numbers and dates and the stored `stale` flag and no bodies. The list travels with the body so a revision switcher does not pay one round trip per revision for what this read already knows.
+     */
+    get: operations["getVisualDocument"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/visuals": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * The tool's own conversation, listed (ADR-0097)
+     * @description `list` on the tool surface: the same rows `GET /api/v1/conversations/{conversationId}/visuals` serves, scoped to the one conversation the token is bound to — which is the only conversation it can name. The agent's "what is already drawn here", so that revising means revising a document that exists instead of minting a second one of the same idea. A session cookie is refused here: the tool surface never runs on a browser session, and a token is required.
+     */
+    get: operations["listVisualsForTokenConversation"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/visuals/publish": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create a visual document and revision 1 (tool surface)
+     * @description `publish` on the tool surface (ADR-0097 § 2). The body is a `visual-doc/v1` object (`internal/visuals` is the schema and the validator); the title and lens of the new document are read out of it, which is why the envelope names nothing but the destination. The document's conversation must be the token's own — the grant cannot address another chat, and the attempt is audited against the conversation the token *does* belong to.
+     *     Four gates, in this order, each refusing before anything is stored: the size cap (`413`, before the validator runs, so an oversized body is answered with the limit rather than with 50 complaints about a truncated picture), a body naming a live credential (`400`, and the refusal never repeats it — the store re-runs the same check on the canonical text, so an escaped token is the same `400`), the schema (`422`, the validator's JSON pointers and rules, never the text at them), then the store's own fences: the turn must still hold a live lease (`401`, ADR-0016 § 3's bound), and the body is redacted before the row exists (spec 05, so a picture cannot smuggle a secret the turn can read). `visual.created` is appended in the publish transaction, and its payload carries the summary and the redaction count — never the body.
+     */
+    post: operations["publishVisualDocument"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/visuals/{id}/revise": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Append a revision by compare-and-swap (tool surface)
+     * @description `revise` on the tool surface (ADR-0097 § 2). `base_revision` is required and the append lands at `base_revision + 1`, guarded by the head being exactly that: **never a blind overwrite**, so two agents racing one document leave one loser holding a `409` and the head it should have read, rather than a silent clobber. The document keeps its lens — a graph is not a tree, and a reader animating between two revisions of a different lens would be shown a different question.
+     *     The scope check runs before the body is validated, because a caller who may not write this document has no business learning what the validator thought of its body: a document of another project is the `404` that hides existence, one of another conversation in this project is a `403` with its audit row. The size cap, the credential refusal and the schema then follow `publish`'s, and `visual.revised` is appended in the same transaction as the revision row.
+     */
+    post: operations["reviseVisualDocument"];
     delete?: never;
     options?: never;
     head?: never;
@@ -3748,6 +3887,8 @@ export interface components {
       version: string;
       /** @enum {string} */
       status: "online" | "draining" | "offline";
+      /** @description ADR-0096 § 2.4's registration fact (`workers.local_profile`): true only for the one worker `communication local` started inside its own process, which is the only runner that may lease a turn whose profile records `os_user`. The worker states it in Go and no environment variable can set it, so the fleet view's answer is what the registering process is, not what its environment claimed. */
+      readonly local_profile: boolean;
       /** Format: date-time */
       started_at: string;
       /** Format: date-time */
@@ -3911,6 +4052,46 @@ export interface components {
       /** Format: date-time */
       checked_at: string | null;
       login: components["schemas"]["AgentLogin"] | null;
+    };
+    /**
+     * LocalAgentList
+     * @description The `listLocalAgents` body. `agents` always carries one row per catalog id in catalog order (`claude`, `codex`, `pi`): an agent discovery could not look at is an `acp_unknown` row, never a missing row, because a first-run card that silently dropped an agent would read as "this machine cannot run it".
+     */
+    LocalAgentList: {
+      agents: components["schemas"]["LocalAgent"][];
+      /**
+       * Format: date-time
+       * @description When this probe ran. A cached answer (the route caches for sixty seconds) reports the moment it was taken from, not the moment it was served, so a card can say "checked a minute ago" truthfully.
+       */
+      checked_at: string;
+    };
+    /**
+     * LocalAgent
+     * @description One coding agent as this machine was found to be (ADR-0096 L-D5). The row is a report, not a verdict: `state` and `signed_in` are orthogonal, and every `null` here means "nobody observed it", never "no".
+     */
+    LocalAgent: {
+      /**
+       * @description Launcher id — the same key agent profiles' `launcher_id` uses.
+       * @enum {string}
+       */
+      id: "claude" | "codex" | "pi";
+      /** @description Human-facing harness name, from the launcher registry (ADR-0051), with the adapter suffix the registry adds for two of them trimmed: the card names the agent, not the bridge process. */
+      name: string;
+      /**
+       * @description Discovery's ACP state. `found` is a harness whose adapter is not installed; `acp_failed` is an adapter that was spawned and answered badly; `acp_unknown` is a probe that ran out of time or was never run, and is deliberately not spelled as a failure.
+       * @enum {string}
+       */
+      state: "not_installed" | "found" | "acp_ok" | "acp_failed" | "acp_unknown";
+      /** @description First version token `<harness> --version` printed, or null. */
+      version: string | null;
+      /** @description Whether the harness has its own credentials, probed by presence of its credential store — never by a model call, and never by reading a secret value. Null means discovery has no reliable local probe for this harness. */
+      signed_in: boolean | null;
+      /** @description Absolute path of the resolved harness CLI, or null when it was not found. One of the two paths this route may publish; no home directory, config file or environment value is ever included. */
+      harness_path: string | null;
+      /** @description Absolute path of the resolved ACP adapter executable (`claude-agent-acp`, `codex-acp`, `pi-acp`), or null when it was not found. */
+      adapter_path: string | null;
+      /** @description The one command to run next, chosen by the precedence `communication doctor --agents` prints its hint lines in: an adapter that is missing gets its install command, anything else that cannot sign in gets the sign-in command. Null for a row with nothing to fix (`acp_ok` and signed in), because the card should not offer a command nobody needs. */
+      hint: string | null;
     };
     /** AgentAccountList */
     AgentAccountList: {
@@ -8053,6 +8234,145 @@ export interface components {
       turn_id: string | null;
     };
     /**
+     * VisualList
+     * @description ADR-0097 § 2's rail: the documents of one conversation, head summary each. `visuals` is `[]` for a thread with nothing drawn, never null — the chat must not have to tell an empty rail from a failed read.
+     */
+    VisualList: {
+      /** @description The cap is enforced by the store's own `LIMIT`, not by the caller's restraint: a conversation with 201 documents answers 200 rather than a body that violates this schema. The order is by recency, so what a long conversation loses is its oldest documents — the half a Shows rail does not draw first. */
+      visuals: components["schemas"]["VisualDocument"][];
+    };
+    /**
+     * VisualDocument
+     * @description A visual document as a reader sees it: its identity, the head pointer, and the two facts the rail is drawn from. Never a body (that is `revision.body` on the single-document read) and never a project id: a document's project is not something a reader needs, and naming it would make an id lookup look like a cross-project read. `title` and `lens` come from the head body, so a revise that renamed the document is what the rail shows.
+     */
+    VisualDocument: {
+      /** Format: uuid */
+      id: string;
+      /** @description The head body's title, 1-120 characters (the validator's own cap). */
+      title: string;
+      /**
+       * @description Which lens the document is drawn with (V-D3). A document keeps its lens: `revise` refuses to turn a graph into a tree.
+       * @enum {string}
+       */
+      lens: "graph" | "tree";
+      /** @description The newest revision number. This is also the `base_revision` a `revise` must carry to land at `head_revision + 1`. */
+      head_revision: number;
+      /**
+       * Format: date-time
+       * @description When the head moved, from the database clock. Recomputing a revision's `stale` flag does not move it: refreshing a rail is not activity.
+       */
+      updated_at: string;
+    };
+    /**
+     * VisualRevision
+     * @description One immutable revision of one document, with the body a reader renders. The body is the `visual-doc/v1` object as it was **stored** — canonical, and with every materialized secret already replaced by `[REDACTED]`, so what a reader sees is what the row holds (ADR-0097 § 3). Nothing in it is markup: `internal/visuals` refuses unknown fields, URLs, absolute paths and control characters, and `ui/src` draws the result with its own components.
+     */
+    VisualRevision: {
+      /** @description Which revision this is; 1 is the publish. */
+      revision: number;
+      /** @description The parsed `visual-doc/v1` document (`schema`, `lens`, `title`, optional `summary`, and the `graph` or `tree` the lens names). Structurally open here because `internal/visuals` is the single authority on its shape — a second description in this document would be a second rule to fall out of date. */
+      body: {
+        [key: string]: unknown;
+      };
+      /**
+       * @description Advisory (ADR-0097 § 4): a later turn of this same conversation touched a path this revision refs. `false` when the revision refs nothing at all, and a read never recomputes the answer here — the recomputation belongs beside the changed-path manifest that proves it.
+       *     DEFERRED, and served as such: nothing computes the flag yet, so every row reads `false` and ADR-0097 § 4's flip is not yet observable. The store's one writer of the column (`MarkStale`) exists, is tested, and has no caller; when the computation lands the flag changes meaning without changing this schema, which is why the field ships now and the proof does not.
+       */
+      stale: boolean;
+      /** Format: date-time */
+      created_at: string;
+      /**
+       * Format: uuid
+       * @description The turn that wrote this revision: every diagram is attributable to an agent run and, through its token, to a human owner.
+       */
+      turn_id: string;
+    };
+    /**
+     * VisualRead
+     * @description The single-document read: which document, which revision of it, and the history the reader can switch to. All three halves are always present, so a renderer never asks "which document?" of a body it cannot name, and a revision switcher never learns a revision exists by failing to fetch it. A body read that cannot answer its own history fails rather than returning a short list, so `revisions` never contradicts `revision`.
+     */
+    VisualRead: {
+      document: components["schemas"]["VisualDocument"];
+      revision: components["schemas"]["VisualRevision"];
+      /** @description Every revision of this document, ascending from the publish, whatever revision the read itself returned: the list ADR-0097 § 2 promises the browser read, with the numbers and dates a switcher draws and no bodies. */
+      revisions: {
+        revision: number;
+        /** Format: date-time */
+        created_at: string;
+        /** @description The same advisory flag as `revision.stale`, with the same deferral recorded there: computed by nothing today, so `false` for every row. */
+        stale: boolean;
+      }[];
+    };
+    /**
+     * VisualWriteResult
+     * @description A `publish` or `revise` that landed: the document as it now stands, and the revision number the write reached. The number is the answer to "what must my next `base_revision` be", which is why it is reported even when the caller can compute it — the caller must not have to trust its own arithmetic about a race it may have lost.
+     */
+    VisualWriteResult: {
+      document: components["schemas"]["VisualDocument"];
+      revision: number;
+    };
+    /**
+     * VisualPublish
+     * @description The `publish` envelope: the conversation to draw into, and the document. Nothing else — a new document's title and lens are read out of the body by the store, so an envelope field for either would be a second claim to disagree with the body about.
+     */
+    VisualPublish: {
+      /**
+       * Format: uuid
+       * @description Must be the token's own conversation. Anything else is `403` with an audit row: a per-turn grant cannot address another chat, not even a chat of its own project.
+       */
+      conversation_id: string;
+      body: components["schemas"]["VisualDocumentBody"];
+    };
+    /**
+     * VisualRevise
+     * @description The `revise` envelope. `base_revision` is **required**: a revise that does not name what it is against is a blind overwrite wearing a compare-and-swap's clothes, and it is refused `422` rather than assumed to mean the head.
+     */
+    VisualRevise: {
+      /** @description The revision the caller read. The append lands at `base_revision + 1`, and if the head is no longer `base_revision` the answer is `409` `base_revision_stale` carrying `head_revision`. */
+      base_revision: number;
+      body: components["schemas"]["VisualDocumentBody"];
+    };
+    /**
+     * VisualDocumentBody
+     * @description A `visual-doc/v1` document: the typed JSON `internal/visuals` validates and `ui/src` draws. At most 256 KiB (over that is `413` before the validator runs, not a truncation), no URLs, no absolute paths, no markup, no unknown fields — and never a credential: a body naming a live `vis_…` or `cot_…` token is refused `400` rather than laundered through the redactor.
+     */
+    VisualDocumentBody: {
+      [key: string]: unknown;
+    };
+    /**
+     * VisualProblem
+     * @description A `problem+json` refusal of this surface with its stable `code`, and — for `visual_document_invalid` — the validator's `problems[]`: a JSON pointer and the rule that pointer broke, so an agent can fix the document instead of guessing at it. `detail` counts the problems and never quotes one, and no member of this body carries document text (ADR-0097 § 2: the problem list *is* the agent-facing error format). The validator names rules and quotes nothing; a pointer into a caller-chosen key name carries that key's own text, so anything in `path` or `message` that reads as a live credential is answered as `[REDACTED]`. `problems[]` is the validator's own order, capped at 50.
+     */
+    VisualProblem: {
+      /**
+       * Format: uri-reference
+       * @description `https://communication.dev/errors/<code>` for the codes this surface answers with: `visual_document_invalid`, `visual_document_too_large`, `visual_body_carries_token`, `visual_envelope_invalid`, `lens_change_refused`, `invalid_revision`. Every 4xx of this surface is a `VisualProblem`, so every one of them names its code: a refusal written as an `about:blank` problem with no `code` would violate this schema from the route that documents it.
+       */
+      type: string;
+      title: string;
+      status: number;
+      detail?: string;
+      /** @description The stable machine code a client switches on. */
+      code: string;
+      /** @description The validator's diagnostics, in its own order. */
+      problems?: {
+        /** @description RFC 6901 JSON pointer into the document (`""` for a problem with the document as a whole, e.g. a body that is not an object). */
+        path: string;
+        /** @description The rule, without the offending text. */
+        message: string;
+      }[];
+    };
+    /**
+     * VisualConflictProblem
+     * @description The compare-and-swap miss: `base_revision_stale` with the head the caller must rebase on. A 409 that did not say what the head is now would tell the agent to lose its work twice.
+     */
+    VisualConflictProblem: components["schemas"]["VisualProblem"] & {
+      /** @constant */
+      code: "base_revision_stale";
+      /** @description The document's current head, or 0 when the store could not be asked twice (a caller that receives 0 re-reads the document rather than guessing). */
+      head_revision: number;
+    };
+    /**
      * Communication durable event envelope
      * @description Envelope for every row of the `domain_events` journal and every `data:` frame of the project SSE stream (communication-spec/09-api-events-data.md, 'Durable event envelope'). Identifiers are Postgres `uuid` values rendered as strings; timestamps are RFC 3339 in UTC. `global_seq` is the monotonic replay cursor used for SSE `Last-Event-ID` / `?after=`. The envelope is stable; the shape of `payload` is defined per event `type` and per `schema_version` by the event type's own schema.
      * @example {
@@ -8385,6 +8705,42 @@ export interface components {
          *       "title": "Authentication Unavailable",
          *       "status": 503,
          *       "detail": "The server could not verify the orchestrator token. Try again shortly."
+         *     }
+         */
+        "application/problem+json": components["schemas"]["Problem"];
+      };
+    };
+    /** @description `401` on a `/api/v1/visuals` tool route: no `Authorization: Bearer` header, an invalid/expired/revoked visuals token, a grant whose turn, project or conversation is missing, or a token whose turn no longer holds a live lease (the lease IS the token's life, ADR-0097 § 2). A request carrying only a session cookie is refused the same way — the tool surface never runs on a browser session — and a deployment with no visuals verifier mounted answers this to every tool request rather than a `404` a caller could read as "this feature does not exist here". */
+    VisualsUnauthorized: {
+      headers: {
+        "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+        [name: string]: unknown;
+      };
+      content: {
+        /**
+         * @example {
+         *       "type": "https://communication.dev/errors/unauthenticated",
+         *       "title": "Unauthenticated",
+         *       "status": 401,
+         *       "detail": "A visuals token is required (Authorization: Bearer)."
+         *     }
+         */
+        "application/problem+json": components["schemas"]["Problem"];
+      };
+    };
+    /** @description `503` on a `/api/v1/visuals` tool route: the token verifier could not decide (the store behind it is unreachable). An outage is never reported as a bad token, so a retry later is the right client behaviour. */
+    VisualsAuthUnavailable: {
+      headers: {
+        "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+        [name: string]: unknown;
+      };
+      content: {
+        /**
+         * @example {
+         *       "type": "https://communication.dev/errors/authentication-unavailable",
+         *       "title": "Authentication Unavailable",
+         *       "status": 503,
+         *       "detail": "The server could not verify the visuals token. Try again shortly."
          *     }
          */
         "application/problem+json": components["schemas"]["Problem"];
@@ -8856,6 +9212,56 @@ export interface operations {
       };
       401: components["responses"]["Unauthorized"];
       403: components["responses"]["Forbidden"];
+    };
+  };
+  listLocalAgents: {
+    parameters: {
+      query?: {
+        /** @description `1` or `true`, in either letter case, bypasses the sixty-second cache and probes again. The flag is parsed strictly: an absent one takes the cache, and any other value — `false`, `0`, `yes`, an empty one, the parameter twice — answers `400`. Quietly serving the cache a caller asked to skip is the one way this route could ship stale rows under a "just checked" label, so a malformed flag is refused instead of guessed at. */
+        refresh?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The catalog as this machine was found to be. */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalAgentList"];
+        };
+      };
+      /** @description `refresh` carried a value this route does not understand. Nothing was cached and nothing was probed. */
+      400: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "type": "about:blank",
+           *       "title": "Bad Request",
+           *       "status": 400,
+           *       "detail": "refresh must be 1 or true, or left off entirely."
+           *     }
+           */
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      401: components["responses"]["Unauthorized"];
+      /** @description No endpoint: this replica is a team deployment, where the route is never mounted. A `404` here is the absence of a feature, not a missing record. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
     };
   };
   getMe: {
@@ -10960,6 +11366,301 @@ export interface operations {
         };
       };
       503: components["responses"]["OrchestratorAuthUnavailable"];
+    };
+  };
+  listConversationVisuals: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Conversation id (`uuid`). Conversation routes are not nested under a project: the conversation's own project membership is the authorization scope, checked on every request, and a caller outside that project gets `404` so existence is not disclosed. */
+        conversationId: components["parameters"]["ConversationId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The thread's documents, most recently active first (`no-store`). */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualList"];
+        };
+      };
+      401: components["responses"]["Unauthorized"];
+      /** @description No such thread, or the caller is not a member of its project — the same answer, so this route cannot be used to probe for a thread. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description `conversationId` is not a uuid (`visual_document_invalid`, pointing at `/conversationId`). Checked before any lookup, so a typo never reaches the datastore. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description The document store could not answer. Never a silent empty list. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getVisualDocument: {
+    parameters: {
+      query?: {
+        /** @description Which revision to read. Absent means the head. Anything that is not a whole number of at least 1 is `422` — never clamped, because a reader that asked for revision 0 and got the head would be shown an answer it did not ask for. */
+        revision?: number;
+      };
+      header?: never;
+      path: {
+        /** @description The visual document's id. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The document and the revision asked for (`no-store`). */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualRead"];
+        };
+      };
+      401: components["responses"]["Unauthorized"];
+      403: components["responses"]["Forbidden"];
+      /** @description No such document, not your document, or a revision the history does not hold — one answer for all three (ADR-0097 Security: the surface cannot be probed for existence). Through the token door it is also the answer for an `id` that is not a uuid, because that door must not let a caller tell a typo from a missing document; the cookie door answers `422` for the same request. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description `id` is not a uuid (through the cookie door only), or `revision` is not a revision number. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description The document store could not answer. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  listVisualsForTokenConversation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The token's conversation, most recently active first (`no-store`). */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualList"];
+        };
+      };
+      401: components["responses"]["VisualsUnauthorized"];
+      503: components["responses"]["VisualsAuthUnavailable"];
+    };
+  };
+  publishVisualDocument: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VisualPublish"];
+      };
+    };
+    responses: {
+      /** @description The document as it now stands, and the revision the write landed at (1) — the number the next `revise` must base against. */
+      201: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualWriteResult"];
+        };
+      };
+      /** @description The body is not this endpoint's envelope (`visual_envelope_invalid`), or it names a live credential (`visual_body_carries_token`). Both answers carry the `code` `VisualProblem` requires, and neither repeats what it refused. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      401: components["responses"]["VisualsUnauthorized"];
+      /** @description `conversation_id` is not the token's own conversation — audited, and nothing was written. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The grant's triple is not one row. A publish fences on the store's own check that the turn, its conversation and that conversation's project agree with each other, and a token whose turn was deleted, or whose chat moved, fails that check. It answers `404` and not `403` for the reason every other refusal here hides existence: the answer must not confirm which half of the triple the caller got wrong, and nothing was written either way. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description `visual_document_too_large`: over 256 KiB, refused before parsing. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description `visual_document_invalid` — the validator's `problems[]` (pointer and rule each), and the document wrote nothing. A required `conversation_id` missing from the envelope is pointed at too. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description The verifier or the document store could not answer. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  reviseVisualDocument: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The visual document's id. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VisualRevise"];
+      };
+    };
+    responses: {
+      /** @description The document as it now stands and the revision it landed at. */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualWriteResult"];
+        };
+      };
+      /** @description Not this endpoint's envelope (`visual_envelope_invalid`), or the body names a credential (`visual_body_carries_token`). Both answers carry a `code`, and neither repeats what it refused. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      401: components["responses"]["VisualsUnauthorized"];
+      403: components["responses"]["Forbidden"];
+      /** @description No such document, or a document of another project — one answer, so a token cannot walk the surface looking for ids it may not touch. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description `base_revision_stale`, and `head_revision` says what the head is now: re-read, then decide whether to rebase or stop. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualConflictProblem"];
+        };
+      };
+      /** @description `visual_document_too_large`: over 256 KiB, refused before parsing. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description `visual_document_invalid` — the validator's `problems[]`, including `/base_revision` when the caller did not name a base to revise against. Nothing was written. A body the schema accepts and this document will not — one that declares the other lens — is `lens_change_refused`: the rule is ADR-0097 § 2's, a document keeps its lens, the answer is a refusal of the body rather than the `409` that would tell the caller to rebase onto an unmoved head, and the document stands where it was. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["VisualProblem"];
+        };
+      };
+      /** @description The verifier or the document store could not answer. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
     };
   };
   listConversationsCrossProject: {

@@ -21,6 +21,13 @@ type WorkerView struct {
 	Status          string    `json:"status"`
 	StartedAt       time.Time `json:"started_at"`
 	LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
+	// LocalProfile is ADR-0096 § 2.4's registration fact (workers.local_profile,
+	// written only by the worker process that states it). The fleet view needs it
+	// because it is the one answer the `/manage/runners` page cannot derive: which
+	// runner is this installation's own, i.e. the only one that may ever run an
+	// `os_user` turn. It is the same column the turn-claim predicate reads, so the
+	// page and the guard cannot disagree.
+	LocalProfile bool `json:"local_profile"`
 }
 
 // WorkerStore reads the worker registry. Registration itself happens through
