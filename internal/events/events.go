@@ -344,6 +344,17 @@ const (
 	// scoped twin of agent.profile.updated — the profile has no project, so the
 	// journal row carries organization_id alone and project_id stays NULL.
 	TypeAgentProfileAPMLocked = "agent.profile.apm_locked"
+	// TypeAgentProfileVisualsChanged is ADR-0097 § 2's audit row: an agent
+	// profile's visuals opt-in moved. Enabling an app tool for a coding agent is
+	// the enablement event spec 08's opt-in rule asks for, so it is journaled as
+	// its own row rather than folded into agent.profile.updated: the question the
+	// audit answers is "who made this profile able to publish into a chat, from
+	// when to when", and a payload-only reader must be able to answer it. The
+	// name is spelled with the ADR's own underscore (`agent_profile.…`) because
+	// the envelope schema's type pattern admits underscores in the first segment
+	// (api/schemas/event-envelope.schema.json, ADR-0049), which the ADR-0030
+	// family above predates and names accordingly.
+	TypeAgentProfileVisualsChanged = "agent_profile.visuals.changed"
 )
 
 // Agent sign-in (ADR-0085): the journal rows around one agent_logins attempt.
@@ -1404,6 +1415,28 @@ type AgentProfileUpdatedPayload struct {
 	// the event that records a moved list also records the digest that died with
 	// it (nil here means the write carried no digest and none was recorded).
 	APMCollections []APMCollectionPinPayload `json:"apm_collections,omitempty"`
+	// VisualsEnabled is the profile's visuals opt-in after this write (ADR-0097
+	// § 2): the row state, always present, so an update that moved the flag is
+	// readable from agent.profile.updated alone. The dedicated
+	// agent_profile.visuals.changed row rides the same transaction with the
+	// previous value and the actor repeated in its payload — that is the ADR's
+	// audit name, and a reader switching on the enablement keys on it.
+	VisualsEnabled bool `json:"visuals_enabled"`
+}
+
+// AgentProfileVisualsChangedPayload is agent_profile.visuals.changed
+// (ADR-0097 § 2): the profile, the profile version the move landed as, the
+// flag's previous and new value, and the human who moved it (repeated in the
+// payload the way project.orchestrator.changed repeats its actor, so a
+// payload-only reader answers who enabled the tool). A version restore that
+// moves the flag writes the row too — the audit is about the value moving,
+// not about which route moved it.
+type AgentProfileVisualsChangedPayload struct {
+	ProfileID              string `json:"profile_id"`
+	Version                int    `json:"version"`
+	PreviousVisualsEnabled bool   `json:"previous_visuals_enabled"`
+	VisualsEnabled         bool   `json:"visuals_enabled"`
+	ActorUserID            string `json:"actor_user_id"`
 }
 
 // AgentProfileAPMLockedPayload is agent.profile.apm_locked: the worker's

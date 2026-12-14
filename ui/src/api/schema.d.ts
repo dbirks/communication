@@ -4377,10 +4377,12 @@ export interface components {
       apm_collections?: components["schemas"]["APMCollectionPin"][];
       /** @description The profile's pinned display model (ADR-0068, `04`'s `model_preference` axis, first cut): the `gpt-5` a transcript divider and the agents list render beside the profile name. Nothing in the launch path reads it — the harness still gets its model from the launcher's own configuration — so a value here is a display promise, never a capability claim. Null means the profile names no model (the harness default), the honest state. */
       model?: string | null;
+      /** @description ADR-0097 § 2's per-profile visuals opt-in: may an agent running under this profile be minted a visuals token and publish typed visual documents (diagrams, file trees) into its own conversation's "Shows" rail? Always emitted by the server (the column is NOT NULL DEFAULT false — false is an answer, never a missing read); it is not listed in `required` only because the member is newer than the required list and a consumer must treat its absence as false. A token is minted ONLY for a profile with the flag on, and a write that leaves the flag off revokes the profile's live visuals tokens in the same transaction. Writing it is the same library-role-gated profile write every other capability uses, and every change of it journals an audit row (`agent_profile.visuals.changed` with previous value, new value and actor). In `communication local` the single tenant is the owner on their own machine, which is why the local bootstrap's own profiles are enabled there and off by default in team deployments. */
+      visuals_enabled?: boolean;
     };
     /**
      * AgentProfileCreate
-     * @description POST /api/v1/agent-profiles. Two fields, and deliberately no `permission_mode`, no `apm_*`, no sandbox/workspace/commit axis: a new profile is a launch descriptor whose APM pin is recorded later, by whoever holds the lockfile digest (ADR-0030).
+     * @description POST /api/v1/agent-profiles. A name, a launcher, and optionally a display model, attached collections and the visuals opt-in; and deliberately no `permission_mode`, no `apm_*`, no sandbox/workspace/ commit axis: a new profile is a launch descriptor whose APM pin is recorded later, by whoever holds the lockfile digest (ADR-0030).
      * @example {
      *       "name": "Claude Code (pinned skills)",
      *       "launcher_id": "claude"
@@ -4395,10 +4397,12 @@ export interface components {
       model?: string;
       /** @description ADR-0084: a profile may be CREATED with its collection attachments chosen, because an attachment names a bundle somebody already published — which is the very thing a digest exists to verify. What a create still cannot do is record one: the new profile arrives UNLOCKED (`apm_lock_digest` null, ADR-0054 amendment 2) and the launch gate refuses it until an operator locks the flattened set. Every entry must name a PUBLISHED revision of one of this organization's collections; a draft, a missing revision or another organization's collection is refused `422` with code `apm_collection_revision_invalid`. */
       apm_collections?: components["schemas"]["APMCollectionPin"][];
+      /** @description ADR-0097 § 2: create the profile WITH the visuals opt-in on. Absent or false is migration 00043's column default (opted out) — an enablement is an explicit act, journalled as `agent_profile.visuals.changed` like every later move of the flag. In `communication local` the single tenant is the owner on their own machine, which is where a first-run experience may reasonably create opted in. */
+      visuals_enabled?: boolean;
     };
     /**
      * AgentProfileAPMPatch
-     * @description PATCH /api/v1/agent-profiles/{profileId}. All three `apm_*` members present, or all three absent/empty; any partial triple is `422` `apm_pin_incomplete` (see the route description for why). `model` (ADR-0068) is independent of the triple: a body carrying only `model` moves the model column and leaves the pin alone. `apm_collections` (ADR-0084) follows the same absent-means-nothing rule as `model`: absent leaves the stored attachment list alone, and a list (including `[]`, the clear) replaces it — a body carrying ONLY `apm_collections` is not a statement about the ref, the target or the lock and leaves all three as the row has them. CHANGING the list clears `apm_lock_digest` exactly as changing the ref does, and the store drops a digest carried beside a moved list: one digest is sha256 of the lock for ONE dependency list, so a digest that outlives its list describes a context the profile no longer resolves. Unknown fields are refused.
+     * @description PATCH /api/v1/agent-profiles/{profileId}. All three `apm_*` members present, or all three absent/empty; any partial triple is `422` `apm_pin_incomplete` (see the route description for why). `model` (ADR-0068) is independent of the triple: a body carrying only `model` moves the model column and leaves the pin alone. `apm_collections` (ADR-0084) follows the same absent-means-nothing rule as `model`: absent leaves the stored attachment list alone, and a list (including `[]`, the clear) replaces it — a body carrying ONLY `apm_collections` is not a statement about the ref, the target or the lock and leaves all three as the row has them. CHANGING the list clears `apm_lock_digest` exactly as changing the ref does, and the store drops a digest carried beside a moved list: one digest is sha256 of the lock for ONE dependency list, so a digest that outlives its list describes a context the profile no longer resolves. `visuals_enabled` (ADR-0097 § 2) follows the MODEL's rule, not the triple's: absent leaves the stored flag alone (a body carrying only `visuals_enabled` is not a statement about the pin), a value sets it. Setting it false is the real opt-out — the transaction that lands the off value revokes the profile's live visuals tokens in the same commit — and every change of it journals `agent_profile.visuals.changed` with previous value, new value and actor, as does a version restore that lands the flag the other way. Unknown fields are refused.
      * @example {
      *       "apm_package_ref": "mattpocock/skills#v1.3.1",
      *       "apm_target": "claude",
@@ -4417,6 +4421,8 @@ export interface components {
       apm_collections?: components["schemas"]["APMCollectionPin"][];
       /** @description The optimistic-concurrency token (ADR-0058): the profile version the caller last saw, which the write must match or answer 409. Optional because a client that never saw a version writes without a CAS check — the server still bumps and journals every write — but a client that does carry one must carry the right one. `null` is the same answer as absent: no token was carried. */
       version?: number | null;
+      /** @description ADR-0097 § 2: the visuals opt-in. Absent means the write does not carry the flag (the stored value stays — a body carrying only `visuals_enabled` never clears the APM triple, exactly like `model`); a value sets it. `false` is the real opt-out: the transaction that lands the off value revokes the profile's live visuals tokens in the same commit. Every change of the flag journals `agent_profile.visuals.changed` with previous value, new value and actor; a write that carries the value the row already has moves nothing and journals nothing. */
+      visuals_enabled?: boolean;
     };
     /**
      * AgentProfileProblem
@@ -4466,6 +4472,8 @@ export interface components {
           revision: number;
         }[];
         model?: string | null;
+        /** @description ADR-0097 § 2: the visuals opt-in this version froze. Snapshots written before the flag existed carry no key, which decodes to false — restoring one turns the tool off, the truth about that version, and the restore's own transaction revokes the live tokens that a newer enablement had opted in. */
+        visuals_enabled?: boolean;
       };
       /** @description The user id (or worker id, for a lock-written version) that produced the version. */
       created_by: string;

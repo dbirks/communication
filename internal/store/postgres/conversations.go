@@ -132,6 +132,14 @@ type CnvProfile struct {
 	// which copy runs. Empty means this profile attaches nothing, which is the
 	// pre-ADR-0084 state rather than a missing read.
 	APMCollectionPins []APMCollectionPin
+	// VisualsEnabled is the ADR-0097 § 2 per-profile visuals opt-in (migration
+	// 00043): a visuals token is minted only for a profile with this flag on.
+	// It is a plain bool because the column is NOT NULL DEFAULT false — "off" is
+	// an answer, never a missing read. Every write that leaves it off revokes the
+	// profile's live tokens in its own transaction (agent_profiles_write.go's
+	// revoke hook), so a live token beside an off row is a state the database
+	// cannot sit still in.
+	VisualsEnabled bool
 }
 
 // CnvControl is the one-row-per-conversation controller lock. UserID is "" for
@@ -4122,6 +4130,9 @@ func cnvProfileView(p CnvProfile) api.AgentProfileView {
 		APMTarget:      null(p.APMTarget),
 		APMLockDigest:  null(p.APMLockDigest),
 		Model:          null(p.Model),
+		// ADR-0097 § 2: the visuals opt-in is part of the row, always present —
+		// "this profile may not publish" is an answer, not a missing field.
+		VisualsEnabled: p.VisualsEnabled,
 		// ADR-0084: the ordered attachment list is part of the pin view, in the
 		// order stored. [] when the profile attaches nothing — "this profile
 		// stages no collections" is an answer, not a missing field.
@@ -4205,6 +4216,7 @@ func (a APIConversationStore) CreateAgentProfile(ctx context.Context, c api.Call
 		SandboxEnforcement: in.SandboxEnforcement,
 		Collections:        collections,
 		Local:              in.Local,
+		VisualsEnabled:     in.VisualsEnabled,
 	})
 	if err != nil {
 		return api.AgentProfileView{}, cnvProfileAPIErr(err)
@@ -4224,7 +4236,7 @@ func (a APIConversationStore) PatchAgentProfileAPM(ctx context.Context, c api.Ca
 		collections = &pins
 	}
 	profile, err := s.PatchAgentProfileAPMPinned(ctx, prjAPICaller(c), profileID,
-		in.APMPackageRef, in.APMTarget, in.APMLockDigest, in.Version, in.Model, collections)
+		in.APMPackageRef, in.APMTarget, in.APMLockDigest, in.Version, in.Model, collections, in.VisualsEnabled)
 	if err != nil {
 		return api.AgentProfileView{}, cnvProfileAPIErr(err)
 	}

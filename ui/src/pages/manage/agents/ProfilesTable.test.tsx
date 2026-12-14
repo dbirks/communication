@@ -117,4 +117,20 @@ describe("ProfilesTable", () => {
     // Used by: the honest dash (no per-profile usage read).
     expect(screen.getByTestId("agent-row-p-1").textContent).toContain("—");
   });
+
+  it("tags a visuals-enabled row 'Shows' and leaves the opted-out rows untagged", () => {
+    renderTable([
+      profile({ id: "p-1", name: "Speaker", visuals_enabled: true }),
+      profile({ id: "p-2", name: "Silent" }),
+      profile({ id: "p-3", name: "Explicitly off", visuals_enabled: false }),
+    ]);
+    // The tag rides the opted-in row's Name cell, the word the rail uses.
+    const tag = screen.getByTestId("profile-visuals-tag-p-1");
+    expect(tag.textContent).toBe("Shows");
+    expect(screen.getByTestId("agent-row-p-1").textContent).toContain("Shows");
+    // Absent and explicit-false are the same answer: no tag on the row.
+    expect(screen.queryByTestId("profile-visuals-tag-p-2")).toBeNull();
+    expect(screen.queryByTestId("profile-visuals-tag-p-3")).toBeNull();
+    expect(screen.getByTestId("agent-row-p-2").textContent).not.toContain("Shows");
+  });
 });

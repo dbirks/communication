@@ -74,6 +74,14 @@ type AgentProfileSnapshot struct {
 	// Pre-0084 snapshots have no key and decode to nil, which restores as "this
 	// version attached no collections" — the truth about that version.
 	APMCollectionPins []APMCollectionPin `json:"apm_collections"`
+	// VisualsEnabled is ADR-0097 § 2's per-profile visuals opt-in, mirrored into
+	// the frozen snapshot like the other columns a version freezes. Pre-0097
+	// snapshots have no key and decode to false, which restores as "this version
+	// did not opt in" — the truth about that version, and the honest direction of
+	// travel: restoring a pre-opt-in version of an opted-in profile turns the tool
+	// OFF, and CommitAgentProfileWrite's revoke arm is what makes that turn cost
+	// the profile's live tokens in the same commit that lands it.
+	VisualsEnabled bool `json:"visuals_enabled"`
 }
 
 // Marshal encodes a snapshot into the JSONB column's bytes.
@@ -166,13 +174,26 @@ func CommitAgentProfileWrite(ctx context.Context, q prjQuerier, profileID, orgID
 		UPDATE agent_profiles
 		SET version = $1, name = $2, launcher_id = $3, permission_mode = $4,
 		    apm_package_ref = $5, apm_target = $6, apm_lock_digest = $7, model = $8,
-		    apm_collections = $12::jsonb
+		    apm_collections = $12::jsonb, visuals_enabled = $13::boolean
 		WHERE id = $9::uuid AND organization_id = $10::uuid AND version = $11::int`,
 		newVersion, w.State.Name, w.State.LauncherID, w.State.PermissionMode,
 		apmNullToAny(w.State.APMPackageRef), apmNullToAny(w.State.APMTarget), apmNullToAny(w.State.APMLockDigest),
 		apmNullToAny(w.State.Model),
-		profileID, orgID, p.Version, string(collectionsJSON)); err != nil {
+		profileID, orgID, p.Version, string(collectionsJSON), w.State.VisualsEnabled); err != nil {
 		return CnvProfile{}, 0, fmt.Errorf("postgres: write agent profile version %d: %w", newVersion, err)
+	}
+	// ADR-0097 § 2's opt-in rule applies to a restore exactly as to a PATCH: the
+	// snapshot freezes the flag, so a version-restore write that names the column
+	// owes the same revoke the profile-write path runs — a write leaving the row
+	// opted out ends the profile's live visuals tokens in the SAME transaction
+	// (RevokeForProfileTx takes the caller's querier, so on a rolled-back restore
+	// both the flag and the revocation are undone together; Resolve re-checks the
+	// flag every call regardless, and the revoke is what makes the revocation a
+	// fact of the write rather than a window until the next request).
+	if !w.State.VisualsEnabled {
+		if _, err := RevokeForProfileTx(ctx, q, profileID); err != nil {
+			return CnvProfile{}, 0, err
+		}
 	}
 	if _, err := q.Exec(ctx, `
 		INSERT INTO agent_profile_versions
@@ -193,6 +214,7 @@ func CommitAgentProfileWrite(ctx context.Context, q prjQuerier, profileID, orgID
 	if p.APMCollectionPins == nil {
 		p.APMCollectionPins = []APMCollectionPin{}
 	}
+	p.VisualsEnabled = w.State.VisualsEnabled
 	return p, newVersion, nil
 }
 
@@ -353,8 +375,9 @@ func (s *CnvStore) restoreAgentProfileVersion(ctx context.Context, c Caller, pro
 	}
 	var current CnvProfile
 	if err := s.Pool.QueryRow(ctx, `
-		SELECT version FROM agent_profiles
-		WHERE id = $1::uuid AND organization_id = $2::uuid`, profileID, c.OrganizationID).Scan(&current.Version); err != nil {
+		SELECT version, visuals_enabled FROM agent_profiles
+		WHERE id = $1::uuid AND organization_id = $2::uuid`, profileID, c.OrganizationID).
+		Scan(&current.Version, &current.VisualsEnabled); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return CnvProfile{}, 0, ErrProfileNotFound
 		}
@@ -372,6 +395,30 @@ func (s *CnvStore) restoreAgentProfileVersion(ctx context.Context, c Caller, pro
 	})
 	if err != nil {
 		return CnvProfile{}, 0, err
+	}
+	// ADR-0097 § 2's audit rule reads a restore like any other move of the flag:
+	// "every enablement change writes agent_profile.visuals.changed", and a
+	// restore that lands a snapshot with the flag the other way IS a change.
+	// CommitAgentProfileWrite already revoked the profile's live tokens inside
+	// this same transaction when the restore landed off; the audit row is
+	// appended on the success path — a restore's state, history and revoke are
+	// one CAS-guarded write, and a journal row that names a version the history
+	// never landed would be worse than none. The flag comparison uses the
+	// pre-write read above and the landed p; a concurrent move lost the CAS (the
+	// write refused), so the pair cannot disagree.
+	if p.VisualsEnabled != current.VisualsEnabled {
+		audit, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return CnvProfile{}, 0, fmt.Errorf("postgres: begin visuals restore audit: %w", err)
+		}
+		defer func() { _ = audit.Rollback(ctx) }()
+		if _, err := AppendEvent(ctx, audit, visualsChangedEvent(
+			c.OrganizationID, profileID, newVersion, current.VisualsEnabled, p.VisualsEnabled, c.UserID)); err != nil {
+			return CnvProfile{}, 0, err
+		}
+		if err := audit.Commit(ctx); err != nil {
+			return CnvProfile{}, 0, fmt.Errorf("postgres: commit visuals restore audit: %w", err)
+		}
 	}
 	return p, newVersion, nil
 }

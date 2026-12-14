@@ -157,3 +157,22 @@ export function permissionModeLabel(mode: string): string {
   if (mode === "os_user") return "Runs as your OS user";
   return mode;
 }
+
+/**
+ * The visuals opt-in in words (ADR-0097 § 2, V-enable). The flag is a wire
+ * boolean (`visuals_enabled`); these are the only two places the product says
+ * what it grants: the editor names the capability (`Can show diagrams`) and
+ * the table tags the profiles that have it (`Shows` — the rail's own word, so
+ * the tag points at the place the feature lives rather than restating the
+ * flag). One spelling here, so the editor and the table can never drift.
+ */
+export const VISUALS_TOGGLE_LABEL = "Can show diagrams";
+export const VISUALS_TOGGLE_HELP =
+  "Lets this agent publish diagrams and file trees into the chat (Shows).";
+export const VISUALS_TAG_LABEL = "Shows";
+
+/** The table's tag: set only when the profile opted in (absent reads false —
+ * the member is newer than every fixture written before it). */
+export function showsVisualsTag(profile: { visuals_enabled?: boolean }): string | null {
+  return profile.visuals_enabled === true ? VISUALS_TAG_LABEL : null;
+}

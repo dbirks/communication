@@ -1638,6 +1638,10 @@ type cnvProfilePatchCall struct {
 	lockDigest    *string
 	askedOrgAdmin bool
 	version       *int
+	// visuals records what the PATCH's `visuals_enabled` member forwarded to the
+	// store: nil means the body did not name it (ADR-0097 § 2's absent-means-
+	// nothing), a pointer records the explicit value.
+	visuals *bool
 }
 
 func (f *cnvFakeStore) createdProfile(name, launcher string) AgentProfileView {
@@ -1674,6 +1678,9 @@ func (f *cnvFakeStore) CreateAgentProfile(_ context.Context, c Caller, in AgentP
 	if in.PermissionMode != "" {
 		view.PermissionMode = in.PermissionMode
 	}
+	// ADR-0097 § 2: the create carries the visuals opt-in as submitted (the zero
+	// value is opted out), and the view answers from it.
+	view.VisualsEnabled = in.VisualsEnabled
 	f.profiles = append(f.profiles, view)
 	f.profileCreated = append(f.profileCreated, in)
 	return view, nil
@@ -1714,9 +1721,15 @@ func (f *cnvFakeStore) PatchAgentProfileAPM(_ context.Context, c Caller, profile
 	set(&p.APMPackageRef, in.APMPackageRef)
 	set(&p.APMTarget, in.APMTarget)
 	set(&p.APMLockDigest, in.APMLockDigest)
+	// ADR-0097 § 2: the flag follows the MODEL's rule, not the triple's — an
+	// absent member moves nothing; an explicit one lands.
+	if in.VisualsEnabled != nil {
+		p.VisualsEnabled = *in.VisualsEnabled
+	}
 	f.profilePatched = append(f.profilePatched, cnvProfilePatchCall{
 		profileID: profileID, packageRef: in.APMPackageRef, target: in.APMTarget,
 		lockDigest: in.APMLockDigest, askedOrgAdmin: c.IsOrgAdmin, version: in.Version,
+		visuals: in.VisualsEnabled,
 	})
 	if in.Version != nil {
 		p.Version = *in.Version + 1

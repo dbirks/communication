@@ -448,3 +448,125 @@ describe("ProfileDetail — the permission axis in words (ADR-0069)", () => {
     );
   });
 });
+
+describe("ProfileDetail — the visuals opt-in (ADR-0097 § 2, V-enable)", () => {
+  /** The detail behind the reads it makes, with the PATCH stubbed per test. */
+  function mountVisuals(profile: AgentProfile, patchStub: RouteStub, canWrite: boolean) {
+    const stubs: RouteStub[] = [
+      { path: "/api/v1/me", body: admin },
+      { path: "/api/v1/projects", body: { items: [] } },
+      { path: "/api/v1/launchers", body: launcherFixture },
+      { path: "/api/v1/system/sandbox", body: sandboxFixture },
+      { path: LIST_PATH, method: "GET", body: { items: [profile] } },
+      {
+        path: `/api/v1/agent-profiles/${profile.id}/versions`,
+        method: "GET",
+        body: { items: [] },
+      },
+      {
+        path: `/api/v1/agent-profiles/${profile.id}/usage`,
+        method: "GET",
+        body: { workflow_count: 0, step_count: 0, uses: [], truncated: false },
+      },
+      patchStub,
+    ];
+    const { requests } = mockFetch(stubs);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ProfileDetail
+            profile={profile}
+            canWrite={canWrite}
+            launchers={launcherFixture.launchers}
+            sandbox={sandboxFixture}
+            apmOpen={false}
+            onApmToggle={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return requests;
+  }
+
+  it("names the toggle and its help, and PATCHes only the flag + the version token", async () => {
+    const profile: AgentProfile = { ...claudeProfile, visuals_enabled: false };
+    const requests = mountVisuals(
+      profile,
+      {
+        path: `/api/v1/agent-profiles/${claudeProfile.id}`,
+        method: "PATCH",
+        body: { ...profile, visuals_enabled: true, version: 2 },
+      },
+      true,
+    );
+    // The label and the ADR's help sentence, in words, not an enum echo.
+    const label = await screen.findByTestId(`profile-visuals-label-${claudeProfile.id}`);
+    expect(label.textContent).toBe("Can show diagrams");
+    expect(screen.getByTestId(`profile-visuals-help-${claudeProfile.id}`).textContent).toBe(
+      "Lets this agent publish diagrams and file trees into the chat (Shows).",
+    );
+    // The switch answers from the flag: off is off.
+    const toggle = screen.getByTestId(`profile-visuals-toggle-${claudeProfile.id}`);
+    expect((toggle as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(toggle);
+    // The write carries ONLY the flag and the CAS token — not the pin, not the
+    // model: a body carrying `visuals_enabled` alone must not touch the APM
+    // triple, and the store relies on exactly that shape.
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/agent-profiles/${claudeProfile.id}`, "PATCH").length,
+      ).toBe(1),
+    );
+    const body = JSON.parse(
+      requestsTo(requests, `/api/v1/agent-profiles/${claudeProfile.id}`, "PATCH")[0].body ?? "{}",
+    );
+    expect(body).toEqual({ visuals_enabled: true, version: 1 });
+  });
+
+  it("shows an opted-in profile's switch on", async () => {
+    mountVisuals(
+      { ...claudeProfile, visuals_enabled: true },
+      { path: `/api/v1/agent-profiles/${claudeProfile.id}`, method: "PATCH", body: claudeProfile },
+      true,
+    );
+    const toggle = await screen.findByTestId(`profile-visuals-toggle-${claudeProfile.id}`);
+    expect((toggle as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("renders the state as words, not a control, for a caller without the library role", async () => {
+    mountVisuals(
+      { ...claudeProfile, visuals_enabled: true },
+      { path: `/api/v1/agent-profiles/${claudeProfile.id}`, method: "PATCH", body: claudeProfile },
+      false,
+    );
+    const line = await screen.findByTestId(`profile-visuals-readonly-${claudeProfile.id}`);
+    expect(line.textContent).toBe("on — read-only for you");
+    expect(screen.queryByTestId(`profile-visuals-toggle-${claudeProfile.id}`)).toBeNull();
+  });
+
+  it("surfaces the server's refusal inline instead of flickering the switch", async () => {
+    const profile: AgentProfile = { ...claudeProfile, visuals_enabled: false };
+    mountVisuals(
+      profile,
+      {
+        path: `/api/v1/agent-profiles/${claudeProfile.id}`,
+        method: "PATCH",
+        status: 403,
+        body: {
+          type: "about:blank",
+          title: "Forbidden",
+          status: 403,
+          detail: "Editing an agent profile requires the organization's library role.",
+        },
+      },
+      true,
+    );
+    const toggle = await screen.findByTestId(`profile-visuals-toggle-${claudeProfile.id}`);
+    fireEvent.click(toggle);
+    const problem = await screen.findByTestId(`profile-visuals-problem-${claudeProfile.id}`);
+    expect(problem.textContent).toContain("Forbidden");
+  });
+});

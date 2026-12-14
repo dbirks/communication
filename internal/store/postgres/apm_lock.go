@@ -238,12 +238,13 @@ func (s *TurnStore) CompleteAPMLockRequest(ctx context.Context, c worker.APMLock
 	if err := tx.QueryRow(ctx, `
 		SELECT id::text, organization_id::text, name, launcher_id, permission_mode, created_at, version,
 		       COALESCE(apm_package_ref, ''), COALESCE(apm_target, ''), COALESCE(apm_lock_digest, ''),
-		       COALESCE(apm_collections, '[]'::jsonb)::text
+		       COALESCE(apm_collections, '[]'::jsonb)::text, visuals_enabled
 		FROM agent_profiles
 		WHERE id = $1::uuid AND organization_id = $2::uuid`,
 		c.ProfileID, c.OrganizationID).Scan(&lockP.ID, &lockP.OrganizationID, &lockP.Name, &lockP.LauncherID,
 		&lockP.PermissionMode, &lockP.CreatedAt, &lockP.Version,
-		&lockP.APMPackageRef, &lockP.APMTarget, &lockP.APMLockDigest, &lockPinsText); err != nil {
+		&lockP.APMPackageRef, &lockP.APMTarget, &lockP.APMLockDigest, &lockPinsText,
+		&lockP.VisualsEnabled); err != nil {
 		return fmt.Errorf("postgres: read agent profile for apm lock %s: %w", c.RequestID, err)
 	}
 	lockPins, err := DecodeAPMCollectionPins([]byte(lockPinsText))
@@ -272,6 +273,13 @@ func (s *TurnStore) CompleteAPMLockRequest(ctx context.Context, c worker.APMLock
 		APMTarget:         apmAnyToPtr(lockP.APMTarget),
 		APMLockDigest:     &frozenDigest,
 		APMCollectionPins: lockPins,
+		// ADR-0097 § 2 (V-enable): the version a lock records freezes the
+		// profile's real visuals flag. The worker's digest write carries no model
+		// (that gap predates this change and rides the restore's null-means-clear
+		// rule); the flag is NOT NULL, so omitting it here would make restoring
+		// this version silently opt an opted-in profile out of visuals — and the
+		// restore's own revoke arm would spend its live tokens for it.
+		VisualsEnabled: lockP.VisualsEnabled,
 	}.Marshal()
 	if err != nil {
 		return fmt.Errorf("postgres: encode apm lock version snapshot: %w", err)

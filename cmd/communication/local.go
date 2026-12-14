@@ -41,6 +41,7 @@ import (
 
 	"github.com/dbirks/communication/internal/api"
 	"github.com/dbirks/communication/internal/api/auth"
+	"github.com/dbirks/communication/internal/artifacts"
 	"github.com/dbirks/communication/internal/local"
 	"github.com/dbirks/communication/internal/local/pg"
 	"github.com/dbirks/communication/internal/store/postgres"
@@ -227,6 +228,12 @@ func runLocalWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 	// what TestRunLocalRefusesABadFolderBeforeTouchingAnything holds open.
 	layout, err := local.Resolve(opts.dataDir)
 	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	// A data dir under the system temp tree is an argument refusal, and it is read
+	// as one before anything boots — see refuseTempDataDir.
+	if err := refuseTempDataDir(layout); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
@@ -465,6 +472,37 @@ func runLocalWith(ctx context.Context, args []string, stdout, stderr io.Writer, 
 // errLocalShutdown is the cause recorded when this command ends its PostgreSQL:
 // a deliberate stop by the process that owns the cluster, never a failure.
 var errLocalShutdown = errors.New("communication local: stopping the embedded database")
+
+// refuseTempDataDir is ADR-0019 P9 at the command line rather than at the boot of
+// a component. The local profile derives its artifact root from the data dir, and
+// internal/artifacts refuses an artifact root under the system temp tree, because
+// probes C-TMP1/C-TMP3 (docs/compatibility/M3-PROBES.md) measured that a sandboxed
+// agent writes there — a root under it is a root the agent could have planted.
+// The rule itself stays where it lives: this calls `artifacts.RejectTempRoot` on
+// the derived root and rephrases nothing about it.
+//
+// What moved is when the person hears about it. The refusal used to arrive as
+// `artifacts: invalid input: …/artifacts is under /tmp …` on a component's stderr,
+// followed by "a component exited before the API became ready" — after the
+// PostgreSQL bundle had been fetched, initdb had run and 44 migrations had been
+// applied — which reads as a broken installation rather than as the refusal of one
+// argument it is. It now sits beside the other argument refusals: exit 2, one
+// line, no write, no boot.
+//
+// The traversal case is passed through as the artifacts package words it, because
+// a directory whose NAME contains ".." is not under the temp tree and must not be
+// reported as if it were.
+func refuseTempDataDir(layout local.Layout) error {
+	err := artifacts.RejectTempRoot(layout.Artifacts)
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(layout.Root, "..") {
+		return fmt.Errorf("communication local: --data-dir %s: %w", layout.Root, err)
+	}
+	return fmt.Errorf("communication local: --data-dir %s is under the system temp directory, "+
+		"which a sandboxed agent can write; choose a directory outside it", layout.Root)
+}
 
 // startLocalPG brings the embedded cluster up on a context of its own rather
 // than the signal context, because the shutdown order ADR-0096 § 1.2 asks for is
@@ -1129,6 +1167,50 @@ func seedLocal(ctx context.Context, databaseURL string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("local project: %w", err)
+		}
+	}
+	// ADR-0097 § 2 (V-enable): the migration-seeded profiles exist once the
+	// bootstrap organization exists, so the opt-in rides the same first-run
+	// branch as the project. See seedLocalVisuals for why exactly here.
+	return seedLocalVisuals(ctx, &postgres.CnvStore{Pool: pool}, caller)
+}
+
+// seedLocalVisuals opts the local organization's profiles into visuals — the
+// one place the ADR's team default is deliberately inverted, and only for the
+// single-user profile of a machine the operator owns.
+//
+// `communication local` seeds no profiles of its own: the two rows a fresh
+// local launch shows are migration 00003's ("Claude Code", "Codex"), inserted
+// into the same default organization this bootstrap adopts. They default OFF
+// (00043's column default, ADR-0097's team posture), which on the shared
+// deployment is the point — but on a single-user local box it only hides a
+// capability the same ADR already grants unconditionally via the worker's
+// file-based token bootstrap. An operator who opens a fresh `communication
+// local` and does not see "Can show diagrams" working has to conclude the
+// feature does not exist.
+//
+// The write goes through the production profile-write path, not a raw UPDATE:
+// each opted-in profile lands a new version whose snapshot freezes the flag,
+// and each enablement journals its own `agent_profile.visuals.changed` row
+// false→true with the local principal as actor — so even the deliberate
+// inversion leaves the audit trail the ADR demands.
+//
+// First run only, and only profiles currently OFF: this runs in the branch
+// that creates the Local project, which exists exactly once per database, so a
+// later opt-out made through the UI is never steamrolled by the next launch.
+func seedLocalVisuals(ctx context.Context, cnv *postgres.CnvStore, caller postgres.Caller) error {
+	profiles, err := cnv.ListAgentProfiles(ctx, caller)
+	if err != nil {
+		return fmt.Errorf("local visuals: list profiles: %w", err)
+	}
+	on := true
+	for _, p := range profiles {
+		if p.VisualsEnabled {
+			continue
+		}
+		if _, err := cnv.PatchAgentProfileAPMPinned(ctx, caller, p.ID,
+			nil, nil, nil, nil, nil, nil, &on); err != nil {
+			return fmt.Errorf("local visuals: opt in %q: %w", p.Name, err)
 		}
 	}
 	return nil

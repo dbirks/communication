@@ -235,6 +235,12 @@ type AgentProfileCreateInput struct {
 	// DIGEST — a profile created with collections is an UNLOCKED pin (ADR-0054
 	// amendment 2), refused at launch until an operator locks the flattened set.
 	APMCollectionPins []APMCollectionPin `json:"apm_collections,omitempty"`
+	// VisualsEnabled (ADR-0097 § 2) is the optional visuals opt-in a profile may
+	// be CREATED with: absent or false is migration 00043's column default — a
+	// team profile is born opted out, and enabling the tool is an explicit act
+	// that lands its own `agent_profile.visuals.changed` audit row. The create
+	// route's library-role gate covers it exactly like every other member.
+	VisualsEnabled bool `json:"visuals_enabled,omitempty"`
 	// PermissionMode and SandboxEnforcement are NOT request-body fields
 	// (`json:"-"` plus DecodeJSON's DisallowUnknownFields: a body naming either
 	// is a 400, exactly as it was before they existed). They are the launch axes
@@ -282,6 +288,16 @@ type AgentProfileAPMPatch struct {
 	// a changed list and a digest gets the digest DROPPED, not stored: the clearing
 	// is the server's rule, not a client courtesy.
 	APMCollectionPins *[]APMCollectionPin `json:"apm_collections"`
+	// VisualsEnabled (ADR-0097 § 2) follows the MODEL's absent-means-nothing
+	// rule, not the triple's: absent leaves the stored flag alone (a body
+	// carrying ONLY `visuals_enabled` is not a statement about the pin), a value
+	// sets it. Setting it to false is the real opt-out: the same transaction
+	// that lands the off value revokes the profile's live visuals tokens
+	// (ADR-0097 § 2), and every change of the flag writes its own audit row,
+	// `agent_profile.visuals.changed`, with previous value, new value and actor.
+	// A profile that may not show visuals cannot be minted a token: the flag is
+	// the whole authority for the tool.
+	VisualsEnabled *bool `json:"visuals_enabled"`
 }
 
 // apmcPinsShape is the handler's fast refusal on an attachment list: an id that

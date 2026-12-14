@@ -1186,6 +1186,51 @@ func TestRunLocalRefusesAPortOutOfRange(t *testing.T) {
 	}
 }
 
+// TestRunLocalRefusesATempDataDirBeforeItBoots is ADR-0019 P9 as a command-line
+// fact rather than as a component's dying breath. The local profile derives its
+// artifact root from the data dir, and internal/artifacts refuses an artifact root
+// under the system temp tree — a sandboxed agent writes /tmp (probes
+// C-TMP1/C-TMP3), so a root there is a root the agent could have planted. That
+// refusal used to land after the bundle download, `initdb` and every migration,
+// as `artifacts: invalid input` on a component's stderr plus
+// "a component exited before the API became ready", which reads like a broken
+// install; it is one argument, so it is now refused like one: exit 2, before the
+// boot, without creating the directory it refuses.
+func TestRunLocalRefusesATempDataDirBeforeItBoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the temp roots of ADR-0019 P9 are unix paths")
+	}
+	deps := localDeps{
+		geteuid: func() int { return 1000 },
+		// Nothing below the refusal may run: a browser call here means the command
+		// got past its own argument check.
+		openBrowser: func(context.Context, string) error {
+			t.Error("a data-dir refusal must not reach the browser")
+			return nil
+		},
+	}
+	for _, under := range []string{"/tmp", "/var/tmp", "/dev/shm"} {
+		if _, err := os.Stat(under); err != nil {
+			t.Skipf("%s is not on this machine", under)
+		}
+		dir := filepath.Join(under, fmt.Sprintf("communication-test-%d-data", os.Getpid()))
+		var out, errOut strings.Builder
+		if got := runLocalWith(context.Background(), []string{"--data-dir", dir, "--no-open"},
+			&out, &errOut, deps); got != 2 {
+			t.Errorf("--data-dir %s = %d, want 2 (stderr %q)", dir, got, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "is under the system temp directory") {
+			t.Errorf("stderr = %q, want the temp tree named as the reason", errOut.String())
+		}
+		if !strings.Contains(errOut.String(), dir) {
+			t.Errorf("stderr = %q, want the refused path named back", errOut.String())
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("a refused --data-dir exists (%v); the refusal must touch nothing", err)
+		}
+	}
+}
+
 func TestRunLocalRefusalsLeaveTheEnvironmentAlone(t *testing.T) {
 	t.Setenv("COMMUNICATION_WORKSPACE_ROOT", "")
 	t.Setenv("COMMUNICATION_LISTEN_ADDR", "")
@@ -1238,12 +1283,43 @@ func decodeBase64URL(s string) ([]byte, error) {
 // the 0700 layout, the secrets tree. It is the state a second `communication
 // local` invocation finds, and Lock refuses anything less (an unmarked non-empty
 // directory is someone else's).
+//
+// It is NOT a `t.TempDir()` and it cannot be: a `--data-dir` inside the system
+// temp tree is an argument refusal now (ADR-0019 P9, refused by
+// `refuseTempDataDir` before anything boots) and `t.TempDir()` lives exactly
+// there. The scratch tree below is removed in cleanup, so a unit test still
+// leaves nothing behind; `COMMUNICATION_TEST_SCRATCH` points it elsewhere, the
+// way `COMMUNICATION_TEST_EMBEDDED_PG_CACHE` points the gated run at CI's cache.
 func preparedLocalDir(t *testing.T) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "data")
+	dir := filepath.Join(localScratchTree(t), "data")
 	if err := mustLocalResolve(t, dir).Prepare(); err != nil {
 		t.Fatalf("Prepare(%s): %v", dir, err)
 	}
+	return dir
+}
+
+// localScratchTree is one fresh directory outside the system temp tree, gone when
+// the test ends.
+func localScratchTree(t *testing.T) string {
+	t.Helper()
+	base := strings.TrimSpace(os.Getenv("COMMUNICATION_TEST_SCRATCH"))
+	if base == "" {
+		home := os.Getenv("HOME")
+		if home == "" {
+			t.Fatal("a data-dir test needs HOME (or COMMUNICATION_TEST_SCRATCH): the data dir must sit outside the temp tree")
+		}
+		base = filepath.Join(home, ".cache", "communication-test")
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatalf("create the scratch base %s: %v", base, err)
+	}
+	dir, err := os.MkdirTemp(base, strings.ReplaceAll(t.Name(), "/", "-")+
+		"-")
+	if err != nil {
+		t.Fatalf("scratch dir under %s: %v", base, err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
 

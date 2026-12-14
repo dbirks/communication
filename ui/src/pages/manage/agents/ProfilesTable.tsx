@@ -12,7 +12,12 @@
 import { Link } from "react-router";
 import { harnessLabel } from "../../../components/shell/AgentPicker";
 import type { AgentProfile } from "../../../api/types";
-import { sandboxChip, type Launcher, type SystemSandbox } from "../../../lib/profiles";
+import {
+  sandboxChip,
+  showsVisualsTag,
+  type Launcher,
+  type SystemSandbox,
+} from "../../../lib/profiles";
 import { Chip } from "../../../components/profiles/ProfileList";
 import { routes } from "../../../lib/routes";
 
@@ -71,13 +76,28 @@ export default function ProfilesTable({ profiles, launchers, sandbox }: Profiles
             return (
               <tr key={profile.id} className="align-middle" data-testid={`agent-row-${profile.id}`}>
                 <td className={BODY_CELL}>
-                  <Link
-                    to={routes.manage("agents", profile.id)}
-                    data-testid={`agent-name-${profile.id}`}
-                    className="font-semibold text-ink no-underline underline-offset-2 hover:text-accent-text hover:underline focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-                  >
-                    {profile.name}
-                  </Link>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <Link
+                      to={routes.manage("agents", profile.id)}
+                      data-testid={`agent-name-${profile.id}`}
+                      className="font-semibold text-ink no-underline underline-offset-2 hover:text-accent-text hover:underline focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                    >
+                      {profile.name}
+                    </Link>
+                    {/* ADR-0097 § 2 / V-enable: the profile opted its agent into
+                        publishing into the chat's Shows rail; the tag rides the
+                        row so the listing answers without opening the sheet. */}
+                    {showsVisualsTag(profile) ? (
+                      <span
+                        data-testid={`profile-visuals-tag-${profile.id}`}
+                        role="status"
+                        title="Can publish diagrams and file trees into the chat (Shows)"
+                        className="inline-flex shrink-0 items-center rounded-[6px] border border-line bg-fill px-1.5 py-[1px] font-mono text-[10px] leading-[1.5] text-muted"
+                      >
+                        {showsVisualsTag(profile)}
+                      </span>
+                    ) : null}
+                  </span>
                 </td>
                 <td className={BODY_CELL}>
                   <span className="flex flex-wrap items-center gap-2">

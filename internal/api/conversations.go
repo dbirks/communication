@@ -124,6 +124,15 @@ type AgentProfileView struct {
 	// covers this list plus `apm_package_ref`, so a reader needs the list to know
 	// what the digest is a digest OF.
 	APMCollectionPins []APMCollectionPin `json:"apm_collections"`
+	// VisualsEnabled is the profile's ADR-0097 § 2 visuals opt-in: the agent of a
+	// conversation running under this profile may be minted a visuals token and
+	// may publish diagrams and file trees into its own conversation's "Shows"
+	// rail. Always present (the column is NOT NULL DEFAULT false); false means
+	// "this profile may not publish", an answer, never a missing read. Writing
+	// it is the library-role-gated profile write every other capability uses,
+	// and every change of it writes its own audit row
+	// (`agent_profile.visuals.changed`).
+	VisualsEnabled bool `json:"visuals_enabled"`
 }
 
 // AgentProfileContentsView is the names-only lock summary the API reports

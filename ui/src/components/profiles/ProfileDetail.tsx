@@ -56,9 +56,12 @@ import {
   launcherEntry,
   permissionModeLabel,
   sandboxChip,
+  VISUALS_TOGGLE_HELP,
+  VISUALS_TOGGLE_LABEL,
   type Launcher,
   type SystemSandbox,
 } from "../../lib/profiles";
+import { ToggleSwitch } from "../workflows/ToggleSwitch";
 import { shortDigest } from "../../lib/pipeline/yamlPointer";
 import { routes } from "../../lib/routes";
 import { Chip } from "./ProfileList";
@@ -177,6 +180,12 @@ export default function ProfileDetail({
   const usageQuery = useAgentProfileUsage(profile.id);
   const usage = usageQuery.data;
   const [duplicateProblem, setDuplicateProblem] = useState<unknown>(null);
+  // ADR-0097 § 2 (V-enable): the visuals opt-in is a PATCH of its own — a body
+  // carrying only `visuals_enabled` moves the flag and leaves the pin alone,
+  // exactly like the model write — so it gets its own mutation, whose hook
+  // invalidates the profile list (the read this pane answers from) on success.
+  const visualsPatch = usePatchAgentProfile(profile.id);
+  const visualsOn = profile.visuals_enabled === true;
   const unlocked = profile.apm_package_ref != null && profile.apm_lock_digest == null;
   const contents = profile.apm_contents;
   // The staged names are grouped by the dependency that owns each one, and the
@@ -224,6 +233,17 @@ export default function ProfileDetail({
   }
 
   const pinned = profile.apm_package_ref != null;
+
+  /** Save the visuals opt-in. CAS-carrying like every profile write (ADR-0058):
+   * a stale view answers 409 and the ProblemCode below says so. The state the
+   * pane shows afterwards is the list's, not a local guess. */
+  async function saveVisuals(next: boolean) {
+    try {
+      await visualsPatch.mutateAsync({ visuals_enabled: next, version: profile.version });
+    } catch {
+      // the problem renders below; the server owns validation
+    }
+  }
 
   return (
     <div className="space-y-4" data-testid={`profile-detail-${profile.id}`}>
@@ -461,6 +481,59 @@ export default function ProfileDetail({
           Skill packages are staged into the agent&apos;s workspace; APM staging is not isolation.
         </p>
         {apmOpen && canWrite ? <ApmPinForm profile={profile} onDone={onApmToggle} /> : null}
+      </SoftPanel>
+
+      <SoftPanel
+        title="SHOWS"
+        headingId={`profile-shows-${profile.id}`}
+        meta={<span className="font-normal">agent → chat, per profile</span>}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-[10px] p-[10px]">
+          <div className="min-w-0">
+            <p
+              className="text-[13px] font-semibold"
+              data-testid={`profile-visuals-label-${profile.id}`}
+            >
+              {VISUALS_TOGGLE_LABEL}
+            </p>
+            <p
+              className="max-w-[36rem] text-[11px] text-muted"
+              data-testid={`profile-visuals-help-${profile.id}`}
+            >
+              {VISUALS_TOGGLE_HELP}
+            </p>
+          </div>
+          {canWrite ? (
+            <ToggleSwitch
+              checked={visualsOn}
+              testid={`profile-visuals-toggle-${profile.id}`}
+              label={VISUALS_TOGGLE_LABEL}
+              stateWords={["on", "off"]}
+              onChange={(next) => void saveVisuals(next)}
+            />
+          ) : (
+            <span
+              className="font-mono text-[11px] text-muted"
+              data-testid={`profile-visuals-readonly-${profile.id}`}
+              title="viewing the flag: editing an agent profile needs the organization's library role"
+            >
+              {visualsOn ? "on" : "off"} — read-only for you
+            </span>
+          )}
+        </div>
+        {visualsPatch.isPending ? (
+          <p className="px-[10px] pb-2 font-mono text-[10.5px] text-faint" role="status">
+            saving…
+          </p>
+        ) : null}
+        {visualsPatch.isError ? (
+          <div className="px-[10px] pb-[10px]">
+            <ProblemCode
+              error={visualsPatch.error}
+              testid={`profile-visuals-problem-${profile.id}`}
+            />
+          </div>
+        ) : null}
       </SoftPanel>
 
       <SoftPanel title="USED BY" headingId={`profile-usage-${profile.id}`}>

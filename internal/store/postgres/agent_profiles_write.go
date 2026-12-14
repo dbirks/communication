@@ -198,10 +198,14 @@ func checkAgentProfilePermissionMode(mode, sandboxEnforcement string, local bool
 // API layer re-nulls them. apm_collections (ADR-0084) is read as JSON TEXT
 // because the ordered attachment list is a value the row type carries decoded —
 // the order is the data, so it must survive the read exactly as stored.
+// visuals_enabled (ADR-0097 § 2) is the plain NOT NULL bool the mint gate and
+// every reader agree on. Both new members ride at the END of the list so the
+// one select that appends its own trailing column (apm_contents_summary) keeps
+// its scan order.
 const cnvProfileColumns = `id::text, organization_id::text, name, launcher_id,
 	permission_mode, created_at, version,
 	COALESCE(apm_package_ref, ''), COALESCE(apm_target, ''), COALESCE(apm_lock_digest, ''),
-	COALESCE(model, ''), COALESCE(apm_collections, '[]'::jsonb)::text`
+	COALESCE(model, ''), COALESCE(apm_collections, '[]'::jsonb)::text, visuals_enabled`
 
 // scanCnvProfileColumns reads one row of cnvProfileColumns into p. The
 // attachment list is decoded HERE rather than at each call site so one malformed
@@ -211,7 +215,8 @@ func scanCnvProfileColumns(row pgx.Row, p *CnvProfile) error {
 	var pinsText string
 	if err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.LauncherID,
 		&p.PermissionMode, &p.CreatedAt, &p.Version,
-		&p.APMPackageRef, &p.APMTarget, &p.APMLockDigest, &p.Model, &pinsText); err != nil {
+		&p.APMPackageRef, &p.APMTarget, &p.APMLockDigest, &p.Model, &pinsText,
+		&p.VisualsEnabled); err != nil {
 		return err
 	}
 	return decodeCnvProfilePins(p, pinsText)
@@ -226,7 +231,8 @@ func scanCnvProfileColumnsWithContents(row pgx.Row, p *CnvProfile) error {
 	)
 	if err := row.Scan(&p.ID, &p.OrganizationID, &p.Name, &p.LauncherID,
 		&p.PermissionMode, &p.CreatedAt, &p.Version,
-		&p.APMPackageRef, &p.APMTarget, &p.APMLockDigest, &p.Model, &pinsText, &contents); err != nil {
+		&p.APMPackageRef, &p.APMTarget, &p.APMLockDigest, &p.Model, &pinsText,
+		&p.VisualsEnabled, &contents); err != nil {
 		return err
 	}
 	if err := decodeCnvProfilePins(p, pinsText); err != nil {
@@ -445,13 +451,18 @@ type AgentProfileCreate struct {
 	// Local says whether the write arrives on a `communication local`
 	// deployment, the only one allowed to record os_user (ADR-0096 § 2.4).
 	Local bool
+	// VisualsEnabled is ADR-0097 § 2's per-profile opt-in. A profile is created
+	// opted OUT (the zero value, migration 00043's column default) unless this
+	// write names otherwise: an enablement is the opt-in action, so it arrives
+	// as an explicit value and lands its own audit row.
+	VisualsEnabled bool
 }
 
 // CreateAgentProfileFrom is the create path with the deployment fact in hand.
 // CreateAgentProfile and CreateAgentProfileAttached are its team-mode wrappers.
 func (s *CnvStore) CreateAgentProfileFrom(ctx context.Context, c Caller, in AgentProfileCreate) (CnvProfile, error) {
 	return s.createAgentProfile(ctx, c, in.Name, in.LauncherID, in.Model,
-		in.PermissionMode, in.SandboxEnforcement, in.Collections, in.Local)
+		in.PermissionMode, in.SandboxEnforcement, in.Collections, in.Local, in.VisualsEnabled)
 }
 
 // CreateAgentProfileAttached is the create path with ADR-0084's attachment list:
@@ -470,12 +481,14 @@ func (s *CnvStore) CreateAgentProfileFrom(ctx context.Context, c Caller, in Agen
 // `os_user` mode on this path is refused with code permission_mode_invalid. A
 // local deployment writes through CreateAgentProfileFrom with Local true.
 func (s *CnvStore) CreateAgentProfileAttached(ctx context.Context, c Caller, name, launcherID, model, permissionMode, sandboxEnforcement string, collections []APMCollectionPin) (CnvProfile, error) {
-	return s.createAgentProfile(ctx, c, name, launcherID, model, permissionMode, sandboxEnforcement, collections, false)
+	return s.createAgentProfile(ctx, c, name, launcherID, model, permissionMode, sandboxEnforcement, collections, false, false)
 }
 
 // createAgentProfile is the one create path; `local` is ADR-0096 § 2.4's
-// deployment fact, see AgentProfileCreate.Local.
-func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launcherID, model, permissionMode, sandboxEnforcement string, collections []APMCollectionPin, local bool) (CnvProfile, error) {
+// deployment fact, see AgentProfileCreate.Local. `visualsEnabled` is ADR-0097
+// § 2's opt-in: false is migration 00043's column default, and the only way a
+// create opts in is for the caller to carry the fact.
+func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launcherID, model, permissionMode, sandboxEnforcement string, collections []APMCollectionPin, local bool, visualsEnabled bool) (CnvProfile, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvProfile{}, err
 	}
@@ -541,15 +554,18 @@ func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launc
 	// COALESCE, not NULLIF: the two axes are NOT NULL columns with defaults, and
 	// an explicit NULL in the SELECT list would violate the NOT NULL constraint
 	// instead of falling back to the default. $8 is ADR-0084's attachment list,
-	// JSON text or nothing — '[]' when the create attached no collections.
+	// JSON text or nothing — '[]' when the create attached no collections. $9 is
+	// ADR-0097 § 2's visuals opt-in: a NOT NULL column the create states outright
+	// (false is the column's own default; an opted-in create names it), so the
+	// audit row and the snapshot describe the flag the row was born with.
 	err = scanCnvProfileColumns(tx.QueryRow(ctx, `
-		INSERT INTO agent_profiles (organization_id, name, launcher_id, model, permission_mode, sandbox_enforcement, apm_collections)
+		INSERT INTO agent_profiles (organization_id, name, launcher_id, model, permission_mode, sandbox_enforcement, apm_collections, visuals_enabled)
 		SELECT $1::uuid, $2, $3, NULLIF($4, ''), COALESCE(NULLIF($6, ''), 'ask'), COALESCE(NULLIF($7, ''), 'required'),
-		       COALESCE($8::jsonb, '[]'::jsonb)
+		       COALESCE($8::jsonb, '[]'::jsonb), $9::boolean
 		WHERE $5::boolean
 		RETURNING `+cnvProfileColumns,
 		c.OrganizationID, strings.TrimSpace(name), launcherID, strings.TrimSpace(model), c.IsOrgAdmin,
-		permissionMode, sandboxEnforcement, jsonTextOrNil(collectionsJSON)), &p)
+		permissionMode, sandboxEnforcement, jsonTextOrNil(collectionsJSON), visualsEnabled), &p)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CnvProfile{}, ErrProfileForbidden
 	}
@@ -583,6 +599,7 @@ func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launc
 		PermissionMode:    p.PermissionMode,
 		Model:             apmAnyToPtr(p.Model),
 		APMCollectionPins: p.APMCollectionPins,
+		VisualsEnabled:    p.VisualsEnabled,
 	}
 	snapshot, err = snap.Marshal()
 	if err != nil {
@@ -632,6 +649,16 @@ func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launc
 	}); err != nil {
 		return CnvProfile{}, err
 	}
+	// ADR-0097 § 2's audit rule — "every enablement change writes
+	// agent_profile.visuals.changed" — applied to a create that lands opted in:
+	// the row moved false→true as surely as a patch did, and the event that lets
+	// a reader say who turned the tool on must exist from the first version.
+	// A create that lands off — the default — changes nothing and writes nothing.
+	if visualsEnabled {
+		if _, err := AppendEvent(ctx, tx, visualsChangedEvent(p.OrganizationID, p.ID, p.Version, false, true, c.UserID)); err != nil {
+			return CnvProfile{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return CnvProfile{}, fmt.Errorf("postgres: commit create agent profile: %w", err)
 	}
@@ -656,13 +683,19 @@ func (s *CnvStore) createAgentProfile(ctx context.Context, c Caller, name, launc
 // nil-means-absent rule with a twist: absent leaves the current pin alone,
 // "" clears it, a value sets it — the model is a single column, not a triple.
 func (s *CnvStore) PatchAgentProfileAPM(ctx context.Context, c Caller, profileID string, ref, target, digest *string, expectedVersion *int, model *string) (CnvProfile, error) {
-	return s.PatchAgentProfileAPMPinned(ctx, c, profileID, ref, target, digest, expectedVersion, model, nil)
+	return s.PatchAgentProfileAPMPinned(ctx, c, profileID, ref, target, digest, expectedVersion, model, nil, nil)
 }
 
 // PatchAgentProfileAPMPinned is the profile write with ADR-0084's attachment
-// list. `collections` follows the SAME absent-means-nothing rule as the rest of
-// the body: nil leaves the stored list alone, a non-nil slice (including an
-// empty one, which is the clear) replaces it.
+// list and ADR-0097 § 2's visuals opt-in. `collections` follows the SAME
+// absent-means-nothing rule as the rest of the body: nil leaves the stored list
+// alone, a non-nil slice (including an empty one, which is the clear) replaces
+// it. `visuals` follows the MODEL's rule, not the triple's: nil (absent) leaves
+// the flag alone — a body carrying only `visuals_enabled` is not a statement
+// about the pin — and a value sets it. The revoke hook below is what makes an
+// off landing cost its tokens: a write that leaves the row opted out ends the
+// profile's live visuals tokens in the SAME transaction (ADR-0097 § 2), so no
+// token ever survives the write that turned its authority off.
 //
 // Two rules make the list safe to write beside the triple:
 //
@@ -677,7 +710,7 @@ func (s *CnvStore) PatchAgentProfileAPM(ctx context.Context, c Caller, profileID
 //     or trip the gate with a message that blames somebody else. A write that
 //     carries a digest beside a changed list gets the digest dropped, not stored:
 //     the clearing is the server's rule, not a client courtesy.
-func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, profileID string, ref, target, digest *string, expectedVersion *int, model *string, collections *[]APMCollectionPin) (CnvProfile, error) {
+func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, profileID string, ref, target, digest *string, expectedVersion *int, model *string, collections *[]APMCollectionPin, visuals *bool) (CnvProfile, error) {
 	if err := prjRequireCaller(c); err != nil {
 		return CnvProfile{}, err
 	}
@@ -769,8 +802,13 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 	// three triple members absent is the clear — stands for every other body,
 	// including `{}` and `{"version":n}`; this arm exists so setting a display
 	// model cannot silently stage down a locked profile. An attachment write is
-	// APM state too, so a body that carries one is never "model-only".
-	apmCarried := ref != nil || target != nil || digest != nil || collections != nil || model == nil
+	// APM state too, so a body that carries one is never "model-only". ADR-0097
+	// § 2 adds the same twist for `visuals_enabled`: a body that carries the flag
+	// (alone or beside the model) says nothing about the pin, exactly like a
+	// model-only body — turning "can show diagrams" on must never clear a locked
+	// pin as a side effect of the shared PATCH.
+	apmCarried := ref != nil || target != nil || digest != nil || collections != nil ||
+		(model == nil && visuals == nil)
 	switch {
 	case ref == nil && target == nil && digest == nil && collections != nil:
 		// A body that carries ONLY the attachment list is not a statement about the
@@ -804,6 +842,11 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 			digest = nil
 		}
 	}
+	// ADR-0097 § 2's audit comparison reads the row's own flag BEFORE this
+	// transaction's UPDATE — p is re-read in-tx and then overwritten by the
+	// RETURNING scan, so this is the flag the write moved away from.
+	prevVisuals := p.VisualsEnabled
+
 	// The write's own WHERE carries the library-role predicate and the version
 	// CAS token: the write refuses rather than trusting the caller to have
 	// checked, because every other writer in this package is a future caller too.
@@ -811,6 +854,11 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 	// apm_contents_summary rides the same write as apm_lock_digest: a pin that is
 	// unlocked or cleared leaves both null, so a digest (and the names-only
 	// contents summary that came with it) can never survive a ref/target change.
+	//
+	// visuals_enabled moves under a CASE of its own ($13/$14): absent means the
+	// PATCH says nothing about the flag and the column stays, exactly like the
+	// model arm above — which is what makes `visuals_enabled: false` a real false
+	// and not the absence that means "leave it alone".
 	carryTriple := apmCarried
 	err = scanCnvProfileColumnsWithContents(tx.QueryRow(ctx, `
 		UPDATE agent_profiles
@@ -818,13 +866,15 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 		    apm_contents_summary = CASE WHEN $10::boolean THEN $4 ELSE apm_contents_summary END,
 		    model = CASE WHEN $8::boolean THEN NULLIF($9, '') ELSE model END,
 		    apm_collections = CASE WHEN $11::boolean THEN $12::jsonb ELSE apm_collections END,
+		    visuals_enabled = CASE WHEN $13::boolean THEN $14 ELSE visuals_enabled END,
 		    version = version + 1
 		WHERE id = $5::uuid AND organization_id = $6::uuid AND version = $7::int
 		RETURNING `+cnvProfileColumns+", apm_contents_summary",
 		null(ref), null(target), null(digest), nil,
 		profileID, c.OrganizationID, p.Version,
 		model != nil, modelOrEmpty(model), carryTriple,
-		collections != nil, jsonTextOrNil(collectionsJSON)), &p)
+		collections != nil, jsonTextOrNil(collectionsJSON),
+		visuals != nil, visualsOrFalse(visuals)), &p)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CnvProfile{}, ErrProfileForbidden
 	}
@@ -846,14 +896,13 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 	// ADR-0097 § 2's opt-in rule, enforced inside THIS transaction: a profile write
 	// that leaves visuals_enabled off may not leave the tokens that flag opted in
 	// standing. Every profile UPDATE in this file passes through the guard, so the
-	// day a body (or a restore) can move the column, the revoke rides the same
-	// commit that moved it and no token survives the write that turned its authority
-	// off — which is the serialization the mint relies on (it holds the profile row
-	// FOR SHARE while it checks the flag and inserts, so the two cannot interleave).
-	// Today no write names the column, so the guard reads the row's own flag and
-	// revokes only when it is off, which is also what makes a raw opt-out (an
-	// operator's UPDATE, a rollback script) end its tokens at the next write to that
-	// profile rather than at the next resolve.
+	// revoke rides the same commit that moved the column (or that followed a raw
+	// opt-out): no token survives the write that turned its authority off — which
+	// is the serialization the mint relies on (it holds the profile row FOR SHARE
+	// while it checks the flag and inserts, so the two cannot interleave). The
+	// guard reads the row's own post-write flag rather than the body, which is also
+	// what makes a raw opt-out (an operator's UPDATE, a rollback script) end its
+	// tokens at the next write to that profile rather than at the next resolve.
 	if _, err := revokeVisualsOnProfileWrite(ctx, tx, p.ID); err != nil {
 		return CnvProfile{}, err
 	}
@@ -875,6 +924,7 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 		APMLockDigest:     apmAnyToPtr(p.APMLockDigest),
 		Model:             apmAnyToPtr(p.Model),
 		APMCollectionPins: p.APMCollectionPins,
+		VisualsEnabled:    p.VisualsEnabled,
 	}
 	snapshot, err := snap.Marshal()
 	if err != nil {
@@ -907,9 +957,20 @@ func (s *CnvStore) PatchAgentProfileAPMPinned(ctx context.Context, c Caller, pro
 			APMPinCleared:  carryTriple && p.APMPackageRef == "" && len(p.APMCollectionPins) == 0,
 			Model:          apmAnyToPtr(p.Model),
 			APMCollections: collectionPinPayloads(p.APMCollectionPins),
+			VisualsEnabled: p.VisualsEnabled,
 		},
 	}); err != nil {
 		return CnvProfile{}, err
+	}
+	// ADR-0097 § 2's audit rule: an enablement is an audit event, written under
+	// the ADR's own name with both values and the actor, in the same transaction
+	// as the write that moved it. A body that carried the flag with the value the
+	// row already had is not a change and writes no audit row, exactly like the
+	// ADR-0086/0095 profile-move rows this pattern comes from.
+	if visuals != nil && *visuals != prevVisuals {
+		if _, err := AppendEvent(ctx, tx, visualsChangedEvent(p.OrganizationID, p.ID, p.Version, prevVisuals, p.VisualsEnabled, c.UserID)); err != nil {
+			return CnvProfile{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return CnvProfile{}, fmt.Errorf("postgres: commit patch agent profile: %w", err)
@@ -954,6 +1015,36 @@ func modelOrEmpty(m *string) string {
 		return ""
 	}
 	return *m
+}
+
+// visualsOrFalse renders the carried visuals flag for the CASE arm of the patch
+// UPDATE: the carried flag beside it decides whether the column moves at all, so
+// the nil case only has to be a type-correct boolean.
+func visualsOrFalse(v *bool) bool {
+	return v != nil && *v
+}
+
+// visualsChangedEvent builds the ADR-0097 § 2 audit row for one move of the
+// visuals opt-in: the profile, the version the move landed as, both values and
+// the human who moved it (repeated in the payload beside the envelope's own
+// actor, the way project.orchestrator.changed repeats its actor, so a
+// payload-only reader answers who enabled the tool). Every profile write that
+// actually moves the flag appends exactly this row in its own transaction.
+func visualsChangedEvent(organizationID, profileID string, version int, previous, current bool, actorUserID string) events.New {
+	return events.New{
+		Type: events.TypeAgentProfileVisualsChanged,
+		// Profiles are organization-scoped: the row carries organization_id
+		// alone and project_id stays NULL, the ADR-0030 family's shape.
+		OrganizationID: organizationID,
+		Actor:          events.Human(actorUserID),
+		Payload: events.AgentProfileVisualsChangedPayload{
+			ProfileID:              profileID,
+			Version:                version,
+			PreviousVisualsEnabled: previous,
+			VisualsEnabled:         current,
+			ActorUserID:            actorUserID,
+		},
+	}
 }
 
 // jsonTextOrNil hands a jsonb parameter to pgx as JSON TEXT (which pgx encodes
