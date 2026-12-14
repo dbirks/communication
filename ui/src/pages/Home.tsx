@@ -26,6 +26,7 @@
  * first question a person arrives with, and that server is the only one that
  * can answer it. On a team deployment the read is not made and nothing is drawn.
  */
+import { useEffect, useState } from "react";
 import { HomePrompt } from "../components/home/HomePrompt";
 import { SinceYouLeft } from "../components/home/SinceYouLeft";
 import { NeedsYouCards } from "../components/home/NeedsYouCards";
@@ -63,7 +64,28 @@ export default function Home() {
   const pending = approvals.data?.approvals ?? [];
   // Finding 12, unchanged copy: the briefing read the serving image cannot
   // answer gets the reader's own sentence, never the API's name for it.
-  const approvalsMissing = approvals.isError && problemOf(approvals.error).status === 404;
+  //
+  // The sentence SURVIVES the revalidation. Home's live updates (ADR-0048) dirty
+  // this key whenever a run or gate frame lands — on a lab where other journeys
+  // are working, within seconds — and a refetch of a read that has no rows behind
+  // its error clears that error for the length of the request: `@tanstack/query-core`
+  // applies `fetchState(state.data, …)` optimistically, and with `data === undefined`
+  // that resets `status` to `pending` and `error` to null (`queryObserver.ts:628`,
+  // `query.ts:1045`). The request then answers `404` again, so nothing a reader could
+  // see ever changed — and the note must not blink for the duration of it. It did:
+  // `design @ home not-available: design landmark missing: honest unavailability
+  // note`, one pass of six in the Acceptance run of 4996cf0, with the AgentsCard
+  // (ADR-0096 L-D5) ruled out — it is a sibling above the note, and the landmark
+  // asks only that the note renders.
+  const refused404 = approvals.isError && problemOf(approvals.error).status === 404;
+  const [approvalsUnavailable, setApprovalsUnavailable] = useState(false);
+  useEffect(() => {
+    if (refused404) setApprovalsUnavailable(true);
+    // Any other settled answer — rows, or a failure that is not this server's
+    // missing route — takes the sentence back.
+    else if (approvals.isError || approvals.isSuccess) setApprovalsUnavailable(false);
+  }, [refused404, approvals.isError, approvals.isSuccess]);
+  const approvalsMissing = approvalsUnavailable;
 
   return (
     <div

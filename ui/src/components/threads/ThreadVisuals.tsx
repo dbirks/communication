@@ -32,11 +32,22 @@
  *   so the opened document is the shell's own `ds/Sheet`: `role="dialog"`,
  *   `aria-modal`, focus moved in and returned to the row that opened it, focus
  *   trapped against the covered list, and the list itself `inert` while it is up.
- *   Escape and Back close the opened document before either closes the chat: the
- *   key handler is registered on the rail's own elements in the BUBBLE phase — not
+ *   Escape and Back close the opened document before either closes the chat. The
+ *   rail claims the key for its own boxes — for a keypress that comes out of one of
+ *   them, out of anything inside them (the dialog's panel, and the `role="dialog"`
+ *   frame `ds/Sheet` portals the panel into), or out of anything ABOVE them, which
+ *   is the case that matters: the `inert` list blurs the row that opened the dialog,
+ *   so the keypress that follows belongs to `document.body`. The handler is
+ *   registered on the rail's boxes AND on `document`, both in the BUBBLE phase — not
  *   at the window, and it never stops propagation — so it fires before the details
  *   sheet's window listener (which then respects the `preventDefault`) while a menu
- *   that owns the key, or anything outside this rail, keeps the key for itself.
+ *   that owns the key, a control outside this rail, or a keypress that began in
+ *   some other layer keeps the key for itself.
+ *   The rail also returns focus to the row that opened the document when the
+ *   document closes: `ds/Sheet` gives focus back to whatever was focused when the
+ *   dialog mounted, and at phone width that is `body` — the row had just been
+ *   blurred by the `inert` list — so the sheet's own return lands nowhere and the
+ *   keyboard loses its place.
  * - **Refreshed by the journal, not by a timer.** § 3 journals `visual.created` and
  *   `visual.revised` with the conversation id, and ADR-0097 § 4 explicitly rules out
  *   a background refresh, so the rail polls nothing: `refetchInterval` is off and
@@ -108,6 +119,32 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
     setRevision(null);
   }, []);
 
+  // The row that opened the document, and the document that row opened: the pair
+  // the focus return needs. Captured here rather than read back off the dialog,
+  // because the row is inside the list the dialog makes `inert`.
+  const railBoxRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const openFrom = useCallback((row: VisualRow) => {
+    openerRef.current =
+      railBoxRef.current?.querySelector<HTMLElement>(`[data-visual-id="${row.id}"]`) ?? null;
+    setRevision(null);
+    setOpenId(row.id);
+  }, []);
+
+  // Focus goes back where the reader left it. This runs AFTER the dialog's own
+  // return of focus (a parent effect, and the child's cleanup has already run), so
+  // it is the last word — which is what it needs to be, since at phone width the
+  // dialog's return aims at a row the list had just blurred.
+  const previousOpenId = useRef<string | null>(null);
+  useEffect(() => {
+    const was = previousOpenId.current;
+    previousOpenId.current = openId;
+    if (was === null || openId !== null) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    if (opener !== null && opener.isConnected) opener.focus();
+  }, [openId]);
+
   useEffect(() => {
     setOpenId(null);
     setRevision(null);
@@ -135,11 +172,11 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
     setOpenId((current) => (current && rows.some((row) => row.id === current) ? current : null));
   }, [rows]);
 
-  // Escape, scoped to this rail. Bubble phase on the rail's own elements: the
-  // details sheet's window listener sees the key and respects the preventDefault,
-  // a `ds/Menu` that owns the key keeps it (it listens on `document`, and a menu
-  // that has focus is not inside this rail), and nothing outside the rail is
-  // disturbed by a key this section has no claim on.
+  // Escape, scoped to this rail: see the header's second bullet for the whole
+  // rule. The details sheet's window listener sees the key and respects the
+  // preventDefault; a `ds/Menu` that owns the key keeps it (it listens on
+  // `document`, and a menu that has focus is not inside this rail); and a keypress
+  // from a control outside this rail is not this section's to take.
   const attachEscapeHost = useEscapeWithinRail(openId !== null, close);
 
   // Two refs on one element: the rail box is the Escape host AND the anchor
@@ -148,6 +185,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
   // attach callback for its own box below.
   const setRailBox = useCallback(
     (node: HTMLDivElement | null) => {
+      railBoxRef.current = node;
       attachEscapeHost(node);
       if (typeof anchorRef === "function") anchorRef(node);
       else if (anchorRef && typeof anchorRef === "object") anchorRef.current = node;
@@ -199,9 +237,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
                 row={row}
                 open={row.id === openId}
                 stale={visualRowIsStale(row, read.data, row.head_revision) || staleIds.has(row.id)}
-                onToggle={() =>
-                  row.id === openId ? close() : (setRevision(null), setOpenId(row.id))
-                }
+                onToggle={() => (row.id === openId ? close() : openFrom(row))}
               />
             </li>
           ))}
@@ -238,13 +274,25 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
 }
 
 /**
- * A `keydown` listener in the BUBBLE phase, attached to the rail's own elements
- * (the rail box, and the opened-document box when it rides in a portal): Escape
- * closes the opened document, nothing else. It never stops propagation, so the
- * details sheet's own window listener still sees the key — and respects the
- * `preventDefault` this handler performs. It bails on an event a menu already
- * owns (a `ds/Menu` panel closes itself on Escape) and on a key some control
- * already consumed. Returns the ref-callback the boxes attach through.
+ * A `keydown` listener in the BUBBLE phase that closes the opened document and
+ * nothing else. It is registered on:
+ *
+ * - every box the rail attaches through the returned ref (the rail box, and the
+ *   opened-document box, which on phone rides in a portal), and the `role="dialog"`
+ *   frame `ds/Sheet` portals that box into — the sheet focuses its own frame when
+ *   the panel has no control yet, and a key that comes out of the frame is this
+ *   document's key;
+ * - `document`, for the one case no element of this rail can catch: the keypress
+ *   that arrives with focus on `document.body`, which is where the browser leaves
+ *   the keyboard when the `inert` list blurs the row that opened the dialog.
+ *
+ * It never stops propagation, so the details sheet's own window listener still
+ * sees the key — and respects the `preventDefault` this handler performs. It bails
+ * on an event a menu already owns (a `ds/Menu` panel closes itself on Escape), on a
+ * key some control already consumed, and on a keypress that came out of a control
+ * outside this rail — that key belongs to the control holding focus.
+ *
+ * Returns the ref-callback the boxes attach through.
  */
 function useEscapeWithinRail(
   active: boolean,
@@ -260,26 +308,67 @@ function useEscapeWithinRail(
 
   useEffect(() => {
     if (!active) return;
+    /** Does this keypress belong to the opened document? */
+    const owns = (target: EventTarget | null): boolean => {
+      // A key dispatched at the window or the document itself (the shape a test
+      // fires, and the shape nothing a person types has) is not this rail's.
+      if (!(target instanceof Element)) return false;
+      // A `ds/Menu` that is open closes itself on Escape; it owns the key.
+      if (target.closest('[role="menu"]') !== null) return false;
+      for (const node of nodes.current) {
+        // Out of the rail's own box, or out of anything inside it.
+        if (node === target || node.contains(target)) return true;
+        // Out of anything the rail's box sits INSIDE: the dialog frame around the
+        // portaled panel, and, at the root of every path, the `document.body` a
+        // blurred keyboard falls back to.
+        if (target.contains(node)) return true;
+      }
+      return false;
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      const target = event.target;
-      if (target instanceof Element && target.closest('[role="menu"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || !owns(event.target)) return;
       event.preventDefault();
       closeRef.current();
     };
+    const targetsFor = (node: HTMLElement): EventTarget[] => {
+      const frame = node.closest('[role="dialog"], [role="alertdialog"]');
+      return frame && frame !== node ? [node, frame] : [node];
+    };
+    // The dialog frame is an `Element`, so the typed listener travels as the
+    // generic one `EventTarget.addEventListener` asks for.
+    const listener = onKeyDown as EventListener;
     binder.current = {
-      add: (node) => node.addEventListener("keydown", onKeyDown),
-      drop: (node) => node.removeEventListener("keydown", onKeyDown),
+      add: (node) => {
+        for (const target of targetsFor(node)) target.addEventListener("keydown", listener);
+      },
+      drop: (node) => {
+        for (const target of targetsFor(node)) target.removeEventListener("keydown", listener);
+      },
     };
     for (const node of nodes.current) binder.current.add(node);
+    // The `document` registration is what catches a keypress whose target is
+    // `document.body`: an event that starts at the body never reaches an element
+    // inside it, and the details sheet's window listener is next in line to close
+    // the whole sheet with the document still open on it.
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       for (const node of nodes.current) binder.current?.drop(node);
+      document.removeEventListener("keydown", onKeyDown);
       binder.current = null;
     };
   }, [active]);
 
   return useCallback((node: HTMLElement | null) => {
     if (node instanceof HTMLElement) {
+      // A box arriving is also the moment to sweep the boxes that left: React
+      // detaches a ref while the node it spoke for may still be in the tree, so a
+      // swap (inline panel to portaled dialog, or back) can leave a box that is on
+      // its way out standing in the set.
+      for (const held of Array.from(nodes.current)) {
+        if (held === node || held.isConnected) continue;
+        binder.current?.drop(held);
+        nodes.current.delete(held);
+      }
       if (nodes.current.has(node)) return;
       nodes.current.add(node);
       binder.current?.add(node);

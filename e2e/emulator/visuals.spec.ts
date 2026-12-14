@@ -17,6 +17,15 @@
 // React tree and its stylesheet are the application's. The chat is real: created
 // through the New chat pane exactly as `thread-control.spec.ts` creates one, so the
 // conversation id in the URL is one the server issued.
+//
+// One screen in the pass carries a `REFLOW_ALLOWLIST` entry, and this journey is
+// why: below `md` the opened document is a `ds/Sheet`, which portals to
+// `document.body` — painted, and outside the `<main>` the parity inventory measures.
+// The exemption says so (reflow.ts, `thread-visual-document`); the phone leg below
+// pays for it by walking the dialog's own contents, so "same content, different
+// container" is proven here rather than assumed. `reflow-portal-parity.spec.ts`
+// (the no-lab `reflow` project) judges the exemption's EDGES: what it covers, what
+// it does not, and that it goes inert when its reach control is off the screen.
 import { test, expect, apiMutate } from "./fixtures";
 import { EMU_ADMIN_STATE, EMU_BASE_URL } from "./env";
 import { GRAPH_ID, TREE_ID, visualRead, visualsList } from "./fixtures-visuals";
@@ -200,23 +209,53 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     // ---- phone: the document is a dialog, and Escape gives the list back
     await page.setViewportSize({ width: 390, height: 844 });
     const dialog = page.getByTestId("thread-visual-dialog");
+    const sheet = page.getByTestId("chat-details-sheet");
     await expect(dialog).toHaveCount(0);
     await expectNoSidewaysScroll(page);
-    // At 390 the details sheet is an overlay, so the rail's row is reached through
-    // it; the row clicked above stays open only as long as the sheet does.
+    // At 390 the details sheet is an overlay, and it is the rail's one place: the
+    // tree document was closed above (an open document stays open across a resize,
+    // and the phone leg starts from the list), and the graph row is reached through
+    // the sheet. Unconditional, because a phone that cannot reach its Shows rail has
+    // lost the feature — and a conditional here is how that passes.
     const phoneRow = page.locator(GRAPH_ROW);
-    if (await phoneRow.isVisible()) {
-      await phoneRow.click();
-      await expect(dialog).toBeVisible();
-      await expect(dialog).toHaveAttribute("aria-modal", "true");
-      // The covering sheet keeps the page from scrolling under it; the dialog
-      // itself must not push the phone frame sideways.
-      await expectNoSidewaysScroll(page);
-      await emu.screen("chats", "thread");
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(0);
-      // Escape closed the document, not the chat: the rail is still on screen.
-      await expect(rail).toBeVisible();
+    await expect(sheet).toBeVisible();
+    await expect(phoneRow).toBeVisible();
+    await phoneRow.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("aria-modal", "true");
+    // The exemption this screen carries in `REFLOW_ALLOWLIST` (see reflow.ts) states
+    // WHY the 390 parity inventory cannot see the opened document at all: below `md`
+    // it paints inside the shell's `ds/Sheet`, which portals to `document.body` and
+    // so stands outside the `<main>` the inventory reads. The journey pays for that
+    // entry instead of trusting it — the same panel, the same controls and the same
+    // drawn graph are inside the dialog at 390. That is content parity, asked of the
+    // one container the checker is blind to.
+    for (const part of [
+      "thread-visual-document",
+      "thread-visual-close",
+      "thread-visual-count",
+      `visual-${GRAPH_ID}`,
+      `visual-${GRAPH_ID}-node-login`,
+      `visual-${GRAPH_ID}-node-token`,
+    ]) {
+      await expect(dialog.getByTestId(part), `the phone dialog carries ${part}`).toBeVisible();
     }
+    // The covering sheet keeps the page from scrolling under it; the dialog
+    // itself must not push the phone frame sideways.
+    await expectNoSidewaysScroll(page);
+    await emu.screen("chats", "thread");
+    // `emu.screen` hands the page back at 1280×900, where this document is the
+    // inline panel and no dialog exists: an Escape pressed there would test the
+    // desktop. The phone leg therefore goes back to the phone frame first, and the
+    // dialog has to have come with it — an open document stays open across a
+    // resize, in whichever presentation that width draws.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    // Escape closed the document, not the chat: the sheet stands and the rail is
+    // still on screen inside it.
+    await expect(sheet).toBeVisible();
+    await expect(rail).toBeVisible();
   });
 });

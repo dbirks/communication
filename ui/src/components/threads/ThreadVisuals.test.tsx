@@ -22,6 +22,7 @@ import { keepPreviousData } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { ThreadVisuals } from "./ThreadVisuals";
+import { ChatDetailsSheet } from "../conversation/ChatDetailsSheet";
 import { graphFlowDoc } from "../visuals/fixtures";
 import { PHONE_MAX_WIDTH_PX } from "../Shell";
 import { conversationVisualsKey, visualReadKey } from "../../lib/visuals";
@@ -99,7 +100,13 @@ type VisualReadBody = {
 let lastFetch: FetchMock | null = null;
 let lastClient: QueryClient | null = null;
 
-function harness(routes: RouteStub[], clientOptions = {}): QueryClient {
+/** Mount the rail behind the repo's fetch stub and a live QueryClient, `wrap`
+ * putting it where the app puts it (the plain rail box by default). */
+function mountHarness(
+  routes: RouteStub[],
+  clientOptions = {},
+  wrap: (rail: ReactNode) => ReactNode = (rail) => rail,
+): QueryClient {
   const { fetchMock } = mockFetch(routes);
   lastFetch = fetchMock;
   const queryClient = new QueryClient({
@@ -110,8 +117,34 @@ function harness(routes: RouteStub[], clientOptions = {}): QueryClient {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  render(<ThreadVisuals conversationId={conversationId} />, { wrapper });
+  render(wrap(<ThreadVisuals conversationId={conversationId} />), { wrapper });
   return queryClient;
+}
+
+function harness(routes: RouteStub[], clientOptions = {}): QueryClient {
+  return mountHarness(routes, clientOptions);
+}
+
+/**
+ * The rail inside the ONE surface that carries it below `lg` — the app's own
+ * `ChatDetailsSheet`, not a stand-in for it — with the sheet's close path
+ * counted. The rail's Escape must give the document back without ever firing it
+ * (`ui/src/components/conversation/ChatDetailsSheet.tsx` closes on a window
+ * keydown that nothing claimed first, which is the contract under test).
+ */
+function harnessInSheet(routes: RouteStub[]): { client: QueryClient; closes: () => number } {
+  let closes = 0;
+  const client = mountHarness(routes, {}, (rail) => (
+    <ChatDetailsSheet
+      open
+      onClose={() => {
+        closes += 1;
+      }}
+    >
+      {rail}
+    </ChatDetailsSheet>
+  ));
+  return { client, closes: () => closes };
 }
 
 /** The live query options TanStack is holding for one key. */
@@ -494,6 +527,99 @@ describe("the chat's Shows rail", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByTestId("thread-visual-document")).toBeTruthy();
+  });
+
+  // rcn/acceptance 4996cf0 (#847): the phone leg of the emulator's Shows journey
+  // pressed Escape on the open dialog and the DETAILS SHEET closed with it — the
+  // rail was gone, not folded. The reason is the focus, not the sheet: opening the
+  // dialog makes the covered list `inert`, a real browser blurs a focused element
+  // out of an inert subtree, and `ds/Sheet` then has `body` for the element to
+  // return focus to. A keypress from `body` bubbles body → document → window and so
+  // never passes the rail's own box, and the sheet's window listener — which
+  // respects a `preventDefault` it is handed, correctly — never got one. These three
+  // tests are that exact state: the keyboard outside the panel, the sheet standing
+  // behind the dialog, and the document the only thing Escape should give back.
+  it("gives the document back, not the sheet, when Escape arrives from the inert list's blur", async () => {
+    stubMedia(true);
+    const sheet = harnessInSheet([
+      { path: listPath, body: { visuals: [headRow] } },
+      { path: readPath, body: readAt(2, false) },
+    ]);
+
+    // The sheet takes focus when it opens, and `fireEvent.click` does not move it
+    // the way a mouse-down would: that is the state the browser is really in here,
+    // because the row that opened the dialog is blurred by the same commit that
+    // makes the list inert.
+    const row = await screen.findByTestId("thread-visual-row");
+    fireEvent.click(row);
+    await screen.findByTestId("thread-visual-dialog");
+    expect(railBox().hasAttribute("inert")).toBe(true);
+
+    // The inert blur itself: the keyboard is on `body`, outside every box this rail
+    // owns, which is where the keypress that follows has to come from.
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByTestId("thread-visual-document")).toBeNull());
+    // The sheet was offered the key and declined: the document took it.
+    expect(sheet.closes()).toBe(0);
+    expect(screen.getByTestId("chat-details-sheet")).toBeTruthy();
+    expect(screen.getByTestId("thread-visuals")).toBeTruthy();
+    // And the keyboard is back where the reader left it, not on `body`.
+    // The dialog's own return of focus aimed at nothing it could reach, so the
+    // rail put the keyboard back on the row itself.
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(railBox().hasAttribute("inert")).toBe(false);
+  });
+
+  it("gives the document back when Escape arrives from the dialog's own frame", async () => {
+    stubMedia(true);
+    const sheet = harnessInSheet([
+      { path: listPath, body: { visuals: [headRow] } },
+      { path: readPath, body: readAt(2, false) },
+    ]);
+
+    await screen.findByTestId("thread-visual-row");
+    const row = screen.getAllByTestId("thread-visual-row")[0] as HTMLElement;
+    fireEvent.click(row);
+    const dialog = await screen.findByTestId("thread-visual-dialog");
+
+    // The dialog portals the panel into its own focusable frame, and the frame is
+    // the panel's ANCESTOR: a keypress out of it reaches nothing inside the panel,
+    // and nothing inside the rail either.
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByTestId("thread-visual-document")).toBeNull());
+    expect(sheet.closes()).toBe(0);
+    expect(screen.getByTestId("chat-details-sheet")).toBeTruthy();
+  });
+
+  it("leaves a control outside the rail its own Escape, at phone width too", async () => {
+    stubMedia(true);
+    harness([
+      { path: listPath, body: { visuals: [headRow] } },
+      { path: readPath, body: readAt(2, false) },
+    ]);
+
+    fireEvent.click(await screen.findByTestId("thread-visual-row"));
+    await screen.findByTestId(`visual-${visualId}`);
+
+    // The composer's send button, focused: Escape belongs to it (or to the sheet
+    // behind), and a rail that answered it would be swallowing a key it was never
+    // offered.
+    const elsewhere = document.createElement("button");
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    try {
+      fireEvent.keyDown(elsewhere, { key: "Escape" });
+      expect(screen.getByTestId("thread-visual-document")).toBeTruthy();
+    } finally {
+      elsewhere.remove();
+    }
   });
 
   it("presents the opened document as a dialog on phone, and returns focus to its row", async () => {
