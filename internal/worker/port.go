@@ -88,6 +88,31 @@ type Claim struct {
 	// one repository its declared environment can be prepared (ADR-0093).
 	RepositoryID string
 
+	// LocalFolderPath is the real path of the `local_folder` repository this
+	// conversation is bound to, read from that repository row WITH the lease
+	// (ADR-0096 § 3, ADR-0016: the loop decides from claim data, never from a
+	// second read). "" means this turn has no bound folder and runs the ordinary
+	// git workspace arm. It is a path and not a `file://` URL because the row
+	// stores the URL and the worker's contract is the directory: the store
+	// resolves one form into the other (`LocalFolderPathOf`), so the path a turn
+	// runs in is read in exactly one place. The turn loop re-resolves it at turn
+	// start (a folder that vanished or was replaced by a link is refused) — the
+	// stored path is an intention, not a guarantee.
+	LocalFolderPath string
+	// LocalVCS is the bound folder's recorded version control, "git" or "none"
+	// (repositories.local_vcs, migration 00044). It is carried because ADR-0096
+	// § 3.4 requires the UI/store line "no checkpoint, no rollback" for a plain
+	// folder to come from the row, and because the read-only state recorder must
+	// not run a git command in a directory the operator never claimed was one.
+	LocalVCS string
+	// ProjectFolderCount is how many `local_folder` repositories the turn's
+	// project binds. The claim carries it so the git arm can say why an UNBOUND
+	// chat in such a project cannot run: a folder is only ever chatted by binding
+	// to it and running in place, so a whole-project workspace would either clone
+	// the operator's directory (the thing ADR-0096 § 3 forbids) or drop a
+	// repository the chat can see. "" in LocalFolderPath with a count above zero
+	// is that case, and the refusal names it.
+	ProjectFolderCount int
 	// Kind is the conversation's ADR-0095 kind: "chat" or "orchestrator". An
 	// orchestrator turn gets the session tools (token file, CLI env, egress
 	// to serve, MCP where the launcher takes it) and the tool brief.

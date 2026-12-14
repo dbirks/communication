@@ -191,6 +191,12 @@ type TurnLoop struct {
 	// liveUnits tracks the live unit per conversation so the turn-end hook can
 	// capture and clean it up. Guarded by mu; nil when no unit service is wired.
 	liveUnits map[string]*Unit
+	// liveFolders is the same map for ADR-0096 § 3's in-place turns: no unit is
+	// captured at turn end, but the directory's state is recorded, and the record
+	// needs the run the turn launched into (its start-of-turn reading is the
+	// comparison the end-of-turn line is judged against). Lazily allocated,
+	// because a worker that never sees a folder turn never needs the map.
+	liveFolders map[string]*folderTurnRecord
 
 	clock Clock
 	// nowFn is the wall clock for the idle-session reap (ADR-0092);
@@ -540,6 +546,14 @@ type liveSession struct {
 	// and closeSession cleans it up (ADR-0092: the chat pod and the harness in
 	// it outlive the turn, so its HOME, policy file and worktree must too).
 	unit *Unit
+	// folder is the in-place folder turn this process was launched into
+	// (ADR-0096 § 3), the counterpart of `unit` for a conversation bound to a
+	// `local_folder` repository. Exactly one of the two is set for a launched
+	// session: a folder turn has no workspace unit, because there is no tree the
+	// product built and nothing of its own to clean up. It lives as long as the
+	// process does — the scratch tree it names is the agent's TMPDIR and must
+	// outlive one turn — and closeSession removes it.
+	folder *LocalFolderRun
 	// profileID is the agent profile this instance was launched on
 	// (ADR-0068). A turn that claims a different profile must not ride this
 	// process: the profile is the launcher, permission and packaged-context
@@ -685,6 +699,25 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// mode switch — always before the prompt goes out, one line per turn, standing
 	// beside the sandbox read rather than replacing it: the notice is the policy
 	// this launch ran under, the panel is what the journal observed.
+	//
+	// ADR-0072 § 12's answer is read HERE rather than after the workspace arm, because
+	// two decisions above that arm need it: a reused folder session must not ride a turn
+	// that turned out read-only, and a fresh folder turn must be refused by § 12's
+	// sentence rather than by ADR-0096 § 3's mode pair when both apply — a claim whose
+	// mode moved out of os_user is a bind that broke, while a claim whose repository is
+	// mounted read-only is a chat doing exactly what mail asked it to do, and the second
+	// story is the one worth telling. Memoized so a turn reads the mail link's answer at
+	// most once, and only on the arms that ask: the git path asks below, exactly as it
+	// always did, and nothing else pays for the read.
+	var (
+		mailOnce  sync.Once
+		mailState MailRepoAccess
+		mailErr   error
+	)
+	repoAccess := func() (MailRepoAccess, error) {
+		mailOnce.Do(func() { mailState, mailErr = l.mailRepoAccess(ctx, c) })
+		return mailState, mailErr
+	}
 	l.mu.Lock()
 	if s := l.live[c.ConversationID]; s != nil && s.dead.Load() {
 		// The process died between turns (an evicted or idle-killed pod, a
@@ -723,6 +756,25 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 			l.mu.Lock()
 		case sameProfile:
 			l.mu.Unlock()
+			// ADR-0096 § 3: a folder session is a promise about a DIRECTORY, and
+			// ADR-0068's same-profile test says nothing about the directory. The person
+			// who moved this chat to another folder, or to a git repository, made a
+			// scope decision — the same kind of decision the profile switch two lines
+			// above is retired for — and riding would answer it with the previous
+			// turn's working directory while the row, the panel and the next turn's
+			// record all say the new one. Checked here, at the one place a live folder
+			// session can be found out, because every guard the fresh path runs is a
+			// guard this turn would skip by riding.
+			moved, err := l.folderScopeMoved(ctx, c, s, repoAccess)
+			if err != nil {
+				l.mu.Lock()
+				return nil, err
+			}
+			if moved {
+				l.closeSession(ctx, s, "scope_changed")
+				l.mu.Lock()
+				break
+			}
 			if s.unit != nil {
 				// The turn rides the unit the process lives in: its capture at
 				// turn end reads this tree, and the sink redacts with its
@@ -738,6 +790,19 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 					kind: events.NoticeKindExecutionPolicy,
 					text: osUserExecutionPolicyNotice,
 				})
+			}
+			if claimRunsOsUser(c) && s.folder != nil {
+				// A folder session rides the same directory the last turn ran in, and
+				// the directory is the user's, so it may have changed since: the line
+				// saying where this turn's edits land is re-stated (ADR-0096 § 2.5:
+				// the label belongs to the turn that rode it) and the state is read
+				// again rather than remembered (ADR-0096 § 3.4: the note describes
+				// this turn, not the last one).
+				n, err := l.folderTurnStart(ctx, c, s.folder)
+				if err != nil {
+					return nil, err
+				}
+				rt.notices = append(rt.notices, n...)
 			}
 			// ADR-0097 § 2: the launch env is fixed at session/new, so a turn that
 			// rides a live session re-mints into the file that env names — the
@@ -762,41 +827,89 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	if err := l.orchestratorReady(c); err != nil {
 		return nil, err
 	}
-	repos, err := l.store.ProjectRepos(ctx, c.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	repos = boundRepos(repos, c.RepositoryID)
-	var (
-		workDir string
-		notes   []string
-		notices []turnNotice
-		unit    *Unit
-		vis     *visualsTurn
-	)
 	// ADR-0072 § 12: on the asked side of an agent-mail link, read-only is a
 	// filesystem rule decided BEFORE the launch rather than a prompt that may
 	// never come. The store answers it; a store that cannot (§ 12's port is
 	// optional) leaves the workspace read-write exactly as it always was, and an
 	// `ask` turn on a never-asks launcher keeps failing closed under ADR-0069 —
 	// a missing read can only ever cost a turn, never widen a sandbox.
-	repoAccess, err := l.mailRepoAccess(ctx, c)
+	access, err := repoAccess()
 	if err != nil {
 		return nil, err
 	}
-	readOnlyRepo := repoAccess.ReadOnlyRepo()
+	readOnlyRepo := access.ReadOnlyRepo()
 	if c.isOrchestrator() {
 		// ADR-0095: the orchestrator reads the project's repositories; it
 		// changes them only through the chats it drives.
 		readOnlyRepo = true
 	}
-	if l.units != nil {
+	// § 12's read-only mount is a sandbox rule, and a bound folder has no sandbox over
+	// it (ADR-0096 § 3.1 makes the directory itself the workspace, in a local-only
+	// exception to the grant model). An asked turn on a folder-bound chat therefore
+	// cannot be made read-only by anything the worker controls, so it is refused rather
+	// than quietly answered read-write under a prompt that said otherwise. The refusal is
+	// decided from the CLAIM, before the folder is prepared: ADR-0016's rule that a turn
+	// decides from its lease, and § 12's sentence is the better answer for a claim that
+	// broke ADR-0096 § 3's pair at the same time. It reaches a reused session through
+	// folderScopeMoved, which is where the one live folder session can be found out.
+	if err := l.refuseFolderReadOnly(c, readOnlyRepo); err != nil {
+		return nil, err
+	}
+	var (
+		folder  *LocalFolderRun
+		repos   []Repo
+		workDir string
+		notes   []string
+		notices []turnNotice
+		unit    *Unit
+		vis     *visualsTurn
+	)
+	// ADR-0096 § 3: a claim that names a bound folder runs IN that directory, and
+	// nothing in the `else` below applies to it. The arm is decided from the claim and
+	// from nothing else (ADR-0016's rule that a worker does not re-read the facts its
+	// lease was granted on), before the repository list is read: the list has no folder
+	// rows in it by design, and a turn that consulted it would be asking a git question
+	// about a directory that is not a git workspace.
+	folderAdopted := false
+	if folder, err = l.localFolderFor(ctx, c); err != nil {
+		return nil, err
+	} else if folder != nil {
+		// L2-B4b finding 14: a scratch tree the arm created for a turn that never
+		// launched is the arm's to take back, and nothing else will — the release that
+		// normally removes it belongs to a session, and this turn never got one. Each
+		// return below that can still fail the turn after the preparation calls this
+		// first; a turn that launches gives up the debt by adopting the run.
+		// `defer l.reap(...)` would defer the CALL that BUILDS the closure and throw
+		// its result away; the teardown has to be named before it is deferred.
+		reapFolder := l.reapFolderScratchOnFailure(c, folder, &folderAdopted)
+		defer reapFolder()
+		workDir = folder.Dir
+		notices = append(notices,
+			turnNotice{kind: events.NoticeKindExecutionPolicy, text: folder.ExecutionPolicyNotice},
+			turnNotice{kind: events.NoticeKindWorkspace, text: folder.Start.Note()})
+	} else {
+		repos, err = l.store.ProjectRepos(ctx, c.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		repos = boundRepos(repos, c.RepositoryID)
+		if c.RepositoryID != "" && c.ProjectFolderCount > 0 && !reposCarryID(repos, c.RepositoryID) {
+			// A chat bound to a repository the worker's list does not carry, in a project
+			// that binds folders, is the fail-open ADR-0096 § 3.2's closed claim was meant
+			// to close: the binding almost certainly names a `local_folder` row whose path
+			// the claim could not decode, and `boundRepos` answering with EVERY git
+			// repository in the project would prepare exactly the half-workspace the
+			// whole-project refusal exists to prevent. The turn dies naming the id.
+			return nil, errBindingNotInList{conversation: c.ConversationID, repository: c.RepositoryID, project: c.ProjectID}
+		}
+	}
+	if folder == nil && l.units != nil {
 		unit, err = l.prepareUnit(ctx, c, repos, readOnlyRepo)
 		if err != nil {
 			return nil, err
 		}
 		workDir = unit.WorkDir()
-	} else {
+	} else if folder == nil {
 		workDir, notes, err = l.work.Prepare(ctx, c.ConversationID, repos)
 		if err != nil {
 			return nil, err
@@ -836,6 +949,20 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		if v, _ := l.startVisualsTurn(ctx, c, unit.AgentHome(), nil); v != nil {
 			vis = v
 			unit.appendAgentEnv(vis.files.Env, []string{vis.files.EgressHost})
+		}
+	} else if folder != nil {
+		// ADR-0096 § 3.1's sentence — that the folder arm carries no tool a unit's
+		// grant would have to narrow — is about the grant, not about the tool. The
+		// credential's placement rule (ADR-0097 § 2) is "under the agent's HOME", and
+		// this launch's HOME is the operator's own account directory, which is where
+		// ADR-0096 § 2.1's exception for a turn-scoped credential says it goes: a file
+		// the worker writes into an account it was told to run as, and removes when
+		// the turn ends. `os_user` is an arm that predates the visuals tool, and a
+		// folder chat's profile can turn the flag on; what it gets is the tool with no
+		// egress allowlist over it, which is what the mode already promises.
+		if v, _ := l.startVisualsTurn(ctx, c, folder.AgentHome(), nil); v != nil {
+			vis = v
+			folder.appendAgentEnv(vis.files.Env)
 		}
 	}
 
@@ -925,6 +1052,15 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// the turn runs inside the sandbox and records that instead. Both worker
 		// kinds were checked above, so reaching here means a local worker on its own
 		// lease.
+		if folder != nil {
+			// ADR-0096 § 3: the folder arm built its own plan (there is no unit to
+			// verify), so the mode switch has nothing left to decide — the plan it
+			// would describe is already the one on the context, and its label is
+			// already journalled by folderTurnNotices. Break with no mode id for the
+			// reason ADR-0069 words for a never-asks launcher: this mode makes no
+			// review claim, so there is no prompt to wait for and no verdict row.
+			break
+		}
 		if unit == nil {
 			// No unit service, or a prepare that built no unit: there is no
 			// workspace, no temp root and no recorded label, so there is no honest
@@ -990,7 +1126,16 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// The order is the contract's: prepare → stage → materialize → *verify* →
 	// exec. Nothing after this point can run unsandboxed in `required` mode
 	// because the factory refuses a missing plan when RequirePlan is set.
-	if unit != nil {
+	if folder != nil {
+		// The folder's plan was built by PrepareLocalFolder, from the same
+		// registry, environment channel and credential rules unit.go's unsandboxed
+		// arm uses, and it carries the label that arm carries: Unsandboxed
+		// "os_user", no RunProfile. It goes on the context here because this is the
+		// one place that decides what the spawn will exec (ADR-0019 D6's shape: the
+		// launch either gets a plan in its context or the session is never created).
+		ctx = acp.WithLaunchPlan(ctx, folder.Plan)
+		ctx = acp.WithModel(ctx, folder.Model)
+	} else if unit != nil {
 		launcher, ok := acp.LookupLauncher(c.LauncherID)
 		if !ok {
 			return nil, fmt.Errorf("worker: launcher %q is not a known launcher, so no sandbox plan can name its adapter", c.LauncherID)
@@ -1082,6 +1227,7 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		info:           info,
 		bindingID:      bindingID,
 		unit:           unit,
+		folder:         folder,
 		orchFiles:      orchFiles,
 		orchToken:      orchToken,
 		done:           make(chan struct{}),
@@ -1116,6 +1262,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// The turn then rides the live session the way every reused session's
 		// turn does: a fresh credential for this turn, in the file that session's
 		// launch env names.
+		// The scratch this turn prepared is the winner's too — the layout is scoped to
+		// the conversation, not to the session — so this turn's cleanup defers to it.
+		folderAdopted = true
 		l.refreshVisualsTurn(ctx, c, existing, rt)
 		rt.session(existing)
 		rt.turnOrigin = events.SessionOriginReused
@@ -1123,6 +1272,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	}
 	l.live[c.ConversationID] = ls
 	l.mu.Unlock()
+	// From this line the run belongs to a live session, and releasing it is that
+	// session's business (releaseSessionUnit), not this turn's.
+	folderAdopted = true
 	if vis != nil {
 		// The credential lives exactly as long as the turn that minted it: the beat
 		// extends it on the lease's cadence and ends it when the turn is over, on
@@ -1143,6 +1295,99 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// an assignment here would drop whatever the reuse arms add next.
 	rt.notices = append(rt.notices, notices...)
 	return ls, nil
+}
+
+// folderScopeMoved is ADR-0096 § 3's answer to "may this claim ride that session?".
+// ADR-0068's same-profile rule alone cannot ask the question, because the profile says
+// who the agent is and the folder says WHERE THE AGENT WRITES: a chat moved to a second
+// bound folder, or moved back to a git repository, has changed the one fact a folder
+// session is a promise about, and riding would spend the turn in the first directory
+// while the conversation's row, the execution panel and the next turn's record all name
+// the second.
+//
+// The claim and the session have to agree in all three directions, and each of them is
+// a different way for the pair to break:
+//
+//   - one side holds a folder and the other does not — the scope moved between a
+//     directory and a repository, which is ADR-0067's scope move seen from the side the
+//     workspace cares about;
+//   - both hold one but name different directories, including the case where the row's
+//     path re-resolved differently (a traded symlink), which the guard answers the same
+//     way a fresh turn would refuse it;
+//   - the claim no longer runs `os_user`, which means the process being ridden has an
+//     environment the new mode never agreed to;
+//   - the turn arrived read-only (ADR-0072 § 12), which no folder session can honour.
+//
+// Anything else reuses the session as ordinary, and the fresh path runs every guard
+// itself, so nothing is checked twice and nothing is checked in only one arm.
+func (l *TurnLoop) folderScopeMoved(ctx context.Context, c Claim, s *liveSession, repoAccess func() (MailRepoAccess, error)) (bool, error) {
+	if s.folder == nil && c.LocalFolderPath == "" {
+		return false, nil // the ordinary turn this method was not written for
+	}
+	if s.folder == nil || c.LocalFolderPath == "" || s.folder.Dir != c.LocalFolderPath {
+		return true, nil
+	}
+	if !claimRunsOsUser(c) {
+		return true, nil
+	}
+	// A folder session holds a read-write directory; a turn that came in through
+	// agent mail with the read-only answer cannot ride into it, and § 12's own refusal
+	// is what the fresh path has waiting (ADR-0072 § 12's mount is a sandbox rule, and
+	// the folder arm has no sandbox to mount). The read is only taken on the arm that
+	// needs it, so an ordinary git turn riding a session still costs nothing.
+	access, err := repoAccess()
+	if err != nil {
+		return false, err
+	}
+	return access.ReadOnlyRepo(), nil
+}
+
+// reapFolderScratchOnFailure is the folder arm's half of the release promise: the
+// scratch and meta home under the worker's OWN root are the files this turn created,
+// and a turn that prepared them and never launched a process would otherwise leave them
+// in the workspaces tree with nothing left to remove them — the session release is what
+// normally does it, and there is no session. `adopted` is read when the deferred call
+// runs rather than when it is registered, because the question "did a session take this
+// run?" is only answered at the end of the launch.
+func (l *TurnLoop) reapFolderScratchOnFailure(c Claim, folder *LocalFolderRun, adopted *bool) func() {
+	return func() {
+		if *adopted || l.units == nil || l.units.Workspaces == nil {
+			return
+		}
+		if err := RemoveLocalFolderScratch(l.units.Workspaces.WorkspaceRoot, c.ConversationID); err != nil {
+			l.log.Warn("the in-place turn's scratch tree could not be removed after a failed launch",
+				slog.String("conversation_id", c.ConversationID), slog.String("error", err.Error()))
+		}
+	}
+}
+
+// errBindingNotInList refuses a turn whose claim binds a repository the worker's
+// project list does not carry, in a project that binds at least one local folder.
+type errBindingNotInList struct {
+	conversation string
+	repository   string
+	project      string
+}
+
+func (e errBindingNotInList) Error() string {
+	return "worker: conversation " + e.conversation + " is bound to repository " + e.repository +
+		", which is not among project " + e.project + "'s git repositories, and the project binds local " +
+		"folders: a bound folder reaches a turn as a path on the claim (ADR-0096 § 3.2), so a binding that " +
+		"names neither a git repository nor a readable folder is refused rather than answered against every " +
+		"repository the project has"
+}
+
+// reposCarryID reports whether the prepared list includes the repository the
+// conversation is bound to. boundRepos answers with the WHOLE list for an id it does
+// not recognise, which is right for a project of git repositories and wrong beside a
+// folder, so this is the question the refusal asks first.
+func reposCarryID(repos []Repo, id string) bool {
+	for _, r := range repos {
+		if r.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // closeSession closes a live session's binding honestly and terminates the
@@ -1188,6 +1433,29 @@ func (l *TurnLoop) closeSession(ctx context.Context, s *liveSession, reason stri
 // on a fresh deadline for captureAndRelease's reason: a cancelled caller must
 // not skip the secret-removal assertion.
 func (l *TurnLoop) releaseSessionUnit(ctx context.Context, s *liveSession) {
+	// ADR-0096 § 3: an in-place session's release removes the scratch tree the
+	// worker created and nothing else. The bound directory is not an argument to
+	// any removal in this function's body, and the sentence a reader should take
+	// from that is the ADR's own: the product cleans up after itself, never after
+	// the user.
+	if f := s.folder; f != nil && l.units != nil && l.units.Workspaces != nil {
+		// The turn record in the live map belongs to whichever turn last rode this
+		// session, not to the session, so closing the session drops it by conversation:
+		// an end-of-turn hook that runs after the process is gone would otherwise be
+		// handed a record for a directory whose session no longer exists. (The record is
+		// dropped rather than journalled here: a session that closes mid-idle is not a
+		// turn ending, and inventing a turn's record for it would be inventing a turn.)
+		l.mu.Lock()
+		delete(l.liveFolders, s.conversationID)
+		l.mu.Unlock()
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		_ = cctx
+		if err := RemoveLocalFolderScratch(l.units.Workspaces.WorkspaceRoot, s.conversationID); err != nil {
+			l.log.Warn("the in-place turn's scratch tree could not be removed",
+				slog.String("conversation_id", s.conversationID), slog.String("error", err.Error()))
+		}
+	}
 	u := s.unit
 	if u == nil {
 		return

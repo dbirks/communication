@@ -10,13 +10,63 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { projectTranscript } from "../../api/transcript";
+
 import {
   executionPolicyNoticeForTurn,
+  FOLDER_NOTICE_MARKER,
+  inPlaceFolderFromNotice,
   hasExecutionPolicyNotice,
   isExecutionPolicyNotice,
   renderItemsWithExecutionPolicy,
 } from "./ExecutionPolicyNote";
 import { conversationEvent, turnId } from "../../test/fakes";
+
+/**
+ * ADR-0096 § 3.4's sentence, read from the one file that carries it rather than copied
+ * into this test. `internal/worker/localfolder_test.go` compares the worker's constant
+ * against the same bytes, which is what makes the pair a contract instead of two
+ * fixtures written on the same day: a worker that rewords the line fails there, and a UI
+ * that stops matching it fails here.
+ *
+ * `node:fs`/`node:path` are reached by a runtime-resolved dynamic import and given local
+ * types, because this project's tsconfig sets `types: ["vite/client"]` and `@types/node`
+ * is out of the program (the convention `flowModel.test.ts` documents). The dev server
+ * will not read a fixture from outside `ui/`, which is why this reads the file directly.
+ */
+declare const process: { cwd(): string };
+
+interface NodeFs {
+  readFileSync: (path: string, encoding: string) => string;
+}
+
+interface NodePath {
+  resolve: (...parts: string[]) => string;
+}
+
+const [folderNoticeFs, folderNoticePath] = await Promise.all([
+  import("node:fs" as string) as unknown as Promise<NodeFs>,
+  import("node:path" as string) as unknown as Promise<NodePath>,
+]);
+// vitest runs with the `ui` directory as cwd; the fixture lives at the repo root.
+const folderNoticeFormat: string = folderNoticeFs.readFileSync(
+  folderNoticePath.resolve(process.cwd(), "../testdata/adr-0096-folder-notice.txt"),
+  "utf8",
+);
+
+/** The fixture's sentence for one directory, with the worker's `%s` filled. */
+function folderNoticeFor(dir: string): string {
+  return folderNoticeFormat.trim().replace("%s", dir);
+}
+
+it("reads the path out of the worker's own sentence, not out of a copy of it", () => {
+  // The assertion that makes the file above load-bearing here: the fixture is a sentence
+  // with one hole in it, and the hole is the part this component reads.
+  expect(folderNoticeFormat).toContain(FOLDER_NOTICE_MARKER);
+  expect(folderNoticeFor("/home/u/app")).toBe(
+    "Runs as your OS user — no sandbox. Edits go straight into /home/u/app.",
+  );
+});
+
 import type { EventEnvelope } from "../../api/types";
 
 afterEach(cleanup);
@@ -150,6 +200,54 @@ describe("the execution_policy notice", () => {
     ).toBe(false);
   });
 
+  // ADR-0096 § 3.4: the same line, worded by a turn that ran IN a directory the
+  // operator owns, says where the edits land. The path is the worker's to name and
+  // the UI's to print — never to invent, and never to soften.
+  it("prints the bound folder the worker's own line named", () => {
+    // The sentence is not written here. Both sides of this contract read the one
+    // fixture the worker's own test pins against its format string, so the line below
+    // is the fixture with its placeholder filled — and if the worker's sentence ever
+    // moves, this test stops matching it rather than agreeing with a stale copy.
+    const folderText = folderNoticeFor("/home/u/app");
+    const transcript = projectTranscript(
+      frames(["conversation.notice", { kind: "execution_policy", text: folderText, seq: 3 }]),
+    );
+    render(<div>{renderItemsWithExecutionPolicy(transcript.items, "k", () => null)}</div>);
+    const note = screen.getByTestId("execution-policy-note");
+    expect(note.getAttribute("title")).toBe(folderText); // the wire's words stay reachable
+    const detail = screen.getByTestId("execution-policy-detail").textContent ?? "";
+    expect(detail).toContain("/home/u/app"); // the path the record named, verbatim
+    expect(detail).toContain("no checkpoint and no rollback"); // ADR-0096 § 3.4's sentence
+    expect(note.textContent).toContain("Runs as your OS user");
+    expect(note.textContent).toContain("no sandbox");
+    // The banned wording stays banned in this shape too — and so does anything that
+    // would promise a checkpoint, a copy or a sandbox the record does not report.
+    for (const banned of [
+      "permissive-dev",
+      "required",
+      "verified",
+      "isolation=",
+      "your repository",
+    ]) {
+      expect(detail).not.toContain(banned);
+    }
+  });
+
+  it("reads a folder path out of the sentence and nowhere else", () => {
+    // The worker's own sentence, produced by the format internal/worker/localfolder.go
+    // writes: parsing it is the only way this component can name a directory.
+    expect(inPlaceFolderFromNotice(folderNoticeFor("/a/b"))).toBe("/a/b");
+    // The generic line — every turn in a worker-built workspace, and every turn
+    // before ADR-0096 § 3 — answers null, and the paragraph stays the generic one.
+    expect(inPlaceFolderFromNotice(policyText)).toBeNull();
+    // A relative or empty path is not a directory the record named, and printing one
+    // would put a hole in the middle of a security notice.
+    expect(inPlaceFolderFromNotice("Edits go straight into ./app.")).toBeNull();
+    expect(inPlaceFolderFromNotice("Edits go straight into .")).toBeNull();
+    expect(inPlaceFolderFromNotice("Edits go straight into")).toBeNull();
+    expect(inPlaceFolderFromNotice("")).toBeNull();
+  });
+
   it("renders one note per policy line, and hands the caller nothing but the rest", () => {
     const transcript = projectTranscript(
       frames(
@@ -175,11 +273,11 @@ describe("the execution_policy notice", () => {
       // The tooltip keeps the worker's own journalled sentence, ADR reference included.
       expect(note.getAttribute("title")).toBe(policyText);
     }
-    // No wording that would dress the policy up as a mode, a verdict, or a sandbox,
-    // and none that claims the agent edited the person's own working copy: bound
-    // folders are ADR-0096 § 3 and land in B4b, so today's turn writes a workspace
-    // the worker made. A security notice that describes next step's filesystem does
-    // not match the record it is standing on.
+    // No wording that would dress the policy up as a mode, a verdict, or a sandbox —
+    // and, on the GENERIC line, no claim about the person's own directory either:
+    // that sentence is ADR-0096 § 3.4's folder variant, and the worker only writes it
+    // when the turn really ran in a bound folder. A notice that described the other
+    // shape would be a notice that does not match the record it stands on.
     const text = screen
       .getAllByTestId("execution-policy-note")
       .map((n) => n.textContent)
@@ -190,7 +288,7 @@ describe("the execution_policy notice", () => {
       "verified",
       "sandboxed",
       "isolation=",
-      "working copy",
+      "your directory",
       "your repository",
     ]) {
       expect(text).not.toContain(banned);

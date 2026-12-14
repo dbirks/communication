@@ -47,6 +47,8 @@ import { useThreadList } from "../threads/ThreadListPane";
 import { legacyRunThreadTitle } from "../threads/runThreadTitle";
 import { chatRowStatus } from "./ChatList";
 import { useMediaQuery } from "../Shell";
+import { useAuthProviders } from "../../lib/authProviders";
+import { FolderTag, isLocalFolder } from "../project/Repositories";
 
 function deriveChatTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? "";
@@ -106,24 +108,61 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
       : null;
 
   const repositories = useRepositories(activeProjectId);
-  // ADR-0096 L2-B4a: the store refuses to bind a chat to a `local_folder` until
-  // L2-B4b runs a folder in place, so the picker never offers one. A chip that
-  // lists a repository the create route will refuse is a control that can only
-  // ever fail — and the failure it would show is the honest `422
-  // local_folder_not_runnable_yet`, which is the server saying the same thing the
-  // chip should have. The row stays in the project's repository list (the
-  // Repositories panel shows it with its path); it is only the SCOPE choice that
-  // omits it. A server that answers no `kind` at all is every server before
-  // ADR-0096 § 3, and every one of those rows is a git remote — so the filter
-  // reads the kind the way `isLocalFolder` does, by the one value that means
-  // folder, never by absence.
-  const repoItems = (repositories.data?.items ?? []).filter((repo) => repo.kind !== "local_folder");
+  const profileItems = profiles.data?.items ?? [];
+  // ADR-0086's one preselect order, shared with the Home prompt box: an
+  // explicit pick in this pane wins, then the choice stored for this project,
+  // then the project's own default agent while it is still offered, then the
+  // first profile. Computed ABOVE the repository list because the two are one
+  // decision (see `foldersRunnable`): a folder row is offered only under an
+  // agent that could run a turn in it.
+  const effectiveProfileId =
+    selectedProfileId ??
+    pickDefaultAgent({
+      stored: storedAgentChoice(activeProjectId),
+      projectDefault: activeProject?.default_agent_profile_id,
+      profiles: profileItems,
+    });
+
+  // ADR-0096 § 3 (L2-B4b): a folder of this machine is chatted IN place, so the
+  // picker offers it — on the one deployment that can run such a turn, under the
+  // one agent that may. `local` is the same read the repository panel uses to
+  // decide whether a folder may be added at all, and the two rules are the same
+  // rule: a team replica has no folder rows to offer and no worker that could
+  // run one, so its picker never shows the chip and a folder never reaches the
+  // create body.
+  //
+  // The second half is the profile, and it belongs to the same expression rather
+  // than to the server's 422. A chat runs `os_user` or it does not, and the row
+  // the picker is about to send says which the next turn will be: a folder bound
+  // under an `ask` agent is a chat that was created, titled and prompted before
+  // anything said no, and a first turn that dies at `local_folder_needs_os_user_profile`
+  // is a person typing the same question again at a different screen. So the
+  // gate reads the selected profile's own `permission_mode`, which is what the
+  // store reads, and the choice of agent and the choice of scope stay two
+  // independent clicks in either direction: pick an `os_user` agent and the row
+  // appears; pick away from it and the row leaves and whatever was selected on it
+  // falls back to no binding at all.
+  //
+  // A read that answers no `kind` at all is every server before ADR-0096, and
+  // every one of those rows is a git remote — so the filter reads the kind the
+  // way `isLocalFolder` does, by the one value that means folder, never by
+  // absence.
+  const local = useAuthProviders().data?.local === true;
+  const foldersRunnable =
+    local &&
+    profileItems.find((profile) => profile.id === effectiveProfileId)?.permission_mode ===
+      "os_user";
+  const repoItems = (repositories.data?.items ?? []).filter(
+    (repo) => !isLocalFolder(repo) || foldersRunnable,
+  );
   // The repository rule: exactly one repository is preselected (the chip
   // reads its name and the create body carries it), two or more start on
-  // "Whole project". The repositories can land after the project is picked,
-  // so the default is applied when the list arrives — but never over a pick
-  // the user made here.
-  const defaultRepo = repoItems.length === 1 ? repoItems[0].name : null;
+  // "Whole project". A folder never counts toward it and is never the thing
+  // picked for you: a person who bound a directory chose to chat in it, and the
+  // one-repository default exists to spare a stranger that click, not to put an
+  // agent inside somebody's home directory before they said so.
+  const bindableItems = repoItems.filter((repo) => !isLocalFolder(repo));
+  const defaultRepo = bindableItems.length === 1 ? bindableItems[0].name : null;
   const repoPickedByUser = useRef(false);
   const repoProject = useRef<string | null>(null);
   useEffect(() => {
@@ -135,18 +174,16 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
     if (activeProjectId && !repoPickedByUser.current) setSelectedRepo(defaultRepo);
   }, [activeProjectId, defaultRepo]);
 
-  const profileItems = profiles.data?.items ?? [];
-  // ADR-0086's one preselect order, shared with the Home prompt box: an
-  // explicit pick in this pane wins, then the choice stored for this project,
-  // then the project's own default agent while it is still offered, then the
-  // first profile.
-  const effectiveProfileId =
-    selectedProfileId ??
-    pickDefaultAgent({
-      stored: storedAgentChoice(activeProjectId),
-      projectDefault: activeProject?.default_agent_profile_id,
-      profiles: profileItems,
-    });
+  // A scope that has stopped being offered is a scope that is no longer chosen.
+  // The person may have picked the folder by hand and then switched the agent:
+  // the row is gone from the menu, and a chip reading it would be the pane
+  // promising a turn the store will refuse.
+  useEffect(() => {
+    if (selectedRepo && !repoItems.some((repo) => repo.name === selectedRepo)) {
+      setSelectedRepo(null);
+      repoPickedByUser.current = false;
+    }
+  }, [repoItems, selectedRepo]);
 
   const create = useCreateConversation(activeProjectId);
 
@@ -211,7 +248,18 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
     },
     ...repoItems.map((repo) => ({
       id: repo.id,
-      label: repo.name,
+      // A folder row says so in the list itself: the two kinds differ in what
+      // happens next (a clone somewhere else versus the agent editing this
+      // directory), and a picker that drew them identically would be asking the
+      // reader to remember which is which before they bind a real folder.
+      label: isLocalFolder(repo) ? (
+        <span className="inline-flex items-center gap-[6px]">
+          <span>{repo.name}</span>
+          <FolderTag name={repo.name} />
+        </span>
+      ) : (
+        repo.name
+      ),
       checked: selectedRepo === repo.name,
       testId: `new-chat-repo-${repo.id}`,
       onSelect: () => {
@@ -221,6 +269,26 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
       },
     })),
   ];
+  // A folder the project binds and this agent cannot run is listed as the reason
+  // it is missing. Hiding the row would be the pane disagreeing with the project's
+  // own repository panel, and a person who bound a directory an hour ago is not
+  // asking which of their agents is `os_user` — they are asking where their folder
+  // went.
+  const hiddenFolders = (repositories.data?.items ?? []).filter(
+    (repo) => isLocalFolder(repo) && !foldersRunnable,
+  );
+  if (hiddenFolders.length > 0) {
+    repoMenuItems.push({
+      id: "local-folders-need-os-user",
+      label:
+        local && hiddenFolders.length === 1
+          ? `${hiddenFolders[0].name} is a local folder: choose an agent that runs os_user to chat in it`
+          : `${hiddenFolders.length} local folders: choose an agent that runs os_user to chat in them`,
+      disabled: true,
+      testId: "new-chat-repo-folder-hint",
+      onSelect: () => {},
+    });
+  }
 
   const handleSubmit = (submitted: string) => {
     if (!activeProjectId) {

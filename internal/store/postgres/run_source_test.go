@@ -502,3 +502,130 @@ func TestRunSourceArtifactAttachAndRefusals(t *testing.T) {
 		t.Errorf("twice-named artifact attached to %d run(s), want exactly 1", dupRuns)
 	}
 }
+
+// TestRunSourceBaseAnswerCarriesNoFolderRepository is L2-B4b finding 7's quiet half. A
+// run's base answer lists the project's repositories and pins each one's starting commit,
+// and since ADR-0096 § 3 one of those rows may be a directory on one person's disk: it has
+// no remote to clone and no thread branch to pin, so listing it produced a run whose
+// snapshot named a repository its workspace would never contain, and the worker would
+// prepare the rest and call that the project. The listing now asks for the git rows, and
+// the run is what it always claimed to be — a checkout of everything it names.
+func TestRunSourceBaseAnswerCarriesNoFolderRepository(t *testing.T) {
+	ctx := testCtx(t)
+	f := m4Setup(t)
+	repoID := rsRepository(t, f, "acme-folders")
+	convID := rsConversation(t, f, f.projectID)
+	base, head := rsSHA40(t, "base"), rsSHA40(t, "head")
+	rsThreadWorkspace(t, f, convID, repoID, base, head, "ready")
+
+	// The same project binds a folder: the chat arm's subject, and not this one's.
+	var folderID string
+	if err := f.pool.QueryRow(ctx, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, 'in-place', 'file:///srv/run/folder', '', $2::uuid,
+		        'local_folder', 'git', 'os_user') RETURNING id::text`, f.projectID, f.userID).
+		Scan(&folderID); err != nil {
+		t.Fatalf("seed a bound folder: %v", err)
+	}
+	t.Cleanup(func() {
+		f.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, folderID)
+	})
+
+	view, _, err := rsSourceRun(t, f, "rs-no-folder", &api.RunSourceInput{ConversationID: convID})
+	if err != nil {
+		t.Fatalf("a run whose project also binds a folder: %v", err)
+	}
+	for _, row := range view.SourceBase.Repositories {
+		if row.RepositoryID == folderID {
+			t.Errorf("the base answer pinned a starting commit for the bound folder: %+v", row)
+		}
+	}
+	for _, snap := range view.RepoSnapshot {
+		if snap.RepositoryID == folderID {
+			t.Errorf("runs.repo_snapshot carries the folder %s: the worker's ProjectRepos read will never "+
+				"prepare it, so the run's workspace would be missing a repository its own digest names", folderID)
+		}
+	}
+	if len(view.SourceBase.Repositories) != 1 || view.SourceBase.Repositories[0].RepositoryID != repoID {
+		t.Errorf("base answer = %+v, want exactly the project's one git repository", view.SourceBase.Repositories)
+	}
+}
+
+// TestRunCreationRefusesAFolderRepository is finding 7's loud half, and the reason the
+// listing above is allowed to be quiet: ADR-0096 § 3 admits a folder to a CHAT, on the
+// installation's one local worker, and never to a run. A run is a clone the product owns,
+// captures at node boundaries, and can roll back; a bound folder is a directory where none
+// of that is true. Naming one as the repository a run works on therefore has exactly one
+// honest answer, and it is a 422 that says so — not a run that starts, prepares the
+// project's git repositories, and quietly leaves the named one out.
+func TestRunCreationRefusesAFolderRepository(t *testing.T) {
+	ctx := testCtx(t)
+	f := m4Setup(t)
+	var folderID string
+	if err := f.pool.QueryRow(ctx, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, 'run-folder', 'file:///srv/run/refused', '', $2::uuid,
+		        'local_folder', 'none', 'os_user') RETURNING id::text`, f.projectID, f.userID).
+		Scan(&folderID); err != nil {
+		t.Fatalf("seed a bound folder: %v", err)
+	}
+	t.Cleanup(func() {
+		f.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, folderID)
+	})
+
+	// The explicit arm (ADR-0060's body `repository_id`).
+	_, _, err := m4RunsWriteStore(f).CreateRun(ctx, m4RunsWriteCaller(f), api.RunCreateInput{
+		ProjectID: f.projectID, PipelineRevisionID: f.revisionID,
+		Key: "run-folder-explicit", RequestSHA: m4Hex("run-folder/explicit"),
+		TriggeredBy: f.userID, RepositoryID: folderID,
+	})
+	if err == nil {
+		t.Fatal("run creation accepted a bound folder as the repository it works on")
+	}
+	var invalid *api.RunInputsInvalid
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v (%T), want the route's 422 validation carrier", err, err)
+	}
+	if !strings.Contains(invalid.Detail, "does not run in a local folder") {
+		t.Errorf("the 422 detail does not say the rule: %q", invalid.Detail)
+	}
+	if len(invalid.Errors) == 0 || invalid.Errors[0].Code != "local_folder_not_runnable" {
+		t.Errorf("the 422 carries no code a client can branch on: %+v", invalid.Errors)
+	}
+	// Nothing was written for a run that cannot exist.
+	var runs int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE project_id = $1`, f.projectID).Scan(&runs); err != nil {
+		t.Fatalf("count runs: %v", err)
+	}
+	if runs != 0 {
+		t.Errorf("%d runs written for a refused folder pin, want none", runs)
+	}
+
+	// And the assignment arm: a pipeline pinned to a folder is the same claim spelled
+	// with one fewer field on the body.
+	assign, err := f.pipelines.CreateAssignment(ctx, NewAssignment{
+		ProjectID: f.projectID, PipelineID: f.pipelineID,
+		PinnedRevisionID: f.revisionID, CreatedBy: f.userID, RepositoryID: folderID,
+	})
+	if err != nil {
+		// Refused one write earlier, which is the same rule with the same answer: a
+		// pipeline may not be assigned to a folder at all. Asserted rather than skipped,
+		// because a skip here would hide whichever arm this build actually took.
+		if !strings.Contains(err.Error(), "local folder") {
+			t.Errorf("the folder-pinned assignment refused without naming the folder rule: %v", err)
+		}
+		return
+	}
+	_, _, err = m4RunsWriteStore(f).CreateRun(ctx, m4RunsWriteCaller(f), api.RunCreateInput{
+		ProjectID: f.projectID, AssignmentID: assign.ID,
+		Key: "run-folder-assignment", RequestSHA: m4Hex("run-folder/assignment"),
+		TriggeredBy: f.userID,
+	})
+	if err == nil {
+		t.Error("a run from an assignment pinned to a bound folder was created")
+	} else if !strings.Contains(err.Error(), "local folder") {
+		t.Errorf("the assignment-arm refusal does not name the folder rule: %v", err)
+	}
+}

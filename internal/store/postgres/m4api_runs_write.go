@@ -144,6 +144,9 @@ type m4RunPin struct {
 	digestScope       string
 	plan              json.RawMessage
 	revisionStatus    string
+	// repositoryID is ADR-0060's assignment pin: the repository this pipeline is
+	// used in, which the run inherits when the body names none.
+	repositoryID string
 }
 
 // CreateRun is route 22: resolve the pin, validate inputs against the pinned
@@ -151,6 +154,44 @@ type m4RunPin struct {
 // the run + its inputs + its idempotency key + run.created in ONE
 // transaction through RunStore.CreateRun (which owns that shape). The bool
 // is 12 case 1's first-creation-vs-replay answer.
+// m4RunRefuseFolderRepository answers 422 for a run whose repository pin — the body's
+// `repository_id` (ADR-0060) or the assignment's own — names a `local_folder` row. The
+// answer is "runs do not run in a folder yet", which is the truth of ADR-0096 § 3: a run
+// workspace is a clone the product owns and captures, and the folder arm has no clone,
+// no capture and no rollback. Anything but a refusal here would be a half-workspace with
+// a digest on it.
+func m4RunRefuseFolderRepository(ctx context.Context, pool *pgxpool.Pool, projectID, repositoryID, field string) error {
+	if repositoryID == "" || !prjValidUUID(repositoryID) {
+		return nil
+	}
+	var kind, name string
+	err := pool.QueryRow(ctx, `
+		SELECT kind, name FROM repositories WHERE id = $1::uuid AND project_id = $2::uuid`,
+		repositoryID, projectID).Scan(&kind, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Not of this project: the route's own predicate answers that, and this arm has
+		// nothing to add to it.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("postgres: read the kind of run repository %s: %w", repositoryID, err)
+	}
+	if kind != RepositoryKindLocalFolder {
+		return nil
+	}
+	return &api.RunInputsInvalid{
+		Detail: "a run does not run in a local folder yet (ADR-0096 § 3): " + field + " names the bound folder " +
+			name + ", which has no clone to check out, no commit to pin and no workspace the product could " +
+			"capture at a node boundary; start the run against a git repository, or chat the folder from a " +
+			"local worker",
+		Errors: []api.ValidateError{{
+			Code: "local_folder_not_runnable", Source: field,
+			Message: "runs work on git repositories; this project binds a local folder of that name",
+			Hint:    "ADR-0096 § 3 admits a folder to a CHAT on the installation's local worker, never to a run",
+		}},
+	}
+}
+
 func (a APIRunStore) CreateRun(ctx context.Context, c api.Caller, in api.RunCreateInput) (api.RunView, bool, error) {
 	pool, err := m4RunsPool(a)
 	if err != nil {
@@ -171,8 +212,22 @@ func (a APIRunStore) CreateRun(ctx context.Context, c api.Caller, in api.RunCrea
 		return api.RunView{}, false, err
 	}
 
+	// ADR-0096 § 3: a run does not run in a folder, yet. Naming one as the repository a
+	// run works on is refused here rather than answered with a workspace that quietly
+	// leaves it out: the run's clone step reads the project's git repositories
+	// (internal/worker/repository-source.go through Postgres ProjectRepos), so a run
+	// bound to a folder would prepare a workspace missing the only directory its
+	// repository pin pointed at, and every node after it would be reasoning about a
+	// checkout that is not there.
+	if err := m4RunRefuseFolderRepository(ctx, pool, in.ProjectID, in.RepositoryID, "repository_id"); err != nil {
+		return api.RunView{}, false, err
+	}
+
 	pin, err := m4ResolvePin(ctx, pool, cc, in)
 	if err != nil {
+		return api.RunView{}, false, err
+	}
+	if err := m4RunRefuseFolderRepository(ctx, pool, pin.projectID, pin.repositoryID, "the assignment's pinned repository"); err != nil {
 		return api.RunView{}, false, err
 	}
 	if pin.projectID != in.ProjectID {
@@ -546,7 +601,8 @@ func m4ResolvePin(ctx context.Context, pool *pgxpool.Pool, c Caller, in api.RunC
 		err := pool.QueryRow(ctx, `
 			SELECT a.id::text, a.project_id::text, a.pipeline_id::text, a.pinned_revision_id::text,
 			       a.max_concurrent_runs, a.enabled, a.budget_overrides::text,
-			       r.revision_digest, r.plan_digest, r.digest_scope, r.compiled_plan::text, r.status
+			       r.revision_digest, r.plan_digest, r.digest_scope, r.compiled_plan::text, r.status,
+			       COALESCE(a.repository_id::text, '')
 			FROM assignments a
 			JOIN projects p ON p.id = a.project_id
 			LEFT JOIN memberships m ON m.project_id = p.id AND m.user_id = $1::uuid
@@ -557,7 +613,8 @@ func m4ResolvePin(ctx context.Context, pool *pgxpool.Pool, c Caller, in api.RunC
 			c.UserID, c.OrganizationID, c.IsOrgAdmin, in.AssignmentID).
 			Scan(&pin.assignmentID, &pin.projectID, &pin.pipelineID, &pin.revisionID,
 				&pin.maxConcurrentRuns, &pin.enabled, &overrides,
-				&pin.revisionDigest, &pin.planDigest, &pin.digestScope, &pin.plan, &pin.revisionStatus)
+				&pin.revisionDigest, &pin.planDigest, &pin.digestScope, &pin.plan, &pin.revisionStatus,
+				&pin.repositoryID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return m4RunPin{}, fmt.Errorf("%w: %w", api.ErrAssignmentNotFound, ErrPipelineNotFound)
 		}
@@ -727,8 +784,16 @@ func m4RunSource(ctx context.Context, pool *pgxpool.Pool, c Caller, in *api.RunS
 	}
 
 	type projRepo struct{ id, name string }
+	// ADR-0096 § 3: a `local_folder` row is not a repository this listing may speak of.
+	// Every repository named here is pinned into runs.repo_snapshot and cloned into the
+	// run's workspace, and a folder has no remote to clone and no commit to pin — a run
+	// that saw one in its own base answer would prepare half a workspace and call the
+	// other half the project. `m4RunRefuseFolderRepository` below is the matching loud
+	// arm for a run that NAMES one; this filter is the quiet one for a run that lists
+	// them, and the pair is what keeps the snapshot and the checkout saying one thing.
 	repoRows, err := pool.Query(ctx,
-		`SELECT id::text, name FROM repositories WHERE project_id = $1::uuid ORDER BY name`, projectID)
+		`SELECT id::text, name FROM repositories WHERE project_id = $1::uuid AND kind = $2 ORDER BY name`,
+		projectID, RepositoryKindGit)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list project %s repositories: %w", projectID, err)
 	}

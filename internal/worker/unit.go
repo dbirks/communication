@@ -135,7 +135,14 @@ type UnitService struct {
 	// `permissive-dev` local worker would be "never sandboxed", which is a claim
 	// about a machine this process never asked.
 	SandboxVerified bool
-	Logger          *slog.Logger
+	// FolderGit is ADR-0096 § 3.4's seam for an in-place folder turn: the runner
+	// that reads the bound directory's state. It is nil in every real
+	// configuration, which means the read-only runner in localfolder.go; a test
+	// arms a recorder to prove that no write subcommand is ever issued against a
+	// user's directory. It is a field rather than a package-level variable
+	// because the thing being proved is about this service's launches.
+	FolderGit GitRunner
+	Logger    *slog.Logger
 }
 
 // osUserSandboxed is ADR-0096 § 2.3's fork for an `os_user` turn: this worker has

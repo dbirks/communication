@@ -853,3 +853,108 @@ func amTargetTurn(t *testing.T, f *cnvFixture, conversationID string) string {
 		conversationID).into(t, &id)
 	return id
 }
+
+// TestMailAskNamingABoundFolderIsRejectedLikeAMissingRepo is L2-B4b finding 3: ADR-0072
+// § 3 resolves a mail target BY NAME INSIDE THE PROJECT, and since ADR-0096 that name
+// may belong to a `local_folder` row — a directory on one person's disk. Binding a
+// target chat to it produced a conversation that could not answer: mail forces the
+// answer turn's mode to `ask`, § 3 admits a folder only as the `os_user` pair, and the
+// profile it inherited is the asking chat's. The ask was a question about a repository's
+// tracked code, so that is what the rejection says, and no chat is written.
+func TestMailAskNamingABoundFolderIsRejectedLikeAMissingRepo(t *testing.T) {
+	f := cnvSetup(t)
+	amSetEnabled(t, f, true)
+	git := amRepo(t, f, "api")
+	t.Cleanup(func() {
+		f.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, git)
+	})
+	var folderID string
+	f.queryRow(t, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, 'my-app', 'file:///srv/mail/folder', '', $2::uuid,
+		        'local_folder', 'none', 'os_user') RETURNING id::text`,
+		f.project, f.alice).into(t, &folderID)
+	t.Cleanup(func() {
+		bg := context.Background()
+		f.pool.Exec(bg, `UPDATE conversations SET repository_id = NULL WHERE repository_id = $1::uuid`, folderID)
+		f.pool.Exec(bg, `DELETE FROM repositories WHERE id = $1::uuid`, folderID)
+	})
+
+	chat := amChat(t, f, f.alice, "asker", "look things up", "api")
+	claim := amClaimExact(t, f, chat.ActiveTurn.ID)
+
+	linksBefore := 0
+	f.queryRow(t, `SELECT count(*) FROM conversation_links`).into(t, &linksBefore)
+	results, err := amStore(f).DispatchMail(f.ctx(), claim, []worker.MailAsk{
+		{Repo: "my-app", Question: "what does the folder hold?"},
+		{Repo: "api", Question: "and the repository?"},
+	})
+	if err != nil {
+		t.Fatalf("DispatchMail: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want one per ask", len(results))
+	}
+	if results[0].State != events.MailStateRejected {
+		t.Errorf("the folder ask = %+v, want rejected", results[0])
+	}
+	if !strings.Contains(results[0].Reason, "local folder") {
+		t.Errorf("the folder refusal does not say what the name was: %q", results[0].Reason)
+	}
+	if results[1].State != events.MailStateAsked {
+		t.Errorf("the git ask beside it = %+v, want accepted: the guard is about the kind, not about mail", results[1])
+	}
+	linksAfter := 0
+	f.queryRow(t, `SELECT count(*) FROM conversation_links`).into(t, &linksAfter)
+	if linksAfter != linksBefore+1 {
+		t.Errorf("links %d→%d, want exactly the git ask to have linked", linksBefore, linksAfter)
+	}
+	// And nothing was born bound to the directory: the row the rejection refused is
+	// still the only thing pointing at it.
+	var boundToFolder int
+	f.queryRow(t, `SELECT count(*) FROM conversations WHERE repository_id = $1::uuid`, folderID).into(t, &boundToFolder)
+	if boundToFolder != 0 {
+		t.Errorf("%d conversations are bound to the folder row, want none", boundToFolder)
+	}
+}
+
+// TestMailComposerNamingABoundFolderIsRefused is the same rule on the arm a HUMAN drives
+// (ADR-0072 § 11's composer `mail_to`), where the answer is a 400 on the send rather than
+// a journalled rejection: the two arms look up the target by the same statement, and a
+// folder row must not be bindable by either of them.
+func TestMailComposerNamingABoundFolderIsRefused(t *testing.T) {
+	f := cnvSetup(t)
+	amSetEnabled(t, f, true)
+	git := amRepo(t, f, "api")
+	t.Cleanup(func() { f.pool.Exec(context.Background(), `DELETE FROM repositories WHERE id = $1`, git) })
+	var folderID string
+	f.queryRow(t, `
+		INSERT INTO repositories (project_id, name, git_url, default_branch, created_by,
+		                          kind, local_vcs, execution_policy)
+		VALUES ($1::uuid, 'my-app', 'file:///srv/mail/folder2', '', $2::uuid,
+		        'local_folder', 'none', 'os_user') RETURNING id::text`,
+		f.project, f.alice).into(t, &folderID)
+	t.Cleanup(func() {
+		bg := context.Background()
+		f.pool.Exec(bg, `UPDATE conversations SET repository_id = NULL WHERE repository_id = $1::uuid`, folderID)
+		f.pool.Exec(bg, `DELETE FROM repositories WHERE id = $1::uuid`, folderID)
+	})
+	chat := amChat(t, f, f.alice, "composer", "ask the other agent", "api")
+
+	_, err := f.store.AskRepoMail(f.ctx(), f.caller(f.alice), chat.ID, "my-app", "what is in there")
+	if err == nil {
+		t.Fatal("the composer accepted a mail_to naming a bound folder")
+	}
+	if !errors.Is(err, ErrConversationBadRequest) {
+		t.Errorf("err = %v, want the composer's own 400 sentinel", err)
+	}
+	if !strings.Contains(err.Error(), "local folder") {
+		t.Errorf("err = %v, want the refusal to name what the row is", err)
+	}
+	var links int
+	f.queryRow(t, `SELECT count(*) FROM conversation_links`).into(t, &links)
+	if links != 0 {
+		t.Errorf("%d links written, want none", links)
+	}
+}

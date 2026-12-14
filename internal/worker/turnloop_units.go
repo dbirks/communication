@@ -274,6 +274,18 @@ func (l *TurnLoop) note(conversationID, text string) {
 const cleanupTimeout = 90 * time.Second
 
 func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
+	// ADR-0096 § 3: an in-place folder turn has no unit to capture, and the last
+	// thing it does is say what the directory looks like now. Both halves of that
+	// sentence matter. Capture is skipped because there is no tree the product owns
+	// and no run ref to write to — the user's working copy is the user's, and the
+	// same § 3.3 rule that forbids committing it forbids pretending to have
+	// checkpointed it. The record is written because the transcript's promise is
+	// that a folder turn says what it found and what it left, read-only, and a turn
+	// that journalled only its start line would be describing a directory as it was
+	// before anyone edited it.
+	if f := l.forgetFolder(c.ConversationID); f != nil {
+		l.folderTurnEnd(ctx, c, f)
+	}
 	u := l.forgetUnit(c.ConversationID)
 	if u == nil {
 		return
@@ -290,11 +302,12 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 	// the project's mirror — and the tree this turn wrote is the operator's own
 	// working copy, which the product never commits, pushes, stashes, resets or
 	// cleans (ADR-0096 § 3.3; the same rule that makes a bound folder's dirt the
-	// user's business in B4b, and which is why this arm is a no-op rather than a
-	// narrower commit path). § 3.3's turn-start record of `HEAD` and the dirty list
-	// is read-only and is journalled by the workspace prepare, not here, so nothing
-	// about the turn is quieter for this. § 2.3's sandboxed arm is the ordinary unit
-	// contract in every respect, capture included, so it is NOT skipped.
+	// user's business, and which is why this arm is a no-op rather than a narrower
+	// commit path). The record § 3.4 asks for in place of a capture is written by
+	// folderTurnEnd just above, on the folder arm only — a turn that ran in a derived
+	// workspace has the unit's own evidence and needs no note about a directory it
+	// never touched. § 2.3's sandboxed arm is the ordinary unit contract in every
+	// respect, capture included, so it is NOT skipped.
 	//
 	// Cleanup below still runs: the unit's own trees (scratch, the per-unit agent
 	// home when the sandbox owned one, the private policy file) are worker-owned

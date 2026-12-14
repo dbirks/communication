@@ -1163,6 +1163,15 @@ func newRunWorkspacePreparer(opts workerOptions, pool *pgxpool.Pool, workerID fu
 		if err != nil {
 			return fmt.Errorf("list repositories of project %s: %w", c.ProjectID, err)
 		}
+		// ADR-0096 § 3: this list carries no `local_folder` row, and that is a refusal
+		// rather than an omission only because run creation refuses one. A run workspace
+		// is a clone the product owns, captures and rolls back; a bound folder is a
+		// directory it owns nothing of (internal/worker/localfolder.go). So the pin that
+		// would name a folder is answered with a 422 at the write
+		// (internal/store/postgres/m4api_runs_write.go), and by the time a worker prepares
+		// this workspace, every repository here is a git remote with a branch to check
+		// out. A run whose project merely BINDS a folder is unaffected: the folder is not
+		// in the list, and the chat that runs in it is a different subject.
 		// ADR-0053: the pinned starting bases (runs.repo_snapshot) — the run
 		// snapshotted them at creation (normally the thread branch's recorded
 		// head) and never moves them. An unknown empty map is the ordinary

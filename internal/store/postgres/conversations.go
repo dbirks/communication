@@ -1649,22 +1649,82 @@ func cnvRepositoryIDByName(ctx context.Context, q prjQuerier, projectID, name st
 	return id, kind, true, nil
 }
 
-// cnvFolderNotRunnable is ADR-0096 L2-B4a's guard at the conversation bind, the
-// 422 every arm of it answers with. The rule it states is a fact about this
-// release, not about the row: a `local_folder` repository records a directory that
-// the worker must run IN PLACE, and until L2-B4b lands that in-place arm the only
-// thing a claimed folder could get is the mirror clone ADR-0096 § 3 exists to
-// forbid. So the bind refuses rather than writing a row whose next turn would do
-// the wrong thing with the operator's own files — and it says plainly that the
-// capability is coming, because "no such repository" would be a lie about a
-// repository the project genuinely has.
+// cnvFolderGuard is ADR-0096 § 3's bind rule in the one write that can create the
+// pair: a chat may bind a `local_folder` repository only when it will run as the
+// operator's own OS user, because that is the only way a turn can work inside a
+// directory the product does not own. It takes the permission mode of the profile the
+// chat will run under and refuses anything else with a 422 that names the missing
+// half.
 //
-// The code rides inside the detail the way `repository_not_in_project` and
-// `invalid_repository_id` already do on this surface: the 422 problem has no code
-// member, and the store's own naming of the offending value is the contract.
-func cnvFolderNotRunnable() error {
-	return fmt.Errorf("%w: local_folder_not_runnable_yet: Chats in a local folder "+
-		"arrive with the next step", ErrConversationValidation)
+// The rule reads "local deployment AND os_user profile", and only one of those halves
+// is a fact a conversation write can read — the conversation store is a pool with no
+// deployment profile. The other half is implied by the two rows this guard joins: a
+// `local_folder` row exists only because AddLocalFolder's first guard refused it on a
+// store that was not armed for the local deployment, and an `os_user` profile exists
+// only because CreateAgentProfileFrom's first guard refused it there too. On a team
+// deployment neither row is writable, so the join this guard checks cannot be
+// assembled; and a database restored from a local installation is refused by the
+// restore guard, not honoured here.
+//
+// Which is not to say a row-level guard is the whole answer, because a guard that
+// reads rows is only as honest as the rows. Defence in depth, in the order a bad turn
+// meets it: ClaimTurn carries the folder path with the lease, so the loop cannot be
+// told to run in place by a later read; trnClaimSQL refuses an os_user turn for a
+// worker that did not register itself local (ADR-0096 § 2.4); and the turn loop
+// refuses a folder turn whose worker is not local or whose mode is not os_user before
+// it resolves a path, lets a launcher see it, or reads a byte of it. A bind that
+// predates all three yields a failed turn with a sentence, never an agent pointed at a
+// directory it was never granted.
+func cnvFolderGuard(permissionMode string) error {
+	if permissionMode == api.ProfileModeOsUser {
+		return nil
+	}
+	return fmt.Errorf("%w: local_folder_needs_os_user_profile: a chat in a local folder runs "+
+		"the agent as your own OS user inside your own directory, so its profile must run "+
+		"os_user (this one runs %q); choose an os_user profile or bind a git repository "+
+		"(ADR-0096 § 3)", ErrConversationValidation, permissionMode)
+}
+
+// cnvWholeProjectFolderGuard is ADR-0096 § 3's whole-project refusal moved to where the
+// hole is dug. The worker has always refused to run an unbound chat in a project that
+// binds folders (internal/worker/localfolder.go: a directory the product does not own
+// cannot be one workspace among several), and a turn that dies at the worker is a chat
+// that was created, titled, and given a first prompt before anyone said no. The row that
+// refuses here is the same fact read at the same moment: a project with a folder row
+// cannot host a chat whose scope is all of it.
+//
+// The read is a count over the project's own rows, taken inside the write's transaction:
+// on a team deployment no folder row can exist at all (AddLocalFolder refuses the bind
+// there), so the guard costs one indexed count and answers nothing.
+func cnvWholeProjectFolderGuard(ctx context.Context, tx pgx.Tx, projectID string) error {
+	var folders int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM repositories WHERE project_id = $1::uuid AND kind = $2`,
+		projectID, RepositoryKindLocalFolder).Scan(&folders); err != nil {
+		return fmt.Errorf("postgres: count the local folders of project %s: %w", projectID, err)
+	}
+	if folders == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: local_folder_needs_a_bound_chat: this project binds %d local folder(s), and a chat "+
+		"bound to no repository would be a whole-project chat — which cannot run in place inside a directory the "+
+		"product does not own (ADR-0096 § 3). Bind the chat to the one folder or repository it is about",
+		ErrConversationValidation, folders)
+}
+
+// cnvProfileMode reads one profile's permission mode inside a transaction, for the
+// arms that resolved an id rather than a profile row.
+func cnvProfileMode(ctx context.Context, tx pgx.Tx, profileID string) (string, error) {
+	var mode string
+	err := tx.QueryRow(ctx, `SELECT permission_mode FROM agent_profiles WHERE id = $1::uuid`,
+		profileID).Scan(&mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrConversationNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("postgres: read agent profile %s: %w", profileID, err)
+	}
+	return mode, nil
 }
 
 // ListConversations returns a project's conversations newest first, capped at
@@ -1882,15 +1942,21 @@ func (s *CnvStore) createConversation(ctx context.Context, c Caller, projectID, 
 		if !found {
 			return CnvConversation{}, fmt.Errorf("%w: no such repository %q in this project", ErrConversationValidation, repository)
 		}
-		// ADR-0096 L2-B4a: the row exists and is refused anyway. Binding a chat to a
-		// folder is the shape L2-B4b will run in place; today the worker's only path
-		// from a bound repository is the mirror clone, which is the one thing
-		// ADR-0096 § 3 forbids for a folder, so the write is stopped where the kind is
-		// read rather than trusted to the worker to undo later.
+		// ADR-0096 § 3: the row is a directory on this machine, and binding a chat
+		// to it means the next turn runs there in place. That is allowed under one
+		// condition, checked where the kind is read rather than left for the worker
+		// to discover mid-turn.
 		if kind == RepositoryKindLocalFolder {
-			return CnvConversation{}, cnvFolderNotRunnable()
+			// The guard admits or refuses; admitting falls through to the insert,
+			// which is the write the caller asked for. Returning the guard's nil
+			// here would be a create that succeeded and wrote nothing.
+			if err := cnvFolderGuard(profile.PermissionMode); err != nil {
+				return CnvConversation{}, err
+			}
 		}
 		repositoryID = id
+	} else if err := cnvWholeProjectFolderGuard(ctx, tx, projectID); err != nil {
+		return CnvConversation{}, err
 	}
 
 	if err := LockEventJournal(ctx, tx, project.ID, project.OrganizationID); err != nil {
@@ -2295,6 +2361,28 @@ func (s *CnvStore) SwitchAgent(ctx context.Context, c Caller, conversationID, pr
 			return err
 		}
 
+		// ADR-0096 § 3's bind rule on the arm that changes the profile rather than the
+		// binding: a chat bound to a folder runs the agent INSIDE that directory, which
+		// is only something an `os_user` profile may do. Without this the switch would
+		// be admitted here and the next turn would die at the worker's pair guard — the
+		// same refusal createConversation and ChangeScope give, arriving one click later
+		// and one turn too late.
+		// The binding is read here rather than taken off `chat`: the write's own scan
+		// fills RepositoryID on the detail arm only, and a guard that silently saw an
+		// empty binding would be a guard that never fires.
+		var boundKind string
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(r.kind, '')
+			FROM conversations c LEFT JOIN repositories r ON r.id = c.repository_id
+			WHERE c.id = $1::uuid`, conversationID).Scan(&boundKind); err != nil {
+			return fmt.Errorf("postgres: read the bound repository of conversation %s: %w", conversationID, err)
+		}
+		if boundKind == RepositoryKindLocalFolder {
+			if err := cnvFolderGuard(profile.PermissionMode); err != nil {
+				return err
+			}
+		}
+
 		if _, err := tx.Exec(ctx, `
 			UPDATE conversations
 			SET agent_profile_id = $2::uuid, agent_profile_version = $3::int, updated_at = now()
@@ -2421,7 +2509,25 @@ func (s *CnvStore) ChangeScope(ctx context.Context, c Caller, conversationID, re
 				return fmt.Errorf("postgres: resolve scope repository: %w", err)
 			}
 			if targetKind == RepositoryKindLocalFolder {
-				return cnvFolderNotRunnable()
+				// The guard admits or refuses; admitting falls through to the write,
+				// because the rest of this block is the move the caller asked for.
+				mode, err := cnvProfileMode(ctx, tx, chat.AgentProfileID)
+				if err != nil {
+					return err
+				}
+				if err := cnvFolderGuard(mode); err != nil {
+					return err
+				}
+			}
+		}
+
+		if repositoryID == "" {
+			// Moving a chat OFF its repository is the same write as creating one with
+			// no binding, so it meets the same guard: in a project that binds folders,
+			// an unbound chat is a whole-project chat, and a whole-project chat cannot
+			// contain a directory the product does not own.
+			if err := cnvWholeProjectFolderGuard(ctx, tx, project); err != nil {
+				return err
 			}
 		}
 

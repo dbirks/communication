@@ -113,8 +113,16 @@ const trnClaimSQL = `
 
 // ClaimTurn wins at most one queued turn for workerID. The detail read is a
 // second statement: the claim itself is the pinned single statement, and
-// what it describes (prompt, profile, project, and now the claiming worker's
-// ADR-0096 § 2.4 local fact) cannot change while we hold the lease.
+// what it describes (prompt, profile, project, the claiming worker's ADR-0096
+// § 2.4 local fact, and the bound repository's folder facts) cannot change while
+// we hold the lease. The folder facts — the bound `local_folder` repository's real
+// path, its recorded version control, and how many folders the project binds — are
+// read HERE rather than by a later query because the turn loop must not choose its
+// workspace arm from a row read after the lease was taken: the directory a claim
+// names is part of what the claim means (ADR-0096 § 3), and a claim that promised
+// "run in place" from a statement run after the claim could be pointing at a
+// directory somebody moved. The claim's `Kind`/`ID` for other repositories are not
+// read here; ProjectRepos still lists the git rows.
 func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Claim, bool, error) {
 	ttl := s.LeaseTTL
 	if ttl <= 0 {
@@ -125,6 +133,8 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		turnID       string
 		conversation string
 		owner        string
+		boundKind    string
+		folderURL    string
 	)
 	err := s.Pool.QueryRow(ctx, trnClaimSQL, workerID, ttl.Seconds(), s.Kind).
 		Scan(&turnID, &conversation, &owner, &c.FencingToken)
@@ -147,16 +157,23 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 		         ),
 		       COALESCE(c.repository_id::text, ''),
 		       c.kind, p.name, c.created_by::text, COALESCE(owner.display_name, ''),
-		       COALESCE(wr.local_profile, false)
+		       COALESCE(wr.local_profile, false),
+		       COALESCE(r.kind, ''),
+		       CASE WHEN r.kind = 'local_folder' THEN r.git_url ELSE '' END,
+		       COALESCE(r.local_vcs, ''),
+		       (SELECT count(*) FROM repositories f
+		         WHERE f.project_id = c.project_id AND f.kind = 'local_folder')
 		FROM conversation_turns t
 		JOIN conversations c ON c.id = t.conversation_id
 		JOIN projects p ON p.id = c.project_id
 		JOIN agent_profiles ap ON ap.id = COALESCE(t.agent_profile_id, c.agent_profile_id)
 		LEFT JOIN users owner ON owner.id = c.created_by
 		LEFT JOIN workers wr ON wr.id = t.worker_id
+		LEFT JOIN repositories r ON r.id = c.repository_id
 		WHERE t.id = $1`, turnID).
 		Scan(&c.Prompt, &c.SubmittedBy, &c.ProjectID, &c.OrganizationID, &c.LauncherID, &c.PermissionMode, &c.AgentProfileID, &c.MailAllowed, &c.RepositoryID,
-			&c.Kind, &c.ProjectName, &c.OwnerID, &c.OwnerName, &c.WorkerLocal)
+			&c.Kind, &c.ProjectName, &c.OwnerID, &c.OwnerName, &c.WorkerLocal,
+			&boundKind, &folderURL, &c.LocalVCS, &c.ProjectFolderCount)
 	if c.Kind == "orchestrator" {
 		// ADR-0095: an orchestrator drives chats through its session tools,
 		// never through agent mail.
@@ -164,6 +181,32 @@ func (s *TurnStore) ClaimTurn(ctx context.Context, workerID string) (worker.Clai
 	}
 	if err != nil {
 		return worker.Claim{}, false, fmt.Errorf("postgres: read claimed turn %s: %w", turnID, err)
+	}
+	if boundKind == RepositoryKindLocalFolder {
+		// The bound repository is a `local_folder` row, so this turn runs IN the
+		// directory the row names. The column stores that path as a `file://` URL
+		// (ADR-0096 § 3.2: the column stays credentialed-URL-shaped for anything
+		// that scans it); this is the only place it becomes a path again, so the
+		// worker's contract is a directory and never a URL to parse.
+		c.LocalFolderPath = LocalFolderPathOf(folderURL)
+		if c.LocalFolderPath == "" {
+			// A folder row whose `git_url` is not a `file://` URL is a row this build
+			// cannot honour, and the honest answer to that is a failed claim rather than
+			// a claim with no folder on it. An empty path reads as "an ordinary git chat"
+			// all the way to the workspace arm, which prepares a checkout of the
+			// project's git repositories and answers the prompt beside a directory nobody
+			// opened — the transcript describing a scope the operator never chose, which
+			// is the fail-open ADR-0096 § 3.2 exists to close. The turn stays `queued`
+			// and the turn's lease is left to expire the way every detail-read failure
+			// this function can answer with leaves it: the reconciler marks it
+			// interrupted and never a success (internal/store/postgres/reconciler.go),
+			// so an undecodable row costs a turn with a sentence in the worker's log
+			// rather than running a turn nobody asked for.
+			return worker.Claim{}, false, fmt.Errorf(
+				"postgres: claim turn %s: conversation %s is bound to the local folder repository %q, whose git_url "+
+					"%q is not a file:// URL (ADR-0096 § 3.2), so this turn has no directory to run in: re-bind the "+
+					"folder rather than editing the row", turnID, conversation, c.RepositoryID, folderURL)
+		}
 	}
 	return c, true, nil
 }
@@ -839,27 +882,32 @@ func (s *TurnStore) SetConversationStatus(ctx context.Context, conversationID, s
 	return nil
 }
 
-// ProjectRepos lists the project's repositories for workspace prep.
+// ProjectRepos lists the project's repositories for workspace prep, in stable name
+// order, and answers with the `git` rows only.
 //
-// A bound local folder (ADR-0096 § 3, migration 00044/00047) is REFUSED here, and
-// the refusal belongs in this read rather than further down. The conversation path
-// prepares every repository the project names as a git working tree: mirror clone,
-// linked worktree, run ref, the ADR-0091 contract this read exists to serve. A
-// `local_folder` row is none of those — it is a directory that already exists on
-// someone's machine, with their uncommitted work in it, and ADR-0096 § 3.1 is
-// explicit that binding it in place is a local-only exception to that contract,
-// while § 3.3 forbids the product from ever running commit, push, stash, reset or
-// clean against it. Treating the row as a git repo would clone from `file:///path`
-// and hand the agent a COPY, which is the thing the section exists to prevent; the
-// capture path would then commit into the user's checkout, which is the thing it
-// exists to punish. There is no honest intermediate for that in this build, so the
-// turn fails with the sentence that says when it stops being true.
+// A `local_folder` row (ADR-0096 § 3, migrations 00044/00047) is skipped here rather
+// than refused, and the skip is safe because of what the claim carries. The
+// conversation path prepares every repository in this list as a git working tree:
+// mirror clone, linked worktree, run ref, the ADR-0091 contract this read exists to
+// serve. A folder row is none of those — it is a directory that already exists on
+// someone's machine with their uncommitted work in it — and ADR-0096 § 3.1 says
+// binding it in place is a local-only exception to that contract while § 3.3 forbids
+// the product from ever running commit, push, stash, reset or clean against it. So
+// handing the row to preparation would clone the operator's own directory and give
+// the agent a COPY of the thing they bound, which is exactly what the section exists
+// to prevent.
 //
-// The whole project's read refuses, not just the folder's row: a list with the
-// folder quietly dropped would prepare a workspace missing a repository the chat
-// can see, and a transcript that ran against half the project is a lie about scope
-// (ADR-0067's whole subject). L2-B4b replaces this arm with the folder's own
-// prepare, and the read it needs is one row per kind.
+// Skipping it silently would be the other wrong answer: a workspace missing a
+// repository the chat can see is a lie about scope, ADR-0067's whole subject. The lie
+// is closed one level up instead of in this list. ClaimTurn reads
+// ProjectFolderCount with the lease, and the turn loop REFUSES a whole-project turn
+// in a project that binds folders rather than preparing part of it. A chat bound to
+// one repository is not part of anything — ADR-0067 D3 makes the binding the scope —
+// so a git-bound chat in a project that also holds folders is unchanged, and a
+// folder-bound chat never consults this list at all: it runs in the row's directory.
+//
+// An unknown kind is an error rather than a skip: a row this build has no rule for
+// stops the turn instead of vanishing from it.
 func (s *TurnStore) ProjectRepos(ctx context.Context, projectID string) ([]worker.Repo, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id::text, name, git_url, default_branch, COALESCE(credential_secret_id::text, ''),
@@ -878,10 +926,11 @@ func (s *TurnStore) ProjectRepos(ctx context.Context, projectID string) ([]worke
 			&r.EnvironmentOverride, &kind); err != nil {
 			return nil, fmt.Errorf("postgres: scan repository: %w", err)
 		}
-		if kind == "local_folder" {
-			return nil, fmt.Errorf(
-				"postgres: repository %q (%s) is a bound local folder: chatting a folder in place runs in L2-B4b (ADR-0096 § 3), and until then no turn may prepare it as a git repository",
-				r.Name, r.ID)
+		if kind == RepositoryKindLocalFolder {
+			continue
+		}
+		if kind != RepositoryKindGit && kind != "" {
+			return nil, fmt.Errorf("postgres: repository %q (%s): unknown kind %q", r.Name, r.ID, kind)
 		}
 		out = append(out, r)
 	}

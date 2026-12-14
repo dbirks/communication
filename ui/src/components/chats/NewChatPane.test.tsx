@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewChatPane } from "./NewChatPane";
-import type { ConversationSummary } from "../../api/types";
+import type { AgentProfile, ConversationSummary } from "../../api/types";
 import {
   claudeProfile,
   codexProfile,
@@ -68,11 +68,19 @@ const repoFixture = (name: string) => ({
 
 /**
  * A bound folder (ADR-0096 § 3): the kind the server states, the path it carries
- * instead of a branch, and no `default_branch` — a folder has none. A chat cannot
- * be bound to it until L2-B4b runs folders in place, so this pane must not offer it
- * (finding 1): a chip that lists a repository the create route will refuse is a
- * control that can only ever fail.
+ * instead of a branch, and no `default_branch` — a folder has none. Whether this
+ * pane may offer it is the deployment's answer, not the row's: ADR-0096 § 3 admits
+ * an in-place folder on `communication local` only, so the same fixture has to be
+ * offered there and hidden on a team replica, and both cases are tested below.
  */
+/** ADR-0096 L-D4's two answers to `GET /auth/providers`, as one read call each. A
+ * team deployment answers a bare array (and a client that cannot read the body is
+ * read as team, which is why the default here is the array rather than the local
+ * object); a `communication local` replica answers the object with `local: true`,
+ * and that is the only answer on which a folder row can be bound at all. */
+const teamProviders: unknown[] = [];
+const localProviders = { providers: [], local: true };
+
 const folderFixture = (name: string, path: string) => ({
   id: `01987a79-f01d-7000-8000-${name}`,
   project_id: projectFixture.id,
@@ -86,16 +94,30 @@ const folderFixture = (name: string, path: string) => ({
   execution_policy: "os_user",
 });
 
+/**
+ * A profile the local folder arm can run (ADR-0096 § 3): the picker offers a bound
+ * folder under this one and refuses to offer it under `claudeProfile`, because the
+ * profile's `permission_mode` is the half of the pair the create body cannot change.
+ */
+const osUserProfile: AgentProfile = {
+  ...claudeProfile,
+  id: "01987a71-0505-7000-8000-osuser0001",
+  permission_mode: "os_user",
+};
+
 function renderNewChat(
   scope: string | null,
   items: ConversationSummary[] = recentItems,
   repos: unknown[] = [],
+  providers: unknown = teamProviders,
+  profiles: unknown[] = [claudeProfile],
 ) {
   const createdConv = { ...conversationFixture, id: "new-conv-1" };
   const routes: RouteStub[] = [
     { path: "/api/v1/me", body: meFixture },
+    { path: "/auth/providers", body: providers },
     { path: "/api/v1/projects", body: { items: [projectFixture] } },
-    { path: "/api/v1/agent-profiles", body: { items: [claudeProfile] } },
+    { path: "/api/v1/agent-profiles", body: { items: profiles } },
     { path: `/api/v1/projects/${projectFixture.id}/repos`, body: { items: repos } },
     { path: "/api/v1/conversations", method: "GET", body: { items, next_cursor: null } },
     { path: `/api/v1/projects/${projectFixture.id}/conversations`, method: "GET", body: { items } },
@@ -376,15 +398,18 @@ describe("the repository chip", () => {
     expect(screen.queryByTestId("new-chat-repo-chip")).toBeNull();
   });
 
-  // ADR-0096 L2-B4a (finding 1): a bound folder is a repository the create route
-  // refuses with `422 local_folder_not_runnable_yet`, so the scope picker omits it.
-  // The row is not hidden from the project — the Repositories panel shows it with
-  // its path — it is only the chat scope that cannot wear it yet.
-  it("omits a bound folder from the chip, the menu and the one-repository preselect", async () => {
+  // ADR-0096 § 3 (L2-B4b): a bound folder is bindable, on the deployment that can
+  // run the turn — so this is the TEAM case, where the row is not offered. A team
+  // replica has no folder rows and no worker that could chat one in place, and the
+  // read that decides is the same one the Repositories panel asks (`local: false`,
+  // which is also what a failed read leaves it on). The folder is never hidden from
+  // the project: the panel still lists it with its path.
+  it("omits a bound folder from the chip, the menu and the one-repository preselect on a team replica", async () => {
     const { requests } = renderNewChat(
       null,
       [],
       [repoFixture("api"), folderFixture("my-app", "/home/u/app")],
+      teamProviders,
     );
 
     // Exactly one BINDABLE repository, so the rule "one repository is preselected"
@@ -414,13 +439,185 @@ describe("the repository chip", () => {
     ).toMatchObject({ repository: "api" });
   });
 
-  it("shows no chip when the project's only repository is a bound folder", async () => {
-    // The local profile's most common state on day one: one folder bound from the
-    // command line, no chats bindable to it yet. No chip is the honest shape — a
-    // menu whose every row is a refusal is worse than no menu.
-    renderNewChat(null, [], [folderFixture("my-app", "/home/u/app")]);
+  it("shows no chip when the project's only repository is a bound folder on a team replica", async () => {
+    // The folder row exists and nothing may be bound to it, which is the same shape
+    // as "no repositories": a chip whose every row the server will refuse is worse
+    // than no chip at all.
+    renderNewChat(null, [], [folderFixture("my-app", "/home/u/app")], teamProviders);
     await screen.findByTestId("new-chat-prompt-send");
     expect(screen.queryByTestId("new-chat-repo-chip")).toBeNull();
+  });
+
+  // ADR-0096 § 3 (L2-B4b) on the local replica, where the turn really can run: the
+  // folder is offered, says what it is, and is what the create body carries. The tag
+  // is not decoration — a folder row and a remote row differ in whether the agent
+  // edits the directory the operator was already looking at, and a picker that drew
+  // them the same would leave that to memory.
+  it("offers a bound folder in local mode, tagged, and binds the chat to it", async () => {
+    const { requests } = renderNewChat(
+      null,
+      [],
+      [repoFixture("api"), folderFixture("my-app", "/home/u/app")],
+      localProviders,
+      [osUserProfile],
+    );
+
+    // The folder does not count toward ADR-0067's one-repository rule in either
+    // direction: the remote is preselected exactly as it was when the folder row was
+    // hidden, because the row the person must choose by hand is the one that moves the
+    // agent into their directory.
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    await waitFor(() => expect(chip.textContent).toContain("api"));
+
+    fireEvent.click(chip);
+    const menu = await screen.findByTestId("new-chat-repo-menu");
+    const row = await screen.findByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app");
+    expect(row.textContent).toContain("my-app");
+    const tag = await screen.findByTestId("repo-folder-tag-my-app");
+    expect(tag.textContent).toBe("Folder");
+    expect(menu.textContent).toContain("api"); // the remote is still there beside it
+
+    fireEvent.click(row);
+    await waitFor(() => expect(chip.textContent).toContain("my-app"));
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    // The body names the folder by the row's name — the shape the create route
+    // resolves, kind and all, and refuses when the chosen profile is not `os_user`.
+    expect(
+      JSON.parse(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0]
+          .body!,
+      ),
+    ).toMatchObject({ repository: "my-app" });
+  });
+
+  // Finding 11, the half that is not a filter. ADR-0067's one-repository preselect
+  // exists to spare a stranger the click; a folder is not a stranger's repository. The
+  // directory was bound by a person who chose it, and the turn that runs in it writes
+  // there with the operator's own account: picking it for someone is the one default
+  // this pane does not get to have, even where it is the only row on offer.
+  it("never preselects a folder, even when it is the only repository on offer", async () => {
+    const { requests } = renderNewChat(
+      null,
+      [],
+      [folderFixture("my-app", "/home/u/app")],
+      localProviders,
+      [osUserProfile],
+    );
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    await waitFor(() => expect(chip.textContent).toContain("Whole project"));
+    expect(chip.textContent).not.toContain("my-app");
+
+    // And it is still a row a person may choose by hand.
+    fireEvent.click(chip);
+    fireEvent.click(await screen.findByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app"));
+    await waitFor(() => expect(chip.textContent).toContain("my-app"));
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+  });
+
+  // Finding 11, the gate itself: the row is the pair, and the pair is the profile.
+  // `local` says a worker exists that could run the turn; the chosen agent says whether
+  // THIS chat is the one it would run. A pane that offered the row under an `ask` agent
+  // handed the person a chat that dies on its first turn.
+  it("withholds a bound folder while the chosen agent does not run os_user", async () => {
+    const { requests } = renderNewChat(
+      null,
+      [],
+      [repoFixture("api"), folderFixture("my-app", "/home/u/app")],
+      localProviders,
+    );
+
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    // One BINDABLE repository, so ADR-0067's preselect still fires on the remote.
+    await waitFor(() => expect(chip.textContent).toContain("api"));
+
+    fireEvent.click(chip);
+    const menu = await screen.findByTestId("new-chat-repo-menu");
+    expect(screen.queryByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app")).toBeNull();
+    // Withheld, not vanished: the project's repository panel lists the folder, so the
+    // picker says why it is missing rather than disagreeing with the screen beside it.
+    const hint = await screen.findByTestId("new-chat-repo-folder-hint");
+    expect(hint.textContent).toContain("my-app");
+    expect(hint.textContent).toContain("os_user");
+    expect(menu.textContent).toContain("api");
+
+    // The create body carries the remote the operator could see, never the folder the
+    // store would refuse.
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    expect(
+      JSON.parse(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0]
+          .body!,
+      ),
+    ).toMatchObject({ repository: "api" });
+  });
+
+  // The gate reads the profile, so changing the profile changes the row: this is the
+  // same pair, seen as a person moves through it.
+  it("offers the folder the moment an os_user agent is the chosen one", async () => {
+    const { requests } = renderNewChat(
+      null,
+      [],
+      [repoFixture("api"), folderFixture("my-app", "/home/u/app")],
+      localProviders,
+      [claudeProfile, osUserProfile],
+    );
+    const chip = await screen.findByTestId("new-chat-repo-chip");
+    // The first profile is `ask`, so the folder is not on offer and the remote is.
+    await waitFor(() => expect(chip.textContent).toContain("api"));
+
+    fireEvent.click(chip);
+    expect(await screen.findByTestId("new-chat-repo-menu")).toBeTruthy();
+    expect(screen.queryByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    fireEvent.click(await screen.findByTestId("new-chat-agent-picker"));
+    fireEvent.click(await screen.findByTestId("agent-option-01987a71-0505-7000-8000-osuser0001"));
+    await waitFor(() =>
+      expect(screen.getByTestId("agent-picker-label").textContent).toContain("Claude Code"),
+    );
+
+    fireEvent.click(screen.getByTestId("new-chat-repo-chip"));
+    const row = await screen.findByTestId("new-chat-repo-01987a79-f01d-7000-8000-my-app");
+    expect(row.textContent).toContain("my-app");
+
+    // And a folder picked by hand is dropped when the agent moves away from it, rather
+    // than kept as a scope the next turn cannot run.
+    fireEvent.click(row);
+    await waitFor(() => expect(chip.textContent).toContain("my-app"));
+    fireEvent.click(await screen.findByTestId("new-chat-agent-picker"));
+    fireEvent.click(await screen.findByTestId("agent-option-01987a71-2222-7000-8000-abcdef012345"));
+    await waitFor(() => expect(chip.textContent).not.toContain("my-app"));
+    fireEvent.change(screen.getByTestId("new-chat-prompt-input"), { target: { value: "Fix it" } });
+    fireEvent.click(screen.getByTestId("new-chat-prompt-send"));
+    await waitFor(() =>
+      expect(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST"),
+      ).toHaveLength(1),
+    );
+    expect(
+      JSON.parse(
+        requestsTo(requests, `/api/v1/projects/${projectFixture.id}/conversations`, "POST")[0]
+          .body!,
+      ),
+    ).not.toHaveProperty("repository");
   });
 });
 

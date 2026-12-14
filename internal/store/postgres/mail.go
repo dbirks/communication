@@ -120,12 +120,11 @@ func (s *TurnStore) DispatchMail(ctx context.Context, c worker.Claim, asks []wor
 				})
 				continue
 			}
-			var repoID string
-			err := tx.QueryRow(ctx, `
-				SELECT id::text FROM repositories WHERE project_id = $1::uuid AND name = $2`,
-				c.ProjectID, ask.Repo).Scan(&repoID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				reason := fmt.Sprintf("no repository named %q in this project", ask.Repo)
+			repoID, reason, err := mailTargetRepository(ctx, tx, c.ProjectID, ask.Repo)
+			if err != nil {
+				return fmt.Errorf("postgres: mail dispatch repo: %w", err)
+			}
+			if reason != "" {
 				if err := trnJournalMailAsked(ctx, tx, c, ask, "", "", events.MailStateRejected, reason); err != nil {
 					return err
 				}
@@ -134,9 +133,6 @@ func (s *TurnStore) DispatchMail(ctx context.Context, c worker.Claim, asks []wor
 					State: events.MailStateRejected, Reason: reason,
 				})
 				continue
-			}
-			if err != nil {
-				return fmt.Errorf("postgres: mail dispatch repo: %w", err)
 			}
 
 			var toConv string
@@ -192,6 +188,43 @@ func (s *TurnStore) DispatchMail(ctx context.Context, c worker.Claim, asks []wor
 		return nil, err
 	}
 	return out, nil
+}
+
+// mailTargetRepository resolves the repository an ask NAMES to the row its target chat
+// is born bound to, and returns the reason it could not ("" = it resolved).
+//
+// The lookup is by name inside the asking conversation's project — the ADR-0072 § 3
+// authz shape, which makes a cross-project ask unresolvable rather than refused — and it
+// is bounded to a `git` row. A `local_folder` row (ADR-0096 § 3) is a directory on one
+// person's machine, not a repository another chat's agent can be asked about: bound to a
+// folder and answering mail, the target would need the pair that § 3 requires (an
+// `os_user` profile on the installation's one local worker), and on any other
+// installation the answer turn simply dies at the worker's claim guard. The ask was a
+// question about a repository's agent, so the refusal says that rather than opening a
+// chat nobody can answer: this is the same rejected-with-a-reason arm as a name the
+// project does not have, and it looks the same to the asking agent.
+//
+// Returning the reason rather than a typed error keeps both arms saying it in their own
+// voice: dispatch journals `rejected` with the text, the composer answers 400 with it.
+func mailTargetRepository(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, projectID, name string) (id, refusal string, err error) {
+	var kind string
+	err = q.QueryRow(ctx, `
+		SELECT id::text, kind FROM repositories WHERE project_id = $1::uuid AND name = $2`,
+		projectID, name).Scan(&id, &kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Sprintf("no repository named %q in this project", name), nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if kind != RepositoryKindGit {
+		return "", fmt.Sprintf("no git repository named %q in this project: that name is a bound local "+
+			"folder, and agent mail asks a repository's agent about its tracked code (ADR-0072 § 3, "+
+			"ADR-0096 § 3) — a folder is a directory on one person's machine and is not a mail target", name), nil
+	}
+	return id, "", nil
 }
 
 // mailGate answers why an ask cannot become a link right now ("" = it can):
@@ -681,15 +714,12 @@ func (s *CnvStore) AskRepoMail(ctx context.Context, c Caller, conversationID, re
 			return fmt.Errorf("%w: this chat has already used its %d mails for the project", ErrConversationValidation, DefaultMailCap)
 		}
 
-		var repoID string
-		err = tx.QueryRow(ctx, `
-			SELECT id::text FROM repositories WHERE project_id = $1::uuid AND name = $2`,
-			project, repoName).Scan(&repoID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%w: mail_to: no repository named %q in this project", ErrConversationBadRequest, repoName)
-		}
+		repoID, reason, err := mailTargetRepository(ctx, tx, project, repoName)
 		if err != nil {
 			return fmt.Errorf("postgres: mail composer repo: %w", err)
+		}
+		if reason != "" {
+			return fmt.Errorf("%w: mail_to: %s", ErrConversationBadRequest, reason)
 		}
 
 		if err := LockEventJournal(ctx, tx, project, org); err != nil {

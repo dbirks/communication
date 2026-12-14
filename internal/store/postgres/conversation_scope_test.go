@@ -25,6 +25,23 @@ import (
 // cscRepo inserts one repository of the fixture's project and returns its id,
 // with a cleanup that unbinds any conversation before the row goes (the
 // composite FK of migration 00022 out-references bound threads).
+// cscChatBoundTo starts a chat bound to a named repository. The fixture's own
+// cnvCreate helper binds nothing, and in a project that binds a folder that is no longer
+// a thing a chat may be (ADR-0096 § 3, L2-B4b finding 10): the whole-project read is the
+// one scope a folder project cannot run, so the write refuses it rather than the worker
+// refusing the turn. Tests in such a project start their chat where a person would.
+func cscChatBoundTo(t *testing.T, f *cnvFixture, title, repository string) CnvConversation {
+	t.Helper()
+	// No first prompt, exactly as the fixture's own helper: a queued turn would make the
+	// agent switch below answer with its own conflict rather than the guard under test.
+	chat, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, f.profile,
+		title, "", repository)
+	if err != nil {
+		t.Fatalf("CreateConversation(%q bound to %q): %v", title, repository, err)
+	}
+	return chat
+}
+
 func cscRepo(t *testing.T, f *cnvFixture, name string) string {
 	t.Helper()
 	var id string
@@ -318,23 +335,32 @@ func cscFolderRepo(t *testing.T, f *cnvFixture, name, path string) string {
 	return id
 }
 
-// TestConversationScopeRefusesABoundFolder is ADR-0096 § 3.4's last line, stated where
-// it is enforced (finding 1): the run-time half of folder chat is L2-B4b, so until it
-// lands a conversation may not be BOUND to a folder at all — not through a scope
-// change, and not through the create route's optional repository name. The guard has to
-// sit in the store, beside the lookup that already answers "is this repository one of
-// mine?", because that is the one place a client cannot route around: the UI hides the
-// row from its picker, and an older UI, the assistant, or a direct request would not.
+// TestConversationScopeRefusesABoundFolder is ADR-0096 § 3's bind rule at the two
+// writes that can create the pair, and — with the second half below — the pair it
+// admits. A folder is a directory of the machine `communication local` runs on, and the
+// only turn that can work in a directory the product does not own is one running as the
+// operator's own OS user, so the guard reads the conversation's profile mode: the half a
+// conversation write can see. The other half is implied by the two rows the guard joins,
+// since neither a `local_folder` row nor an `os_user` profile is writable on a store
+// that was not armed for the local deployment.
 //
-// The answer is the one the route already knows how to say — ErrConversationValidation,
-// whose code the API answers 422 with — and the wording says WHY, so the caller is not
-// told the folder is missing when it is present.
-func TestConversationScopeRefusesABoundFolder(t *testing.T) {
+// The refusal is ErrConversationValidation, which is the sentinel the route already maps
+// to a 422 whose detail names the code, and the binding does not move on the way out: a
+// chat left pointing at a folder the write refused would be a conversation whose next
+// turn fails somewhere the person cannot see. The guard belongs in the store, beside the
+// lookup that already answers "is this repository one of mine?", because that is the one
+// place a client cannot route around: the UI hides the row from its picker on a team
+// replica, and an older UI, the assistant or a direct request would not.
+func TestConversationScopeRefusesABoundFolderUnderANonLocalProfile(t *testing.T) {
 	f := cnvSetup(t)
 	folder := cscFolderRepo(t, f, "scope-folder", "/srv/code/app")
 	forked := cscFolderRepo(t, f, "scope-forked", "/srv/code/fork")
 	git := cscRepo(t, f, "scope-git")
-	chat := f.cnvCreate(t, f.alice, "cnv folder refusal", "")
+	// Bound to the project's git repository, not left unbound: an unbound create in a
+	// project that binds folders is refused by ADR-0096 § 3 one guard above this one
+	// (finding 10 moved that refusal to the write), so the control chat a folder-refusal
+	// test starts from has to name a repository like every chat in such a project does.
+	chat := cscChatBoundTo(t, f, "cnv folder refusal", "scope-git")
 
 	// ChangeScope: refused, and the binding does not move.
 	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, folder); !errors.Is(err, ErrConversationValidation) {
@@ -342,8 +368,8 @@ func TestConversationScopeRefusesABoundFolder(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "local_folder") {
 		t.Errorf("err = %v, want the answer to say the repository is a local_folder", err)
 	}
-	if bound := cscBoundRepository(t, f, chat.ID); bound != "" {
-		t.Errorf("the refusal wrote binding %q, want the thread left unbound", bound)
+	if bound := cscBoundRepository(t, f, chat.ID); bound != git {
+		t.Errorf("the refusal wrote binding %q, want the thread left where it was (%s)", bound, git)
 	}
 	if rows := cscScopeEvents(t, f, chat.ID); len(rows) != 0 {
 		t.Errorf("the refusal journaled %d scope_changed rows, want none", len(rows))
@@ -378,5 +404,198 @@ func TestConversationScopeRefusesABoundFolder(t *testing.T) {
 	// no spelling of the request that reaches the binding.
 	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, folder); !errors.Is(err, ErrConversationValidation) {
 		t.Errorf("ChangeScope onto a folder by id after a landed move: err = %v, want ErrConversationValidation", err)
+	}
+}
+
+// TestConversationScopeBindsABoundFolderUnderOsUser is the same guard's admitted pair
+// (ADR-0096 § 3, L2-B4b): a folder of this machine, a profile that runs as the operator,
+// and the bind lands — through a scope change and through the create route's repository
+// name. It is the half the previous milestone had no way to write, and the half the
+// local picker depends on: a chip that offered a bind the store refused would be a
+// control that can only ever fail, and a chip that hid the one repository the operator
+// bound from the command line would hide their project from their own chat list.
+func TestConversationScopeBindsABoundFolderUnderOsUser(t *testing.T) {
+	f := cnvSetup(t)
+	folder := cscFolderRepo(t, f, "scope-os-folder", "/srv/code/inplace")
+	git := cscRepo(t, f, "scope-os-git")
+	prof := cscOsUserProfile(t, f, "scope-os-user")
+	// Bound to the git repository for the same reason as the refusal test above: in a
+	// project that binds a folder, the whole-project chat is now the refusal.
+	askChat := cscChatBoundTo(t, f, "cnv folder pair", "scope-os-git")
+
+	// The refusal is about the MODE, so switching it is the whole fix: the same chat,
+	// the same folder, the same caller — refused under the fixture's `ask` profile and
+	// bound under `os_user`, with one scope_changed row and nothing else written.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), askChat.ID, folder); !errors.Is(err, ErrConversationValidation) {
+		t.Fatalf("the pair must start as a refusal: %v", err)
+	}
+	if _, err := f.store.SwitchAgent(testCtx(t), f.caller(f.alice), askChat.ID, prof); err != nil {
+		t.Fatalf("switch the chat to the os_user profile: %v", err)
+	}
+	chat, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), askChat.ID, folder)
+	if err != nil {
+		t.Fatalf("bind a folder under an os_user profile: %v", err)
+	}
+	if chat.RepositoryID != folder || chat.RepositoryName != "scope-os-folder" {
+		t.Errorf("bound chat = %q/%q, want the folder by id and name", chat.RepositoryID, chat.RepositoryName)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != folder {
+		t.Errorf("binding column = %q, want %s", bound, folder)
+	}
+	if rows := cscScopeEvents(t, f, chat.ID); len(rows) != 1 {
+		t.Errorf("scope_changed rows = %d, want the one the landed move owes", len(rows))
+	}
+
+	// The create route's name-shaped form, same pair: the store resolves names, and a
+	// folder is now a name it may bind.
+	created, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, prof,
+		"cnv folder pair create", "", "scope-os-folder")
+	if err != nil {
+		t.Fatalf("CreateConversation bound to a folder under an os_user profile: %v", err)
+	}
+	// The column, not the returned view: the create route's read is the same one every
+	// other create test checks the binding through.
+	if bound := cscBoundRepository(t, f, created.ID); bound != folder {
+		t.Errorf("created chat binding = %q, want the folder %s", bound, folder)
+	}
+
+	// Out of the folder the way it came: a scope change to a git repository lands even
+	// under the os_user profile, because the guard refuses kinds and modes, not moves.
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, git); err != nil {
+		t.Fatalf("move the folder-bound chat to the git repository: %v", err)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != git {
+		t.Errorf("binding = %q, want %s", bound, git)
+	}
+}
+
+// cscOsUserProfile seeds the profile a folder bind requires. It is inserted directly:
+// the store's own os_user WRITE guard is another test's subject, and this file needs a
+// profile row carrying the mode the bind reads. The enforcement axis is the one
+// ADR-0096 § 2.2 pairs with the mode (permissive-dev), which migration 00044's CHECK
+// demands of any os_user profile.
+func cscOsUserProfile(t *testing.T, f *cnvFixture, name string) string {
+	t.Helper()
+	var id string
+	f.queryRow(t, `
+		INSERT INTO agent_profiles (organization_id, name, launcher_id, permission_mode, sandbox_enforcement)
+		VALUES ($1, $2, 'pi', 'os_user', 'permissive-dev') RETURNING id`,
+		f.orgID, name+"-"+migFixtureToken(t)).into(t, &id)
+	t.Cleanup(func() {
+		bg := context.Background()
+		if _, err := f.pool.Exec(bg, `DELETE FROM agent_profile_versions WHERE profile_id = $1`, id); err != nil {
+			f.t.Errorf("cleanup profile versions: %v", err)
+		}
+		if _, err := f.pool.Exec(bg, `
+			UPDATE conversations SET agent_profile_id = $2 WHERE agent_profile_id = $1`, id, f.profile); err != nil {
+			f.t.Errorf("unpin conversations from the os_user profile: %v", err)
+		}
+		if _, err := f.pool.Exec(bg, `DELETE FROM agent_profiles WHERE id = $1`, id); err != nil {
+			f.t.Errorf("cleanup profile: %v", err)
+		}
+	})
+	return id
+}
+
+// TestConversationScopeRefusesAnUnboundChatInAFolderProject is L2-B4b finding 10: the
+// worker has refused a whole-project chat in a project that binds folders since the arm
+// landed, and the refusal arriving at the first turn means the chat was created, titled,
+// prompted and paid for before anyone said no. The write is where the hole is, so the
+// write is where it closes: the create that names no repository, and the scope change
+// that unbinds one, are refused in a folder-bearing project and admitted everywhere else
+// — which is every project on a team deployment, and every project on a local one until
+// somebody binds a directory to it.
+func TestConversationScopeRefusesAnUnboundChatInAFolderProject(t *testing.T) {
+	f := cnvSetup(t)
+	folder := cscFolderRepo(t, f, "unbound-folder", "/srv/code/whole")
+	git := cscRepo(t, f, "unbound-git")
+
+	// The create, by way of the route's own store method: no repository named.
+	if _, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, f.profile,
+		"cnv whole project in a folder project", "", ""); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("unbound create in a folder-bearing project: err = %v, want the 422 sentinel", err)
+	} else if !strings.Contains(err.Error(), "local_folder_needs_a_bound_chat") {
+		t.Errorf("err = %v, want the code the UI can name", err)
+	}
+
+	// The scope change to the same scope: unbinding is the same write.
+	chat := cscChatBoundTo(t, f, "cnv unbind me", "unbound-git")
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, ""); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("unbinding a chat in a folder-bearing project: err = %v, want the 422 sentinel", err)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != git {
+		t.Errorf("the refused unbind moved the binding to %q, want it left at %s", bound, git)
+	}
+
+	// Unbind the folder and both writes are ordinary again: the guard is about the
+	// project's folders, not about this fixture.
+	f.exec(t, `DELETE FROM repositories WHERE id = $1::uuid`, folder)
+	if _, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, f.profile,
+		"cnv whole project, no folders", "", ""); err != nil {
+		t.Errorf("an unbound create in a folder-free project: %v", err)
+	}
+	if _, err := f.store.ChangeScope(testCtx(t), f.caller(f.alice), chat.ID, ""); err != nil {
+		t.Errorf("unbinding with no folder left in the project: %v", err)
+	}
+}
+
+// TestConversationSwitchAgentRefusesAFolderChatUnderANonLocalProfile is L2-B4b finding
+// 8: the bind rule lives on the profile, and SwitchAgent changes the profile. Before
+// this, a chat bound to a folder could be moved from an `os_user` agent to an `ask` one
+// by its own controller, the write would be admitted, and the NEXT turn would die at the
+// worker's pair guard — a refusal the conversation surface could have given at the click
+// that caused it. The switch now answers the same 422 the bind and the create answer.
+func TestConversationSwitchAgentRefusesAFolderChatUnderANonLocalProfile(t *testing.T) {
+	f := cnvSetup(t)
+	folder := cscFolderRepo(t, f, "switch-folder", "/srv/code/switched")
+	prof := cscOsUserProfile(t, f, "switch-os-user")
+	// The pair ADR-0096 § 3 admits, arrived at by the create route rather than by a
+	// switch: an `os_user` profile and the folder, in one write.
+	chat, err := f.store.CreateConversation(testCtx(t), f.caller(f.alice), f.project, prof,
+		"cnv switch the agent", "", "switch-folder")
+	if err != nil {
+		t.Fatalf("create the folder chat under its os_user profile: %v", err)
+	}
+
+	// And away from it, under the fixture's `ask` profile: refused, with the code.
+	if _, err := f.store.SwitchAgent(testCtx(t), f.caller(f.alice), chat.ID, f.profile); !errors.Is(err, ErrConversationValidation) {
+		t.Errorf("switching a folder chat to an ask profile: err = %v, want the 422 sentinel", err)
+	} else if !strings.Contains(err.Error(), "local_folder_needs_os_user_profile") {
+		t.Errorf("err = %v, want the refusal the bind route gives", err)
+	}
+	// The switch wrote nothing: the chat still runs the profile its binding requires.
+	after, err := f.store.GetConversation(testCtx(t), f.caller(f.alice), chat.ID)
+	if err != nil {
+		t.Fatalf("re-read the chat: %v", err)
+	}
+	if after.AgentProfileID != prof {
+		t.Errorf("profile after the refusal = %s, want the os_user profile %s it was before", after.AgentProfileID, prof)
+	}
+	if bound := cscBoundRepository(t, f, chat.ID); bound != folder {
+		t.Errorf("the refusal moved the binding to %q, want the folder %s it was on", bound, folder)
+	}
+
+	// The same switch on a chat bound to a git repository is none of this guard's
+	// business, which is what makes it a folder rule rather than a mode rule.
+	cscRepo(t, f, "switch-git")
+	gitChat := cscChatBoundTo(t, f, "cnv git chat", "switch-git")
+	if _, err := f.store.SwitchAgent(testCtx(t), f.caller(f.alice), gitChat.ID, f.profile); err != nil {
+		t.Errorf("switching a git-bound chat to the ask profile: %v", err)
+	}
+}
+
+// TestConversationSwitchAgentGuardIsNotWidenedByAnAbsentBinding is the guard's floor: a
+// chat with NO binding (legal in a folder-free project, which is what the fixture's
+// project was before these rows landed) is switched by the ordinary rules — the folder
+// guard reads the binding, and an unbound chat has no folder to run in.
+func TestConversationSwitchAgentGuardIsNotWidenedByAnAbsentBinding(t *testing.T) {
+	f := cnvSetup(t)
+	chat := f.cnvCreate(t, f.alice, "cnv unbound in a clean project", "")
+	prof := cscOsUserProfile(t, f, "clean-os-user")
+	if _, err := f.store.SwitchAgent(testCtx(t), f.caller(f.alice), chat.ID, prof); err != nil {
+		t.Fatalf("switch an unbound chat to an os_user profile: %v", err)
+	}
+	if _, err := f.store.SwitchAgent(testCtx(t), f.caller(f.alice), chat.ID, f.profile); err != nil {
+		t.Fatalf("and back: %v", err)
 	}
 }
