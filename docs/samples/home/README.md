@@ -56,3 +56,18 @@ worker. Inputs and upstream outputs likewise flow through `human.approval.summar
 
 Proven by `go test ./internal/pipelines/ -run Sample`: all files pass loader, schema
 validator and compiler with zero diagnostics.
+
+**Try a sample without a worker** (`communication pipeline try`, TRIAL — worker steps are
+stubbed, nothing touches a repository, model or agent):
+
+```bash
+communication pipeline try docs/samples/home/plan-with-approval.yaml \
+  --inputs '{"goal":"Add a /healthz handler","repository":"communication"}' \
+  --stub 'survey={"exit_code":0,"stdout_preview":"cmd/ internal/ ui/"}' \
+  --stub 'plan={"text":"1. Add the handler. 2. Test it."}' \
+  --approve        # or --reject: publish_plan is skipped with condition_default
+```
+
+prints `TRIAL — nothing ran for real: …`, one line per step (survey, plan, the approve
+gate, publish_plan), then `status: completed` and the run's `plan` output. The same
+command is pinned in `cmd/communication/pipeline_test.go` (`TestPipelineTryApproveGolden`).
