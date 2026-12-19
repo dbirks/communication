@@ -37,7 +37,7 @@
  * so an OS flip mid-session is felt), not from a stylesheet media query, because
  * what mounts is a question the code answers.
  */
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Button } from "../ds/Button";
 import { useMediaQuery } from "../Shell";
 import { STATE_STYLE, STATES, type EntryType, type State, type Tree } from "./types";
@@ -137,12 +137,15 @@ function rowOrder(a: Row, b: Row): number {
  */
 export function buildTreeRows(tree: Tree): TreeRow[] {
   const roots = new Map<string, Row>();
+  // The path index lets a file find an already-built parent in constant time,
+  // instead of walking (and slicing) its complete ancestor list again.
+  const nodes = new Map<string, Row>();
 
   /** The folder at `segments`, creating any missing parent as an implied one. */
-  const folderAt = (segments: string[]): Folder => {
+  const folderAt = (segments: string[], length = segments.length): Folder => {
     let level = roots;
     let folder: Folder | null = null;
-    for (let index = 0; index < segments.length; index += 1) {
+    for (let index = 0; index < length; index += 1) {
       const name = segments[index] as string;
       const found = level.get(name);
       if (found && isFolder(found)) {
@@ -165,6 +168,7 @@ export function buildTreeRows(tree: Tree): TreeRow[] {
           listed: carried !== null,
           children: new Map(),
         };
+        nodes.set(folder.path, folder);
         level.set(name, folder);
       }
       level = folder.children;
@@ -176,6 +180,7 @@ export function buildTreeRows(tree: Tree): TreeRow[] {
     const segments = entry.path.split("/").filter(Boolean);
     if (segments.length === 0) continue;
     const name = segments[segments.length - 1] as string;
+    const path = segments.join("/");
     if (entry.type === "dir") {
       const folder = folderAt(segments);
       folder.state = entry.state;
@@ -183,7 +188,14 @@ export function buildTreeRows(tree: Tree): TreeRow[] {
       folder.listed = true;
       continue;
     }
-    const level = segments.length > 1 ? folderAt(segments.slice(0, -1)).children : roots;
+    const parentPath = segments.length > 1 ? path.slice(0, path.lastIndexOf("/")) : "";
+    const parent = parentPath ? nodes.get(parentPath) : undefined;
+    const level =
+      segments.length === 1
+        ? roots
+        : parent && isFolder(parent)
+          ? parent.children
+          : folderAt(segments, segments.length - 1).children;
     const found = level.get(name);
     if (found && isFolder(found)) {
       // The same claim arriving from the other side: the folder stands, and the
@@ -192,14 +204,16 @@ export function buildTreeRows(tree: Tree): TreeRow[] {
       found.note = entry.note ?? null;
       found.listed = true;
     } else if (!found) {
-      level.set(name, {
-        path: segments.join("/"),
+      const leaf: Leaf = {
+        path,
         name,
         depth: segments.length - 1,
         state: entry.state,
         note: entry.note ?? null,
         leaf: true,
-      } satisfies Leaf);
+      };
+      level.set(name, leaf);
+      nodes.set(path, leaf);
     }
     // A Leaf already on the map is the same path listed twice; `Parse` refuses
     // duplicate paths, so the word already there is the document's own.
@@ -249,9 +263,14 @@ export interface TreeBranch {
  * flat, because a flat path list is what the document actually is.
  */
 export function buildTreeBranches(rows: TreeRow[], closed: ReadonlySet<string>): TreeBranch[] {
+  return buildBranchesFromVisible(visibleRows(rows, closed));
+}
+
+/** Build the nested drawing from an already-filtered flat listing. */
+function buildBranchesFromVisible(rows: TreeRow[]): TreeBranch[] {
   const roots: TreeBranch[] = [];
   const open: { branch: TreeBranch; depth: number }[] = [];
-  for (const row of visibleRows(rows, closed)) {
+  for (const row of rows) {
     const branch: TreeBranch = { row, children: [] };
     while (open.length > 0 && (open[open.length - 1] as { depth: number }).depth >= row.depth) {
       open.pop();
@@ -292,11 +311,65 @@ export function TreeLens({ tree, title, className = "", testid = "visual" }: Tre
   const rows = useMemo(() => buildTreeRows(tree), [tree]);
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
   const reduceMotion = usePrefersReducedMotion();
-  const shown = useMemo(() => visibleRows(rows, closed), [rows, closed]);
-  const branches = useMemo(() => buildTreeBranches(rows, closed), [rows, closed]);
+  const lastDelay = Math.max(0, REVEAL_TOTAL_MS - REVEAL_MS);
+  // Filter once and build the drawing from that same listing. The exported
+  // helpers remain available for callers that need the flat or nested form.
+  const visible = useMemo(() => {
+    const shown = visibleRows(rows, closed);
+    return { shown, branches: buildBranchesFromVisible(shown) };
+  }, [rows, closed]);
+  const { shown, branches } = visible;
   // The stagger counts from the flat listing, so a nested row lands where it
-  // reads, not where it nests.
-  const order = useMemo(() => new Map(shown.map((row, index) => [row.path, index])), [shown]);
+  // reads, not where it nests. Calculate each delay once per visible listing.
+  const delays = useMemo(
+    () =>
+      new Map(
+        shown.map((row, index) => [row.path, Math.min(index * REVEAL_STAGGER_MS, lastDelay)]),
+      ),
+    [shown, lastDelay],
+  );
+  // Depth indentation and the sanitized path in a children id are tree
+  // properties, not per-render work. Keep them beside the rows they describe.
+  const layouts = useMemo(
+    () =>
+      new Map(
+        rows.map((row) => [
+          row.path,
+          {
+            paddingLeft: row.depth * INDENT_PX + ROW_PAD_LEFT_PX,
+            childrenId: row.hasChildren
+              ? `${testid}-children-${row.path.replace(/[^\w.-]/g, "_")}`
+              : "",
+          },
+        ]),
+      ),
+    [rows, testid],
+  );
+  const toggleFolder = useCallback((path: string) => {
+    setClosed((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+  // A folder gets one stable handler for its lifetime, rather than a new
+  // closure on every row on every render.
+  const toggleHandlers = useMemo(() => {
+    const handlers = new Map<string, () => void>();
+    for (const row of rows) {
+      if (row.hasChildren) {
+        const path = row.path;
+        handlers.set(path, () => toggleFolder(path));
+      }
+    }
+    return handlers;
+  }, [rows, toggleFolder]);
+  const implied = useMemo(
+    () => rows.reduce((count, row) => count + (row.implied ? 1 : 0), 0),
+    [rows],
+  );
+  const listed = useMemo(() => (tree.entries ?? []).length, [tree]);
 
   if (shown.length === 0) {
     return (
@@ -312,10 +385,8 @@ export function TreeLens({ tree, title, className = "", testid = "visual" }: Tre
   // Every row rides the same reveal, counted from its place in the listing and
   // capped so the last one lands inside REVEAL_TOTAL_MS. A re-render does not
   // replay it: the DOM node persists, and a CSS animation runs once per node.
-  const lastDelay = Math.max(0, REVEAL_TOTAL_MS - REVEAL_MS);
-  const implied = rows.filter((row) => row.implied).length;
   const hidden = rows.length - shown.length;
-  const listed = (tree.entries ?? []).length;
+  const renderContext = { delays, layouts, toggleHandlers, closed, reduceMotion, testid };
 
   return (
     <div className={className}>
@@ -355,18 +426,7 @@ export function TreeLens({ tree, title, className = "", testid = "visual" }: Tre
           </div>
         ) : null}
         <ul className="m-0 list-none p-0">
-          {branches.map((branch) => (
-            <TreeBranchRow
-              key={branch.row.path}
-              branch={branch}
-              order={order}
-              lastDelay={lastDelay}
-              closed={closed}
-              setClosed={setClosed}
-              reduceMotion={reduceMotion}
-              testid={testid}
-            />
-          ))}
+          {branches.map((branch) => renderTreeBranchRow(branch, renderContext))}
         </ul>
       </div>
       <p
@@ -381,32 +441,31 @@ export function TreeLens({ tree, title, className = "", testid = "visual" }: Tre
   );
 }
 
-/** One row, and the list of rows the folder it names contains. */
-function TreeBranchRow({
-  branch,
-  order,
-  lastDelay,
-  closed,
-  setClosed,
-  reduceMotion,
-  testid,
-}: {
-  branch: TreeBranch;
-  /** Flat-listing position of every visible row: what the stagger counts. */
-  order: ReadonlyMap<string, number>;
-  lastDelay: number;
+interface TreeRenderContext {
+  /** Precomputed reveal delay for every visible row. */
+  delays: ReadonlyMap<string, number>;
+  /** Precomputed indentation and children id for every tree row. */
+  layouts: ReadonlyMap<string, { paddingLeft: number; childrenId: string }>;
+  /** Stable folder toggle handlers, keyed by path. */
+  toggleHandlers: ReadonlyMap<string, () => void>;
   closed: ReadonlySet<string>;
-  setClosed: (next: ReadonlySet<string>) => void;
   reduceMotion: boolean;
   testid: string;
-}) {
+}
+
+/** One row, and the list of rows the folder it names contains. Rendering
+ * this as a plain function avoids a React component fiber for every row. */
+function renderTreeBranchRow(branch: TreeBranch, context: TreeRenderContext) {
+  const { delays, layouts, toggleHandlers, closed, reduceMotion, testid } = context;
   const row = branch.row;
   const style = STATE_STYLE[row.state];
-  const delay = Math.min((order.get(row.path) ?? 0) * REVEAL_STAGGER_MS, lastDelay);
+  const delay = delays.get(row.path) ?? 0;
+  const layout = layouts.get(row.path)!;
   const fold = row.hasChildren && closed.has(row.path);
-  const childrenId = `${testid}-children-${row.path.replace(/[^\w.-]/g, "_")}`;
+  const childrenId = layout.childrenId;
   return (
     <li
+      key={row.path}
       data-testid={`${testid}-entry-${row.path}`}
       data-state={row.state}
       className={`min-w-0 ${reduceMotion ? "" : "visuals-reveal"}`}
@@ -414,7 +473,7 @@ function TreeBranchRow({
     >
       <div
         className="flex min-w-0 flex-wrap items-baseline gap-x-[6px] border-b border-line-soft py-[3px] pr-[6px] last:border-b-0"
-        style={{ paddingLeft: row.depth * INDENT_PX + ROW_PAD_LEFT_PX }}
+        style={{ paddingLeft: layout.paddingLeft }}
       >
         {row.hasChildren ? (
           <Button
@@ -427,12 +486,7 @@ function TreeBranchRow({
             // collapsed one.
             aria-controls={fold ? undefined : childrenId}
             aria-label={`${fold ? "Show" : "Hide"} the contents of ${row.name}/`}
-            onClick={() => {
-              const next = new Set(closed);
-              if (fold) next.delete(row.path);
-              else next.add(row.path);
-              setClosed(next);
-            }}
+            onClick={toggleHandlers.get(row.path)}
             className={`self-center min-w-0 px-0 text-[10px] ${CARET_COLUMN_CLASS} max-[560px]:h-[44px] max-[560px]:min-w-[44px]`}
           >
             <span
@@ -482,18 +536,7 @@ function TreeBranchRow({
       </div>
       {branch.children.length > 0 && !fold ? (
         <ul id={childrenId} className="m-0 list-none p-0">
-          {branch.children.map((child) => (
-            <TreeBranchRow
-              key={child.row.path}
-              branch={child}
-              order={order}
-              lastDelay={lastDelay}
-              closed={closed}
-              setClosed={setClosed}
-              reduceMotion={reduceMotion}
-              testid={testid}
-            />
-          ))}
+          {branch.children.map((child) => renderTreeBranchRow(child, context))}
         </ul>
       ) : null}
     </li>
