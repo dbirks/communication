@@ -6,7 +6,7 @@
  *
  * Why the reads are two and not one (`api/openapi.yaml`, ADR-0097 § 2): the list
  * route answers closed summary rows — `id`, `title`, `lens`, `head_revision`,
- * `updated_at` — and carries no body, which is the rule that keeps an
+ * `head_stale`, `updated_at` — and carries no body, which is the rule that keeps an
  * agent-authored picture out of a payload the journal can replay. The body, the
  * whole revision history and the advisory `stale` answer travel together on the
  * single-document read, so a revision switcher pays one round trip for the
@@ -15,12 +15,11 @@
  * Three facts about the wire a caller has to live with, recorded here rather than
  * discovered at the screen:
  *
- * - **The list row carries no staleness answer today.** `VisualDocument` is
- *   `additionalProperties: false` and names no `stale` member, so the rail can
- *   only mark a row Stale from a read it performed (§ 4's flag is computed on the
- *   read), plus from a member a later replica starts serving on the row itself.
- *   `visualRowIsStale` reads both and infers nothing: an unread document is not
- *   a fresh document, it is an unknown one, and unknown never draws a tag.
+ * - **The list row carries the head's staleness answer.** `VisualDocument` is
+ *   `additionalProperties: false` and names required `head_stale`, copied from
+ *   the head revision by the store. The rail can mark an unopened row Stale
+ *   directly from the list. For an opened document, `visualRowIsStale` also
+ *   retains the read-based answer for the revision actually on screen.
  * - **The live update rides the conversation stream, not a timer.** § 3 journals
  *   `visual.created` and `visual.revised` with a `conversation_id` (the Go
  *   constants at `internal/events/events.go:2329-2332`), the conversation stream
@@ -29,15 +28,16 @@
  *   `api/events.ts` `M2_EVENT_TYPES` so the `EventSource` delivers them).
  *   `invalidateConversationVisuals` is what that listener calls — see
  *   `useConversationSession.ts` — and ADR-0097 § 4's "no background refresh" is
- *   honoured: the rail polls nothing, it refetches on those frames and on the
- *   window's own focus return.
+ *   honoured: the rail polls nothing, it refetches on those frames, on
+ *   `conversation.turn.completed` (when the worker's staleness flip lands), and
+ *   on the window's own focus return.
  * - **The rail's key already sits under the conversation prefix.**
  *   `conversationVisualsKey` is `["conversation", id, "visuals"]`, a child of
  *   `queryKeys.conversation(id)` (`api/queries.ts:69`), so the one
  *   `invalidateConversation()` every state-bearing frame already performs covers
- *   this rail too: turn boundaries, which is when agents publish, are a second
- *   path to the same refetch. The two names above are what make the refresh
- *   land *at* the publish instead of at the end of the turn that made it.
+ *   this rail too. The explicit turn-completed arm makes the staleness flip's
+ *   refetch independent of that broader invalidation, while the two visual names
+ *   above make the refresh land *at* the publish instead of at the end of the turn.
  */
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, problemOf } from "../api/client";
@@ -51,13 +51,8 @@ export type VisualRead = components["schemas"]["VisualRead"];
 /** One member of the read's `revisions[]`: a number, a date, a flag, no body. */
 export type VisualRevisionSummary = VisualRead["revisions"][number];
 
-/**
- * A list row as the rail reads it: the closed `VisualDocument` schema plus the
- * advisory `stale` member § 4's flag would need on a summary row someday.
- * Nothing here claims the server sends `stale` today; `visualRowIsStale` reads
- * it if it arrives and reads nothing when it does not.
- */
-export type VisualRow = VisualDocument & { stale?: boolean };
+/** A list row as the rail reads it, including the head revision's stale flag. */
+export type VisualRow = VisualDocument;
 
 /**
  * ADR-0097 § 3's two journal rows, spelled exactly as `internal/events/events.go`
@@ -83,29 +78,30 @@ export function visualRows(list: VisualList | undefined): VisualRow[] {
 }
 
 /**
- * Whether one row may wear the Stale tag: the wire's own answer when the row
- * carries one, else the answer the document's read gave for its head. `false`
- * for a row nothing has read (see the module comment).
+ * Whether one row may wear the Stale tag. The list's `head_stale` answers
+ * without opening the document. If that row is open and a read is available,
+ * use the read's answer for its selected revision (or the explicitly supplied
+ * revision for callers that need to pin one).
  */
 export function visualRowIsStale(
   row: VisualRow,
   read: VisualRead | undefined,
-  headRevision: number,
+  revision?: number,
 ): boolean {
-  if (row.stale === true) return true;
+  if (row.head_stale) return true;
   if (!read || read.document.id !== row.id) return false;
-  return visualHeadIsStale(read, headRevision);
+  return visualHeadIsStale(read, revision ?? read.revision.revision);
 }
 
 /**
- * The head revision's staleness, read off the history the body travelled with.
- * A read that names no head in its own history (a short list, which the schema
- * forbids but a replica may still answer) falls back to the flag on the body it
- * returned, which is the same answer for the same revision.
+ * The named revision's staleness, read off the history the body travelled with.
+ * A read that omits that revision from its history (a short list, which the
+ * schema forbids but a replica may still answer) falls back to the flag on the
+ * body it returned, which is the same answer for the same revision.
  */
-export function visualHeadIsStale(read: VisualRead, headRevision: number): boolean {
-  const head = read.revisions.find((entry) => entry.revision === headRevision);
-  return (head?.stale ?? read.revision.stale) === true;
+export function visualHeadIsStale(read: VisualRead, revision: number): boolean {
+  const entry = read.revisions.find((candidate) => candidate.revision === revision);
+  return (entry?.stale ?? read.revision.stale) === true;
 }
 
 /**
@@ -141,8 +137,9 @@ export function visualFrameDocumentId(event: EventEnvelope): string | null {
  * `visual.revised` call this through the conversation stream's `onEvent`
  * (`useConversationSession.ts`), so a document an agent just drew appears in the
  * rail without a reload, and the body of a document it just revised is read
- * again rather than left on screen as the stale thing it now is. A frame with no
- * `visualId` dirties only the list — the rail's rows changed, nothing was open.
+ * again rather than left on screen as the stale thing it now is. The
+ * turn-completed event calls this with no document id to dirty the list after
+ * the worker's staleness flip. A frame with no `visualId` dirties only the list.
  */
 export function invalidateConversationVisuals(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -198,8 +195,9 @@ export function fetchVisualRead(visualId: string, revision: number | null): Prom
 
 /**
  * The rail's list read. It refreshes on the conversation stream's visual frames
- * (§ 3, above), on the conversation-prefix invalidation every state-bearing frame
- * already performs, and on the window's own focus return — and it times nothing:
+ * and `conversation.turn.completed` (§ 3, above), on the conversation-prefix
+ * invalidation every state-bearing frame already performs, and on the window's
+ * own focus return — and it times nothing:
  * ADR-0097 § 4 says staleness and the revision history are computed on read, so a
  * background tick would be a request per chat per minute for an answer that cannot
  * have moved (`refetchInterval` stays off, and this is the whole reason).

@@ -138,7 +138,7 @@ func visAPIErr(err error, doc VisualDoc) error {
 func visAPIDoc(d VisualDoc) api.VisualDoc {
 	return api.VisualDoc{
 		ID: d.ID, ProjectID: d.ProjectID, ConversationID: d.ConversationID,
-		Title: d.Title, Lens: d.Lens, HeadRevision: d.HeadRevision,
+		Title: d.Title, Lens: d.Lens, HeadRevision: d.HeadRevision, HeadStale: d.HeadStale,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }

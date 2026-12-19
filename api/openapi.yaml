@@ -18612,8 +18612,8 @@ components:
     VisualDocument:
       title: VisualDocument
       description: >
-        A visual document as a reader sees it: its identity, the head pointer, and
-        the two facts the rail is drawn from. Never a body (that is
+        A visual document as a reader sees it: its identity, the head pointer and
+        the facts the rail is drawn from. Never a body (that is
         `revision.body` on the single-document read) and never a project id: a
         document's project is not something a reader needs, and naming it would
         make an id lookup look like a cross-project read. `title` and `lens` come
@@ -18621,7 +18621,7 @@ components:
         shows.
       type: object
       additionalProperties: false
-      required: [id, title, lens, head_revision, updated_at]
+      required: [id, title, lens, head_revision, head_stale, updated_at]
       properties:
         id:
           type: string
@@ -18644,6 +18644,11 @@ components:
           description: >
             The newest revision number. This is also the `base_revision` a `revise`
             must carry to land at `head_revision + 1`.
+        head_stale:
+          type: boolean
+          description: >
+            Whether the head revision is stale: a later turn of this conversation
+            touched a path referenced by that revision.
         updated_at:
           type: string
           format: date-time

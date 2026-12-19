@@ -209,6 +209,7 @@ func (f *visFakeStore) ReviseVisual(_ context.Context, projectID, conversationID
 	now := doc.head.UpdatedAt.Add(time.Duration(next) * time.Minute)
 	doc.revisions[next] = VisualRevision{Revision: next, Body: json.RawMessage(stored), TurnID: turnID, CreatedAt: now}
 	doc.head.HeadRevision = next
+	doc.head.HeadStale = false
 	doc.head.Title = parsed.Title
 	doc.head.UpdatedAt = now
 	return doc.head, n, nil
@@ -230,7 +231,9 @@ func (f *visFakeStore) GetVisual(_ context.Context, projectID, documentID string
 	if !ok {
 		return VisualDoc{}, VisualRevision{}, ErrVisualNotFound
 	}
-	return doc.head, rev, nil
+	head := doc.head
+	head.HeadStale = doc.revisions[head.HeadRevision].Stale
+	return head, rev, nil
 }
 
 func (f *visFakeStore) ListRevisionSummaries(_ context.Context, projectID, documentID string) ([]VisualRevisionSummary, error) {
@@ -258,7 +261,10 @@ func (f *visFakeStore) ListVisuals(_ context.Context, projectID, conversationID 
 	}
 	var out []VisualDoc
 	for i := len(f.order) - 1; i >= 0; i-- {
-		if head := f.docs[f.order[i]].head; head.ProjectID == projectID && head.ConversationID == conversationID {
+		doc := f.docs[f.order[i]]
+		head := doc.head
+		head.HeadStale = doc.revisions[head.HeadRevision].Stale
+		if head.ProjectID == projectID && head.ConversationID == conversationID {
 			out = append(out, head)
 		}
 	}
@@ -347,7 +353,7 @@ func newVisFixture(t *testing.T) *visFixture {
 	store.docs[visDocA] = &visFakeDoc{
 		head: VisualDoc{
 			ID: visDocA, ProjectID: visProjA, ConversationID: visConvOwn, Title: "flow",
-			Lens: "graph", HeadRevision: 2,
+			Lens: "graph", HeadRevision: 2, HeadStale: true,
 			CreatedAt: time.Unix(1700000000, 0).UTC(), UpdatedAt: time.Unix(1700000600, 0).UTC(),
 		},
 		revisions: map[int]VisualRevision{
@@ -471,6 +477,9 @@ func TestVisualsBrowserListNeedsProjectMembership(t *testing.T) {
 	if out.Visuals[0].UpdatedAt.IsZero() || out.Visuals[0].Lens != "graph" {
 		t.Errorf("list row = %+v, want the lens and updated_at the rail draws", out.Visuals[0])
 	}
+	if !out.Visuals[0].HeadStale || !strings.Contains(rec.Body.String(), `"head_stale":true`) {
+		t.Errorf("list row = %+v, want the required head_stale=true field", out.Visuals[0])
+	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store on a read of live state", got)
 	}
@@ -507,8 +516,8 @@ func TestVisualsBrowserGetServesTheBodyAndTheStaleFlag(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("body: %v: %s", err, rec.Body)
 	}
-	if out.Revision.Revision != 2 || out.Document.HeadRevision != 2 {
-		t.Errorf("read = %+v, want the head (2) reported in both halves", out)
+	if out.Revision.Revision != 2 || out.Document.HeadRevision != 2 || !out.Document.HeadStale {
+		t.Errorf("read = %+v, want the stale head (2) reported in both halves", out)
 	}
 	// The history travels with the body (ADR-0097 § 2's browser read and its
 	// revision list): every revision, ascending, numbers and dates and the stale

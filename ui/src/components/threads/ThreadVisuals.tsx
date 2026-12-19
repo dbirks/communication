@@ -62,10 +62,10 @@
  *   `refetchOnWindowFocus` stays. The two names are in `api/events.ts`
  *   `M2_EVENT_TYPES` — the vocabulary the chat's own stream subscribes to — and
  *   `useConversationSession` answers each one with `invalidateConversationVisuals`,
- *   which dirties this list and the open document's body and nothing else. The list
- *   key also sits under `queryKeys.conversation(id)`, so the invalidation every
- *   state-bearing frame already performs refetches this rail at the turn boundary
- *   too — the publish-time frame is what narrows that gap to the publish itself.
+ *   which dirties this list and the open document's body and nothing else. It also
+ *   answers `conversation.turn.completed`, when the worker's staleness flip lands,
+ *   so the list refetches without a reload. The list key sits under
+ *   `queryKeys.conversation(id)` as well.
  * - **One revision on screen at a time.** Opening a document always starts at its
  *   head: the revision picked for one document never rides over to the next (a rail
  *   that asked the wire for a revision the history does not hold is answered the
@@ -114,10 +114,9 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
   // The revision on screen; `null` is the head, so a document that moved while
   // it was open moves on screen too rather than freezing on what was first read.
   const [revision, setRevision] = useState<number | null>(null);
-  // A row's Stale tag outlives its document: the flag is a fact about the head
-  // revision that only a read ever answers (§ 4), so the rail remembers what the
-  // last read said for every document id it has read, for the life of the view.
-  // A later read that says fresh takes the tag back.
+  // A row's Stale tag can also be learned from an opened document's selected
+  // revision. Remember that read answer for the life of the view; the list's
+  // `head_stale` remains the answer for a row nobody opened.
   const [staleIds, setStaleIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const close = useCallback(() => {
@@ -164,7 +163,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
     // A placeholder carried across a switch belongs to another document; the
     // answer remembered for one document is never the answer for another.
     if (!data || data.document.id !== openId) return;
-    const stale = visualHeadIsStale(data, data.document.head_revision);
+    const stale = visualHeadIsStale(data, data.revision.revision);
     setStaleIds((current) => {
       if (current.has(data.document.id) === stale) return current;
       const next = new Set(current);
@@ -242,7 +241,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
               <ThreadVisualRow
                 row={row}
                 open={row.id === openId}
-                stale={visualRowIsStale(row, read.data, row.head_revision) || staleIds.has(row.id)}
+                stale={visualRowIsStale(row, read.data) || staleIds.has(row.id)}
                 onToggle={() => (row.id === openId ? close() : openFrom(row))}
               />
             </li>
@@ -393,8 +392,8 @@ function useEscapeWithinRail(
 
 /**
  * One rail row: the document's own title, the lens that draws it, how many
- * revisions it has reached, how old the head is, and — only where a read (or a
- * later replica) said so — a Stale tag in the waiting colour. The row is a
+ * revisions it has reached, how old the head is, and a Stale tag in the waiting
+ * colour when the list's `head_stale` or an opened revision's read says so. The row is a
  * toggle and not a link: opening draws the document inside this rail, and
  * `aria-expanded` is the fact a screen reader gets.
  */
@@ -406,8 +405,8 @@ export function ThreadVisualRow({
 }: {
   row: VisualRow;
   open: boolean;
-  /** The wire's answer for the head revision — a read this rail performed (§ 4),
-   * remembered across the document opening and closing. */
+  /** The list's head flag or the selected revision's read answer, remembered
+   * across the document opening and closing. */
   stale: boolean;
   onToggle: () => void;
 }) {

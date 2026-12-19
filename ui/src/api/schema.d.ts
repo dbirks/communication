@@ -8337,7 +8337,7 @@ export interface components {
     };
     /**
      * VisualDocument
-     * @description A visual document as a reader sees it: its identity, the head pointer, and the two facts the rail is drawn from. Never a body (that is `revision.body` on the single-document read) and never a project id: a document's project is not something a reader needs, and naming it would make an id lookup look like a cross-project read. `title` and `lens` come from the head body, so a revise that renamed the document is what the rail shows.
+     * @description A visual document as a reader sees it: its identity, the head pointer and the facts the rail is drawn from. Never a body (that is `revision.body` on the single-document read) and never a project id: a document's project is not something a reader needs, and naming it would make an id lookup look like a cross-project read. `title` and `lens` come from the head body, so a revise that renamed the document is what the rail shows.
      */
     VisualDocument: {
       /** Format: uuid */
@@ -8351,6 +8351,8 @@ export interface components {
       lens: "graph" | "tree";
       /** @description The newest revision number. This is also the `base_revision` a `revise` must carry to land at `head_revision + 1`. */
       head_revision: number;
+      /** @description Whether the head revision is stale: a later turn of this conversation touched a path referenced by that revision. */
+      head_stale: boolean;
       /**
        * Format: date-time
        * @description When the head moved, from the database clock. Recomputing a revision's `stale` flag does not move it: refreshing a rail is not activity.

@@ -268,12 +268,28 @@ func TestAPIVisualStoreReadServesStaleness(t *testing.T) {
 		t.Fatalf("MarkStaleForChangedPaths = (%d, %v), want (1, nil)", n, err)
 	}
 
-	_, rev, err := a.GetVisual(f.ctx, f.project, doc.ID, 0)
+	gotDoc, rev, err := a.GetVisual(f.ctx, f.project, doc.ID, 0)
 	if err != nil {
 		t.Fatalf("GetVisual: %v", err)
 	}
-	if !rev.Stale {
-		t.Error("the API read of the flipped revision serves stale=false")
+	if !rev.Stale || !gotDoc.HeadStale {
+		t.Error("the API read of the flipped head does not serve head_stale=true")
+	}
+	listed, err := a.ListVisuals(f.ctx, f.project, f.conv)
+	if err != nil {
+		t.Fatalf("ListVisuals: %v", err)
+	}
+	found := false
+	for _, d := range listed {
+		if d.ID == doc.ID {
+			found = true
+			if !d.HeadStale {
+				t.Error("the API list does not serve head_stale=true")
+			}
+		}
+	}
+	if !found {
+		t.Error("the API list omitted the flipped document")
 	}
 	revs, err := a.ListRevisionSummaries(f.ctx, f.project, doc.ID)
 	if err != nil || len(revs) != 1 || !revs[0].Stale {

@@ -125,8 +125,8 @@ var ErrVisualLensMismatch = errors.New("visual: a document keeps its lens")
 // (nil, nil) for one would make a typo indistinguishable from an empty chat.
 var ErrVisualBadID = errors.New("visual: id is not a uuid")
 
-// VisualDoc is a visual document: its identity, the head pointer, and the
-// title/lens the head body was parsed to.
+// VisualDoc is a visual document: its identity, the head pointer and its stale
+// flag, and the title/lens the head body was parsed to.
 type VisualDoc struct {
 	ID             string
 	ProjectID      string
@@ -134,6 +134,7 @@ type VisualDoc struct {
 	Title          string
 	Lens           string
 	HeadRevision   int
+	HeadStale      bool
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -330,13 +331,14 @@ func (s *VisualStore) ReviseVisual(ctx context.Context, projectID, conversationI
 	var org string
 	err = tx.QueryRow(ctx, `
 		SELECT d.project_id::text, d.conversation_id::text, d.title, d.lens,
-		       d.head_revision, d.created_at, d.updated_at, p.organization_id::text
+		       d.head_revision, d.created_at, d.updated_at, COALESCE(hr.stale, false), p.organization_id::text
 		FROM visual_documents d
+		LEFT JOIN visual_revisions hr ON hr.document_id = d.id AND hr.revision = d.head_revision
 		JOIN projects p ON p.id = d.project_id
 		WHERE d.id = $1::uuid AND d.project_id = $2::uuid AND d.conversation_id = $3::uuid
 		FOR UPDATE OF d`, documentID, projectID, conversationID).
 		Scan(&out.ProjectID, &out.ConversationID, &out.Title, &out.Lens,
-			&out.HeadRevision, &out.CreatedAt, &out.UpdatedAt, &org)
+			&out.HeadRevision, &out.CreatedAt, &out.UpdatedAt, &out.HeadStale, &org)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// One miss for "no such document", "not your project" and "not your
 		// conversation": the row was never read, so the answer cannot tell the
@@ -390,6 +392,8 @@ func (s *VisualStore) ReviseVisual(ctx context.Context, projectID, conversationI
 		return VisualDoc{}, 0, fmt.Errorf("postgres: bump visual head: %w", err)
 	}
 	out.HeadRevision = next
+	// A newly appended revision starts with the database's fresh default.
+	out.HeadStale = false
 	if _, err := AppendEvent(ctx, tx, events.New{
 		Type:           events.TypeVisualRevised,
 		OrganizationID: org,
@@ -427,12 +431,13 @@ func (s *VisualStore) GetVisual(ctx context.Context, projectID, documentID strin
 	documentID, projectID = prjCleanUUID(documentID), prjCleanUUID(projectID)
 	var doc VisualDoc
 	err := s.Pool.QueryRow(ctx, `
-		SELECT id::text, project_id::text, conversation_id::text, title, lens,
-		       head_revision, created_at, updated_at
-		FROM visual_documents
-		WHERE id = $1::uuid AND project_id = $2::uuid`, documentID, projectID).
+		SELECT d.id::text, d.project_id::text, d.conversation_id::text, d.title, d.lens,
+		       d.head_revision, d.created_at, d.updated_at, COALESCE(hr.stale, false)
+		FROM visual_documents d
+		LEFT JOIN visual_revisions hr ON hr.document_id = d.id AND hr.revision = d.head_revision
+		WHERE d.id = $1::uuid AND d.project_id = $2::uuid`, documentID, projectID).
 		Scan(&doc.ID, &doc.ProjectID, &doc.ConversationID, &doc.Title, &doc.Lens,
-			&doc.HeadRevision, &doc.CreatedAt, &doc.UpdatedAt)
+			&doc.HeadRevision, &doc.CreatedAt, &doc.UpdatedAt, &doc.HeadStale)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return VisualDoc{}, VisualRevision{}, ErrNotFound
 	}
@@ -482,11 +487,12 @@ func (s *VisualStore) ListVisuals(ctx context.Context, projectID, conversationID
 	}
 	projectID, conversationID = prjCleanUUID(projectID), prjCleanUUID(conversationID)
 	rows, err := s.Pool.Query(ctx, `
-		SELECT id::text, project_id::text, conversation_id::text, title, lens,
-		       head_revision, created_at, updated_at
-		FROM visual_documents
-		WHERE conversation_id = $1::uuid AND project_id = $2::uuid
-		ORDER BY updated_at DESC, id
+		SELECT d.id::text, d.project_id::text, d.conversation_id::text, d.title, d.lens,
+		       d.head_revision, d.created_at, d.updated_at, COALESCE(hr.stale, false)
+		FROM visual_documents d
+		LEFT JOIN visual_revisions hr ON hr.document_id = d.id AND hr.revision = d.head_revision
+		WHERE d.conversation_id = $1::uuid AND d.project_id = $2::uuid
+		ORDER BY d.updated_at DESC, d.id
 		LIMIT $3`, conversationID, projectID, visListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: list visuals: %w", err)
@@ -496,7 +502,7 @@ func (s *VisualStore) ListVisuals(ctx context.Context, projectID, conversationID
 	for rows.Next() {
 		var d VisualDoc
 		if err := rows.Scan(&d.ID, &d.ProjectID, &d.ConversationID, &d.Title, &d.Lens,
-			&d.HeadRevision, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			&d.HeadRevision, &d.CreatedAt, &d.UpdatedAt, &d.HeadStale); err != nil {
 			return nil, fmt.Errorf("postgres: scan visual list row: %w", err)
 		}
 		out = append(out, d)

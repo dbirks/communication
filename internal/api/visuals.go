@@ -116,8 +116,8 @@ func VisualsGrantFrom(ctx context.Context) (VisualsGrant, bool) {
 
 // --- the storage seam ----------------------------------------------------
 
-// VisualDoc is a visual document: its identity, the head pointer, and the
-// title/lens the head body was parsed to. The routes never serve ProjectID (a
+// VisualDoc is a visual document: its identity, the head pointer and its stale
+// flag, and the title/lens the head body was parsed to. The routes never serve ProjectID (a
 // document's project is not a fact a reader needs, and naming it in a body
 // would make an id lookup look like a cross-project read).
 type VisualDoc struct {
@@ -127,6 +127,7 @@ type VisualDoc struct {
 	Title          string
 	Lens           string
 	HeadRevision   int
+	HeadStale      bool
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -464,13 +465,14 @@ type visualsHandlers struct {
 }
 
 // visDocView is the document as a reader sees it: the identity, the head
-// pointer and the two facts the rail is drawn from. Never a body, never a
+// pointer and the facts the rail is drawn from. Never a body, never a
 // project id.
 type visDocView struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
 	Lens         string    `json:"lens"`
 	HeadRevision int       `json:"head_revision"`
+	HeadStale    bool      `json:"head_stale"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
@@ -523,7 +525,7 @@ type visWriteResponse struct {
 func visDocViewOf(doc VisualDoc) visDocView {
 	return visDocView{
 		ID: doc.ID, Title: doc.Title, Lens: doc.Lens,
-		HeadRevision: doc.HeadRevision, UpdatedAt: doc.UpdatedAt,
+		HeadRevision: doc.HeadRevision, HeadStale: doc.HeadStale, UpdatedAt: doc.UpdatedAt,
 	}
 }
 

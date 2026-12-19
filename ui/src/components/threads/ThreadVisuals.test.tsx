@@ -44,6 +44,7 @@ const headRow = {
   title: "Checkout auth flow",
   lens: "graph" as const,
   head_revision: 2,
+  head_stale: false,
   updated_at: age(60),
 };
 
@@ -53,6 +54,7 @@ const treeRow = {
   title: "Visuals package layout",
   lens: "tree" as const,
   head_revision: 1,
+  head_stale: false,
   updated_at: age(3600),
 };
 
@@ -85,6 +87,7 @@ type VisualReadBody = {
     title: string;
     lens: "graph" | "tree";
     head_revision: number;
+    head_stale: boolean;
     updated_at?: string;
   };
   revision: {
@@ -218,6 +221,15 @@ describe("the chat's Shows rail", () => {
     expect(rows[0].textContent).toContain("1m ago");
     expect(rows[1].textContent).toContain("Tree");
     expect(rows[1].textContent).toContain("1h ago");
+  });
+
+  it("shows Stale from the list alone without opening the document", async () => {
+    harness([{ path: listPath, body: { visuals: [{ ...treeRow, head_stale: true }] } }]);
+
+    const row = await screen.findByTestId("thread-visual-row");
+    expect(row.textContent).toContain("Stale");
+    expect(screen.queryByTestId("thread-visual-document")).toBeNull();
+    expect(fetchCalls().some((url) => url === readPath || url === otherReadPath)).toBe(false);
   });
 
   it("draws no section at all for a thread that has drawn nothing", async () => {

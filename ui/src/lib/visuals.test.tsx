@@ -107,7 +107,14 @@ describe("the rail's rows and staleness", () => {
   });
 
   it("tags a row Stale only from the read that names it", () => {
-    const row = { id: "a", title: "t", lens: "graph", head_revision: 2, updated_at: "x" } as const;
+    const row = {
+      id: "a",
+      title: "t",
+      lens: "graph",
+      head_revision: 2,
+      head_stale: false,
+      updated_at: "x",
+    } as const;
     expect(visualRowIsStale(row, undefined, 2)).toBe(false);
     // Another document's read is not an answer about this row.
     expect(visualRowIsStale(row, readFixture("b", [{ revision: 2, stale: true }]), 2)).toBe(false);
@@ -116,6 +123,18 @@ describe("the rail's rows and staleness", () => {
     expect(visualRowIsStale(row, readFixture("a", [{ revision: 1, stale: false }], true), 2)).toBe(
       true,
     );
+  });
+
+  it("tags a row Stale from the list's head_stale alone, with no read", () => {
+    const row = {
+      id: "a",
+      title: "t",
+      lens: "tree",
+      head_revision: 1,
+      head_stale: true,
+      updated_at: "x",
+    } as const;
+    expect(visualRowIsStale(row, undefined)).toBe(true);
   });
 
   it("reads the head's flag out of the history, not the first row of it", () => {
@@ -250,7 +269,14 @@ describe("the emulator's wire fixtures through the app's own reads", () => {
     // reads if it arrives and may not assume (`visuals.ts`'s module comment).
     expect(keysOf(visualsList())).toEqual(["visuals"]);
     for (const row of visualsList().visuals) {
-      expect(keysOf(row)).toEqual(["head_revision", "id", "lens", "title", "updated_at"]);
+      expect(keysOf(row)).toEqual([
+        "head_revision",
+        "head_stale",
+        "id",
+        "lens",
+        "title",
+        "updated_at",
+      ]);
     }
     for (const id of [GRAPH_ID, TREE_ID]) {
       const read = visualRead(id, `https://example.invalid/api/v1/visuals/${id}`) as Record<
@@ -258,7 +284,14 @@ describe("the emulator's wire fixtures through the app's own reads", () => {
         unknown
       >;
       expect(keysOf(read)).toEqual(["document", "revision", "revisions"]);
-      expect(keysOf(read.document)).toEqual(["head_revision", "id", "lens", "title", "updated_at"]);
+      expect(keysOf(read.document)).toEqual([
+        "head_revision",
+        "head_stale",
+        "id",
+        "lens",
+        "title",
+        "updated_at",
+      ]);
       expect(keysOf(read.revision)).toEqual(["body", "created_at", "revision", "stale", "turn_id"]);
       for (const entry of read.revisions as Record<string, unknown>[]) {
         expect(keysOf(entry)).toEqual(["created_at", "revision", "stale"]);
@@ -444,6 +477,7 @@ function readFixture(
       title: "t",
       lens: "graph" as const,
       head_revision: head?.revision ?? 1,
+      head_stale: head?.stale ?? false,
       updated_at: "2026-10-14T18:00:00Z",
     },
     revision: {

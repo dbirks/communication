@@ -1655,6 +1655,20 @@ func TestVisualMarkStaleForChangedPaths(t *testing.T) {
 	if _, rev, err := s.GetVisual(f.ctx, f.project, docG.ID, 1); err != nil || !rev.Stale {
 		t.Errorf("the ref-matched revision reads stale %v (err %v), want stale: the flag IS the flip's answer", rev.Stale, err)
 	}
+	list, err := s.ListVisuals(f.ctx, f.project, f.conv)
+	if err != nil {
+		t.Fatalf("ListVisuals after flip: %v", err)
+	}
+	headStale := make(map[string]bool, len(list))
+	for _, d := range list {
+		headStale[d.ID] = d.HeadStale
+	}
+	if !headStale[docG.ID] {
+		t.Error("the list does not expose head_stale=true after MarkStaleForChangedPaths")
+	}
+	if headStale[docT.ID] {
+		t.Error("the list exposes head_stale=true for an untouched head")
+	}
 	for _, tc := range []struct{ what, id string }{
 		{"tree (no intersecting entry)", docT.ID},
 		{"no-ref graph (cannot be made stale)", docN.ID},

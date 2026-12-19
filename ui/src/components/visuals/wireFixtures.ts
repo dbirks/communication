@@ -124,7 +124,7 @@ export const TURN_ID = "01987a73-4444-7000-8000-abcdef012345";
  * The body carries no conversation id, because the schema says it may not: both
  * `VisualList` and `VisualDocument` are `additionalProperties: false` (`api/openapi.yaml`
  * :18443 and :18464), the former's only member is `visuals`, the latter's are
- * `id, title, lens, head_revision, updated_at`. The conversation the rows belong to
+ * `id, title, lens, head_revision, head_stale, updated_at`. The conversation the rows belong to
  * is the URL the reader asked. So the fixture is a function of nothing but its own
  * two documents — and `visuals.spec.ts` intercepts the read by the request's own
  * path rather than by an id it captured from the address bar.
@@ -137,6 +137,7 @@ export function visualsList() {
         title: GRAPH_BODY.title,
         lens: "graph",
         head_revision: 2,
+        head_stale: false,
         updated_at: REVISED,
       },
       {
@@ -144,6 +145,7 @@ export function visualsList() {
         title: TREE_BODY.title,
         lens: "tree",
         head_revision: 1,
+        head_stale: false,
         updated_at: PUBLISHED,
       },
     ],
@@ -168,6 +170,7 @@ export function visualRead(visualId: string, url: string) {
     title,
     lens,
     head_revision: headRevision,
+    head_stale: false,
     updated_at: updatedAt,
   });
   if (visualId === TREE_ID) {

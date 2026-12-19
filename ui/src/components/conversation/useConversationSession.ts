@@ -183,6 +183,12 @@ export function useConversationSession(
           visualFrameDocumentId(event) ?? undefined,
         );
       }
+      // The worker applies the changed-path staleness flip at turn end, after
+      // the visual publish frames may already have arrived. Re-read the rail so
+      // a head that just became stale is shown without a reload.
+      if (event.type === "conversation.turn.completed") {
+        invalidateConversationVisuals(queryClient, event.conversation_id ?? conversationId);
+      }
     },
   });
   const sendMessage = usePostConversationMessage(conversationId);
