@@ -32,6 +32,7 @@ func visMCPDo(t *testing.T, fx *visFixture, body, bearer string) *httptest.Respo
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	return do(t, fx.server, req)
 }
 
@@ -86,10 +87,11 @@ func visMCPProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
 func TestVisualsMCPInitialize(t *testing.T) {
 	fx := newVisMCPFixture(t)
 
-	rec := visMCPDo(t, fx, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, visTokenOK)
+	rec := visMCPDo(t, fx, `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`, visTokenOK)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("initialize status = %d, want 200", rec.Code)
 	}
+	t.Logf("initialize response: %d bytes: %s", rec.Body.Len(), rec.Body.String())
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json (JSON-response mode)", ct)
 	}
@@ -107,6 +109,12 @@ func TestVisualsMCPInitialize(t *testing.T) {
 	info, _ := res["serverInfo"].(map[string]any)
 	if info["name"] != "communication-visuals" || info["version"] != "1" {
 		t.Errorf("serverInfo = %v", info)
+	}
+
+	// The other Streamable HTTP revision named by clients is echoed too.
+	rec = visMCPDo(t, fx, `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`, visTokenOK)
+	if res := visMCPResult(t, rec); res["protocolVersion"] != "2025-03-26" {
+		t.Errorf("protocolVersion = %v, want the client's echoed 2025-03-26", res["protocolVersion"])
 	}
 
 	// An unsupported version gets the latest supported one.
@@ -137,6 +145,12 @@ func TestVisualsMCPToolsList(t *testing.T) {
 		desc, _ := tool["description"].(string)
 		if desc == "" || tool["inputSchema"] == nil {
 			t.Errorf("tool %q lacks description or inputSchema", name)
+		}
+		schema, _ := tool["inputSchema"].(map[string]any)
+		if required, present := schema["required"]; present {
+			if _, ok := required.([]any); !ok {
+				t.Errorf("tool %q inputSchema.required = %#v, want omitted or an array", name, required)
+			}
 		}
 		// The brief's promise: the descriptions state the visual-doc/v1 shape and
 		// point at the state vocabulary and refs.

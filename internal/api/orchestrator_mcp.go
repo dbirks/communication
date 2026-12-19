@@ -197,12 +197,19 @@ type mcpTool struct {
 }
 
 func mcpObject(props map[string]any, required ...string) map[string]any {
-	return map[string]any{
+	schema := map[string]any{
 		"type":                 "object",
 		"properties":           props,
-		"required":             required,
 		"additionalProperties": false,
 	}
+	// JSON Schema's required member is optional. Omitting it for a no-argument
+	// tool is important: a nil variadic slice would otherwise marshal as
+	// `"required":null`, which the MCP TypeScript SDK rejects while validating
+	// tools/list.
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
 }
 
 func mcpStringProp(description string) map[string]any {

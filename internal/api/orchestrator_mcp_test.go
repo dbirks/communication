@@ -55,6 +55,8 @@ func mcpDo(t *testing.T, s *Server, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orchestrator/mcp", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+mcpTestToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
 	return rec
@@ -79,10 +81,11 @@ func mcpResult(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 func TestOrchestratorMCPInitialize(t *testing.T) {
 	s := newMCPTestServer(t)
 
-	rec := mcpDo(t, s, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	rec := mcpDo(t, s, `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("initialize status = %d, want 200", rec.Code)
 	}
+	t.Logf("initialize response: %d bytes: %s", rec.Body.Len(), rec.Body.String())
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json (JSON-response mode)", ct)
 	}
@@ -100,6 +103,12 @@ func TestOrchestratorMCPInitialize(t *testing.T) {
 	info, _ := res["serverInfo"].(map[string]any)
 	if info["name"] != "communication-orchestrator" || info["version"] != "1" {
 		t.Errorf("serverInfo = %v", info)
+	}
+
+	// The other Streamable HTTP revision named by clients is echoed too.
+	rec = mcpDo(t, s, `{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
+	if res := mcpResult(t, rec); res["protocolVersion"] != "2025-03-26" {
+		t.Errorf("protocolVersion = %v, want the client's echoed 2025-03-26", res["protocolVersion"])
 	}
 
 	// An unsupported version gets the latest supported one.
@@ -145,6 +154,12 @@ func TestOrchestratorMCPToolsList(t *testing.T) {
 		want[name] = true
 		if tool["description"] == "" || tool["inputSchema"] == nil {
 			t.Errorf("tool %q lacks description or inputSchema", name)
+		}
+		schema, _ := tool["inputSchema"].(map[string]any)
+		if required, present := schema["required"]; present {
+			if _, ok := required.([]any); !ok {
+				t.Errorf("tool %q inputSchema.required = %#v, want omitted or an array", name, required)
+			}
 		}
 	}
 	if len(tools) != 8 {
