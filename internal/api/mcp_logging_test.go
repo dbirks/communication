@@ -325,3 +325,38 @@ func TestVisualsMCPOneStructuredLinePerRequest(t *testing.T) {
 		t.Errorf("error_code = %v, want %d", lines[0]["error_code"], mcpErrParse)
 	}
 }
+
+// TestMCPOversizedBodyIsLogged: a body over the limit is refused with 413 before
+// any JSON-RPC exists, and that refusal still writes the endpoint's one line —
+// an agent publishing an oversized document otherwise leaves nothing in the log
+// saying why its call failed.
+func TestMCPOversizedBodyIsLogged(t *testing.T) {
+	big := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"x":"` +
+		strings.Repeat("A", MaxJSONBodyBytes) + `"}}`
+
+	orch := newMCPTestServer(t)
+	vis := newVisMCPFixture(t)
+	for _, tc := range []struct {
+		name, path, token string
+		s                 *Server
+	}{
+		{"orchestrator mcp", "/api/v1/orchestrator/mcp", mcpTestToken, orch},
+		{"visuals mcp", "/api/v1/visuals/mcp", visTokenOK, vis.server},
+	} {
+		cap := newMCPLogCapture()
+		tc.s.logger = cap.log
+		rec := mcpLogDo(t, tc.s, tc.path, tc.token, big)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s: oversized body status = %d, want 413", tc.name, rec.Code)
+		}
+		raw, recs := cap.drain(t)
+		lines := mcpEndpointLines(recs, tc.name)
+		if len(lines) != 1 {
+			t.Fatalf("%s: oversized body wrote %d endpoint log lines, want exactly 1: %.300s", tc.name, len(lines), raw)
+		}
+		if lines[0]["msg"] != tc.name+" refused" {
+			t.Errorf("%s: msg = %v, want %q", tc.name, lines[0]["msg"], tc.name+" refused")
+		}
+		mcpLineLeaks(t, lines[0], tc.token, "Bearer ", "AAAAAAAA")
+	}
+}

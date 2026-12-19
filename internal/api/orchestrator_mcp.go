@@ -94,10 +94,12 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "close")
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxJSONBodyBytes+1))
 	if err != nil {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), nil, 0)
 		WriteProblem(w, http.StatusBadRequest, "Bad Request", "The request body could not be read.")
 		return
 	}
 	if len(body) > MaxJSONBodyBytes {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), nil, 0)
 		WriteProblem(w, http.StatusRequestEntityTooLarge, "Request Entity Too Large", "The request body is too large.")
 		return
 	}
