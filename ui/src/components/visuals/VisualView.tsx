@@ -21,7 +21,7 @@
  * node (ADR-0097 § 1: agent text never becomes markup).
  */
 import { useState, type ReactNode } from "react";
-import { GraphLens } from "./GraphLens";
+import { GraphLens, DEEP_FIT_MIN_SCALE } from "./GraphLens";
 import { TreeLens, treeStatesDrawn } from "./TreeLens";
 import { VisualList } from "./VisualList";
 import { STATE_STYLE, statesIn, type State, type VisualDoc } from "./types";
@@ -39,8 +39,10 @@ export interface VisualViewProps {
    * Grow the drawing to the height the caller's box offers (the wide visual
    * dialog): the section becomes a flex column and the graph canvas fills it,
    * so the fit is computed against the dialog frame rather than the lens' own
-   * 320/420px defaults. The phone sheet and the inline callers leave this off
-   * and keep the fixed frame heights. List mode ignores it — words flow.
+   * 320/420px defaults — and the fit's floor drops to `DEEP_FIT_MIN_SCALE`, so
+   * at phone width "fit" still shows every node instead of cropping the
+   * drawing at the readable floor. The phone sheet and the inline callers leave
+   * this off and keep the fixed frame heights. List mode ignores it — words flow.
    */
   fill?: boolean;
 }
@@ -140,6 +142,7 @@ export function VisualView({
               testid={testid}
               className={fill ? "md:flex md:min-h-0 md:flex-1 md:flex-col" : ""}
               frameClassName={fill ? "h-[320px] md:h-auto md:min-h-[420px] md:flex-1" : undefined}
+              minScale={fill ? DEEP_FIT_MIN_SCALE : undefined}
             />
           </div>
         ) : tree ? (

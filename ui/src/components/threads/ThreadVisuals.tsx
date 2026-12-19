@@ -472,9 +472,12 @@ export interface ThreadVisualDocumentProps {
  * The switcher is a real `<select>` over the history that travelled with the body
  * — every option is a revision the document names, so switching can never ask for
  * a number that answers `404` — and its label says `Revision N of M`, which is
- * the pair of facts a reader comparing revisions needs. The staleness marker
- * belongs to the revision on screen, not to the head: a reader looking at
- * revision 1 is being told about revision 1.
+ * the pair of facts a reader comparing revisions needs. It is the ONLY place the
+ * count is said: the document card under it used to repeat the same label as its
+ * own meta line, and a dialog showing "Revision 1 of 1" twice said it twice for
+ * nothing. The staleness marker belongs to the revision on screen, not to the
+ * head: a reader looking at revision 1 is being told about revision 1 — and the
+ * line under the document ("This view may be out of date…") is where it is said.
  *
  * The numbers name what is DRAWN, never what is merely asked for: mid-switch the
  * previous body stays on screen (`useVisualRead`'s placeholder, so the lens keeps
@@ -593,11 +596,6 @@ export function ThreadVisualDocument({
           headingLevel={4}
           className={isGraph ? "max-w-full md:min-h-0 md:flex-1" : "max-w-full"}
           fill={isGraph}
-          meta={
-            shown === null
-              ? undefined
-              : visualRevisionLabel(shown, total) + (stale ? " · stale" : "")
-          }
         />
       ) : null}
 

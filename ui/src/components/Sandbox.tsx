@@ -285,22 +285,31 @@ export function TurnSandboxPanel({
         }
       >
         <div className="space-y-2 p-[10px]">
-          <p className="text-[12.5px]" data-testid="sandbox-verdict">
-            {turnSandboxCopy(record, osUser)}
+          {/* The policy, said ONCE (the f0d3c52 shape said it three times: this
+              sentence, the inner box's title, and the inner box's body). The
+              header tag carries "! NO SANDBOX"; this line is the one statement
+              of it; the fact rows below are the evidence. ADR-0096 § 2.1: the
+              policy is shown on the chat as loudly as the chat's own
+              execution-policy notice shows it. It is not a finding about a
+              broken worker — it is what the person opted into — and it wears
+              the waiting set's amber (`!` glyph, pale-warning colour), never
+              the red of a failure: `× NO SANDBOX` over an opted-in policy told
+              the reader the turn went wrong, which the record does not say. */}
+          <p
+            className={`text-[12.5px]${
+              osUserVerdict ? " font-semibold text-st-waiting-pale-fg" : ""
+            }`}
+            data-testid="sandbox-verdict"
+          >
+            {osUserVerdict ? (
+              // The same test id the alert wore, so every reader that looked for
+              // the policy claim finds it — it is now the one line above, not a
+              // box that repeated it.
+              <span data-testid="sandbox-execution-policy">{EXECUTION_POLICY_COPY}</span>
+            ) : (
+              turnSandboxCopy(record, osUser)
+            )}
           </p>
-          {osUserVerdict ? (
-            // ADR-0096 § 2.1: the policy is shown on the chat as loudly as the
-            // chat's own execution-policy notice shows it. It is not a finding
-            // about a broken worker — it is what the person opted into — and it
-            // is stated rather than left to the absence of rows. The tone is the
-            // same amber warning that notice wears (`waiting`, the `!` glyph, the
-            // pale alert box), not the red of a failure: `× NO SANDBOX` over an
-            // opted-in policy told the reader the turn went wrong, which the
-            // record does not say.
-            <Alert state="waiting" label="RUNS AS YOUR OS USER" testid="sandbox-execution-policy">
-              {EXECUTION_POLICY_COPY}
-            </Alert>
-          ) : null}
           {isolationWarning(record.enforcement) ? (
             // The mode is a configured choice, so it is stated as loudly as a
             // failure would be: `permissive-dev` is not a sandbox with a gap.

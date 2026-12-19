@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   GraphLens,
+  DEEP_FIT_MIN_SCALE,
   MIN_READABLE_SCALE,
   NODE_WIDTH,
   graphTally,
@@ -22,7 +23,10 @@ import {
 import { graphFlowDoc, graphFlowDocTB } from "./fixtures";
 import type { Graph } from "./types";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const graph = graphFlowDoc.graph!;
 const graphTB = graphFlowDocTB.graph!;
@@ -292,6 +296,39 @@ describe("GraphLens", () => {
     render(<GraphLens graph={graph} />);
     const canvas = screen.getByTestId("visual-graph-canvas") as HTMLElement;
     expect(parseFloat(canvas.dataset.scale!)).toBeGreaterThanOrEqual(MIN_READABLE_SCALE - 1e-9);
+  });
+
+  it("lets the dialog fit below the readable floor, down to 0.35, so fit shows every node", () => {
+    // The phone run opened the graph at "84%" — the readable floor — with nodes
+    // cut off the right edge: the lens' own frame is too small for the drawing,
+    // and the dialog is the frame the document is meant to be read in. The floor
+    // is 0.35 there (DEEP_FIT_MIN_SCALE); the default frame keeps the readable
+    // floor and pans.
+    expect(DEEP_FIT_MIN_SCALE).toBe(0.35);
+    expect(DEEP_FIT_MIN_SCALE).toBeLessThan(MIN_READABLE_SCALE);
+    // jsdom measures nothing: give the frame the phone dialog's box (~340×320,
+    // the 390px sheet minus the dialog's own padding), which is what the lens'
+    // ResizeObserver/attach read delivers in the browser.
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(340);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(320);
+    const laid = layoutVisualGraph(graph);
+    const trueFit = Math.min(1, (340 - 2) / laid.width, (320 - 2) / laid.height);
+    // The fixture's graph really is wider than the phone frame can hold at the
+    // readable floor — otherwise this test could not tell the two floors apart.
+    expect(trueFit).toBeLessThan(MIN_READABLE_SCALE);
+
+    // The default frame stops at the readable floor: the "84%" crop.
+    render(<GraphLens graph={graph} />);
+    const cropped = parseFloat(screen.getByTestId("visual-graph-canvas").dataset.scale!);
+    expect(cropped).toBeCloseTo(Math.max(MIN_READABLE_SCALE, trueFit), 3);
+    cleanup();
+
+    // The dialog frame (the seam VisualView's `fill` drives) fits the drawing:
+    // the whole graph inside the frame, every node visible, below the floor.
+    render(<GraphLens graph={graph} minScale={DEEP_FIT_MIN_SCALE} />);
+    const scale = parseFloat(screen.getByTestId("visual-graph-canvas").dataset.scale!);
+    expect(scale).toBeCloseTo(Math.max(DEEP_FIT_MIN_SCALE, trueFit), 3);
+    expect(scale).toBeLessThan(cropped);
   });
 
   it("is a tab stop and takes arrow keys, so a panned graph is still reachable", () => {

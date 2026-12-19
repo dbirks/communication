@@ -339,6 +339,26 @@ describe("the chat's Shows rail", () => {
     expect(screen.getByTestId("thread-visual-stale").textContent).toBe("Stale");
   });
 
+  it("names the revision once: in the switcher row, never in the document card", async () => {
+    // The live run's dialog said "Revision 1 of 1" twice — once beside the
+    // select, once as the document card's own meta line. The switcher row keeps
+    // the label; the card no longer repeats it (the staleness line below the
+    // document is where the other half of the facts is said).
+    noMotion();
+    harness([
+      { path: listPath, body: { visuals: [headRow] } },
+      { path: readPath, body: readAt(2, false) },
+    ]);
+
+    fireEvent.click(await screen.findByTestId("thread-visual-row"));
+    await screen.findByTestId(`visual-${visualId}`);
+
+    const dialog = screen.getByTestId("thread-visual-document");
+    expect(screen.getByTestId("thread-visual-count").textContent).toBe("Revision 2 of 2");
+    expect(screen.queryByTestId(`visual-${visualId}-meta`)).toBeNull();
+    expect(dialog.textContent?.split("Revision 2 of 2").length - 1).toBe(1);
+  });
+
   it("keeps the drawn revision on screen, announced, while the next one is read", async () => {
     noMotion();
     // A fetch stub with one held request: the rail must not blank the document

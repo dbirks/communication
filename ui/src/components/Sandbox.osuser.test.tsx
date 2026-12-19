@@ -59,31 +59,37 @@ function mount(body: TurnSandbox, osUser: boolean) {
 describe("TurnSandboxPanel under the os_user policy", () => {
   it("states the policy and flags it when the caller names the turn's policy", async () => {
     mount(emptyRecord, true);
-    const alert = await screen.findByTestId("sandbox-execution-policy");
-    expect(alert.textContent).toContain(EXECUTION_POLICY_COPY);
+    // The policy, said ONCE (the f0d3c52 shape said it three times: the verdict
+    // sentence, the inner box's title, and the inner box's body). The header tag
+    // carries "! NO SANDBOX"; this one line is the statement; the fact rows are
+    // the evidence.
+    const line = await screen.findByTestId("sandbox-execution-policy");
+    expect(line.textContent).toBe(EXECUTION_POLICY_COPY);
     expect(screen.getByTestId("sandbox-verdict").textContent).toContain("Runs as your OS user");
-    // The chip says what is true of this launch, and nothing else: no sandbox.
-    expect(screen.getByTestId("sandbox-verdict-panel").textContent).toContain("no sandbox");
-    // …and it says it AMBER. The live run showed "× NO SANDBOX" on the red
-    // failed treatment, which reads "this turn went wrong" — the record does not
-    // say that; the person opted into this policy. The chat's own
-    // ExecutionPolicyNote wears the waiting set (`!`, the pale amber box), and
-    // the verdict now wears the same one (ADR-0096 § 2.1, the f033619 note).
-    expect(alert.className).toContain("bg-st-waiting-pale-body");
-    expect(alert.className).not.toContain("st-failed");
-    const bar = screen
-      .getByTestId("sandbox-verdict-panel")
-      .querySelector('[data-ds-bar=""]') as HTMLElement;
-    expect(bar?.className).toContain("bg-st-waiting-strong");
+    const panel = screen.getByTestId("sandbox-verdict-panel");
+    expect(panel.textContent?.split(EXECUTION_POLICY_COPY).length - 1).toBe(1);
+    // The chip says what is true of this launch, and nothing else: no sandbox —
+    // the waiting set's `!` glyph over the tag, uppercased by the chip's own CSS,
+    // so the header reads "! NO SANDBOX".
     const chip = screen.getByText("no sandbox").parentElement as HTMLElement;
+    expect(chip.textContent).toContain("!");
     expect(chip.className).toContain("bg-st-waiting-tag");
-    // The alert's glyph is the warning `!`, not the failure `×` (rule 06: glyph
-    // + word + colour, never colour alone — and never the wrong glyph).
-    expect(alert.textContent).toContain("! RUNS AS YOUR OS USER");
-    expect(alert.textContent).not.toContain("×");
+    // …and the panel bar wears the same amber. The live run showed "× NO SANDBOX"
+    // on the red failed treatment, which reads "this turn went wrong" — the
+    // record does not say that; the person opted into this policy. The chat's own
+    // ExecutionPolicyNote wears the waiting set (`!`, the pale amber), and the
+    // verdict wears the same one (ADR-0096 § 2.1, the f033619 note).
+    const bar = panel.querySelector('[data-ds-bar=""]') as HTMLElement;
+    expect(bar?.className).toContain("bg-st-waiting-strong");
+    // The one line itself is amber too, never the red of a failure (the tone
+    // rides on the verdict sentence that carries it).
+    const verdict = screen.getByTestId("sandbox-verdict");
+    expect(verdict.className).toContain("text-st-waiting-pale-fg");
+    expect(verdict.className).not.toContain("st-failed");
+    expect(panel.textContent).not.toContain("×");
     // Never a claim the record does not carry.
     for (const banned of ["permissive-dev", "verified", "sandboxed", "unknown enforcement"]) {
-      expect(screen.getByTestId("sandbox-verdict-panel").textContent).not.toContain(banned);
+      expect(panel.textContent).not.toContain(banned);
     }
   });
 

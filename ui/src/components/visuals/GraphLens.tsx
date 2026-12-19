@@ -30,7 +30,10 @@
  * name a `frameClassName` instead, which replaces the defaults wholesale: the
  * fit is computed from the frame the lens is actually given (a `ResizeObserver`
  * re-reads it on every size change, and `fit` recomputes against it), so the
- * dialog's frame is what a graph fits to on open. The List toggle in
+ * dialog's frame is what a graph fits to on open and on every resize. A caller
+ * that owns the frame (the dialog) may also name a `minScale` below
+ * `MIN_READABLE_SCALE` — down to `DEEP_FIT_MIN_SCALE` — so the dialog fit shows
+ * every node at phone width instead of stopping at the readable floor. The List toggle in
  * `VisualView` is the same graph in words, and it is the route a keyboard or
  * screen-reader user takes.
  *
@@ -72,6 +75,13 @@ const SMALLEST_CANVAS_FONT_PX = 9.5;
  * 200-node graph into a 320px frame at any deeper scale put its 13px labels at
  * 4.6px, which is a smudge with a count next to it. */
 export const MIN_READABLE_SCALE = 8 / SMALLEST_CANVAS_FONT_PX;
+/** The floor the *dialog* fit goes to instead (the phone-width fix): the visual
+ * dialog is the frame a document is meant to be read in, and at phone width the
+ * dialog frame is ~340px wide, where the readable floor of ~0.84 cropped a
+ * five-node graph at "84%" with nodes off the right edge. The dialog fit
+ * (VisualView `fill`) may shrink further — down to this — so "fit" shows every
+ * node; below it the drawing pans like any oversized frame. */
+export const DEEP_FIT_MIN_SCALE = 0.35;
 /** One keyboard pan of the frame, in px. */
 const KEY_PAN_PX = 48;
 
@@ -383,9 +393,18 @@ export interface GraphLensProps {
    * lens' own `h-[320px] min-[768px]:h-[420px]` defaults — the seam the wide
    * visual dialog uses to grow the canvas into the dialog instead of cropping
    * the graph at 420px inside a taller frame. The fit still floors at
-   * `MIN_READABLE_SCALE`; the frame it fits against is whatever this box is.
+   * `MIN_READABLE_SCALE` unless `minScale` says otherwise; the frame it fits
+   * against is whatever this box is.
    */
   frameClassName?: string;
+  /**
+   * The floor the fit stops at. Defaults to `MIN_READABLE_SCALE` (~0.84): below
+   * it the lens' own frame pans rather than smudges. A caller that owns the
+   * frame — the visual dialog — may lower it (the dialog passes
+   * `DEEP_FIT_MIN_SCALE`, 0.35) so that at phone width the fit shows every node
+   * instead of cropping the drawing at the readable floor. Zooming is untouched.
+   */
+  minScale?: number;
 }
 
 export function GraphLens({
@@ -395,6 +414,7 @@ export function GraphLens({
   testid = "visual",
   place,
   frameClassName,
+  minScale = MIN_READABLE_SCALE,
 }: GraphLensProps) {
   const shown = useMemo(() => safeLayout(graph, place ?? layoutVisualGraph), [graph, place]);
   // The arrowheads live in one `<defs>` per graph: an unprefixed id is the same
@@ -427,10 +447,10 @@ export function GraphLens({
   const fitScale = useMemo(() => {
     if (shown.width <= 0 || pane.width <= 0 || pane.height <= 0) return 1;
     return Math.max(
-      MIN_READABLE_SCALE,
+      minScale,
       Math.min(1, (pane.width - 2) / shown.width, (pane.height - 2) / shown.height),
     );
-  }, [shown.width, shown.height, pane]);
+  }, [shown.width, shown.height, pane, minScale]);
   const scale = Math.min(2, fitScale * zoom);
 
   const nodes = shown.nodes;
