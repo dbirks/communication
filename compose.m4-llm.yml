@@ -70,7 +70,7 @@
 #   LLMC_API_KEY                         REQUIRED: the gateway key value (the
 #                                        worker's model.chat has no _FILE form)
 #   COMMUNICATION_LLM_BASE_URL   (default https://llm-collective.e-gineering.com/v1)
-#   COMMUNICATION_LLM_MODEL      (default david-birks/qwen3-8-flash-next)
+#   COMMUNICATION_LLM_MODEL      (default david-birks/qwen4-35b-a3b)
 #
 # `docker compose ... -f compose.yml -f compose.harness.yml -f compose.m4.yml
 # -f compose.m4-llm.yml config --quiet` MUST render before `up`; with either `:?`
@@ -97,12 +97,12 @@ services:
       # allowlist by ADR-0069 (see the header — no _API_KEY here, none exists).
       COMMUNICATION_PI_API_KEY_FILE: /run/comm/llm-api-key
       COMMUNICATION_PI_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
-      COMMUNICATION_PI_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_PI_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
       # model.chat (§ 4 step 8) — § 7.1 C10c's reviewer variant. The endpoint
       # is the worker's own configuration; the node only ever names a model.
       COMMUNICATION_MODEL_CHAT_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
       COMMUNICATION_MODEL_CHAT_API_KEY: "${LLMC_API_KEY:?set LLMC_API_KEY to the gateway key in the environment the driver runs compose with (e2e_m4_exit.py fills it from COMMUNICATION_LLM_API_KEY_HOST_FILE; worker.go has no _FILE form for this key)}"
-      COMMUNICATION_MODEL_CHAT_MODELS: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_MODEL_CHAT_MODELS: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
 
   worker-b:
     volumes:
@@ -111,10 +111,10 @@ services:
       COMMUNICATION_ALLOW_FILE_GIT_URLS: "true"
       COMMUNICATION_PI_API_KEY_FILE: /run/comm/llm-api-key
       COMMUNICATION_PI_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
-      COMMUNICATION_PI_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_PI_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
       COMMUNICATION_MODEL_CHAT_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
       COMMUNICATION_MODEL_CHAT_API_KEY: "${LLMC_API_KEY:?set LLMC_API_KEY to the gateway key in the environment the driver runs compose with (e2e_m4_exit.py fills it from COMMUNICATION_LLM_API_KEY_HOST_FILE; worker.go has no _FILE form for this key)}"
-      COMMUNICATION_MODEL_CHAT_MODELS: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_MODEL_CHAT_MODELS: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
 
   api-a:
     volumes:
@@ -128,7 +128,7 @@ services:
       # intent in applying this layer. The key rides the mounted FILE — serve
       # prefers _API_KEY_FILE (cmd/communication/serve.go).
       COMMUNICATION_ASSISTANT_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
-      COMMUNICATION_ASSISTANT_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_ASSISTANT_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
       COMMUNICATION_ASSISTANT_API_KEY_FILE: /run/comm/llm-api-key
       # The broker's 30s default is too short for the real gateway (the lab's
       # assistant journeys timed out on it); parsed with time.ParseDuration.
@@ -140,6 +140,6 @@ services:
     environment:
       COMMUNICATION_ALLOW_FILE_GIT_URLS: "true"
       COMMUNICATION_ASSISTANT_BASE_URL: "${COMMUNICATION_LLM_BASE_URL:-https://llm-collective.e-gineering.com/v1}"
-      COMMUNICATION_ASSISTANT_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}"
+      COMMUNICATION_ASSISTANT_MODEL: "${COMMUNICATION_LLM_MODEL:-david-birks/qwen4-35b-a3b}"
       COMMUNICATION_ASSISTANT_API_KEY_FILE: /run/comm/llm-api-key
       COMMUNICATION_ASSISTANT_TIMEOUT: 180s

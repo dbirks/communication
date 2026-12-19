@@ -39,7 +39,7 @@ const PI_ACP_BIN = process.env.COMMS_PI_ACP_BIN ?? "pi-acp";
 const PI_KEY_FILE = process.env.COMMS_PI_API_KEY_FILE ?? "";
 const PI_BASE_URL =
   process.env.COMMS_PI_BASE_URL ?? "https://llm-collective.e-gineering.com/v1";
-const PI_MODEL = process.env.COMMS_PI_MODEL ?? "david-birks/qwen3-8-flash-next";
+const PI_MODEL = process.env.COMMS_PI_MODEL ?? "david-birks/qwen4-35b-a3b";
 
 // The whole suite is one serial chain: it owns one port, one data dir and one
 // process tree, and step 4 restarts that same tree.

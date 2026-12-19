@@ -141,7 +141,7 @@ test.describe("repo-triggers (admin pre-publishes the gated workflow)", () => {
     // The plan step must name a model THIS worker allowlists
     // (COMMUNICATION_MODEL_CHAT_MODELS) — a model.chat outside the allowlist
     // fails with binding_error before the gate. Pick the allowed
-    // flash-next option; the select itself lists only what may be called.
+    // qwen4 option; the select itself lists only what may be called.
     await page.getByTestId("canvas-step-plan").click({ timeout: 20_000 });
     // 1a: the step's beside card opens first; "More settings" opens the panel.
     await openFullStepPanel(page, 20_000);
@@ -151,8 +151,8 @@ test.describe("repo-triggers (admin pre-publishes the gated workflow)", () => {
     );
     // The lab worker's allowlist names the endpoint's real model
     // (docs/samples/home/plan-with-approval.yaml runs it live).
-    const ALLOWED_MODEL = "david-birks/qwen3-8-flash-next";
-    const option = model.locator("option").filter({ hasText: /flash/i }).first();
+    const ALLOWED_MODEL = "david-birks/qwen4-35b-a3b";
+    const option = model.locator("option").filter({ hasText: /qwen4/i }).first();
     const isSelect = (await model.evaluate((el) => el.tagName)) === "SELECT";
     if (isSelect) {
       const label = (await option.count())
