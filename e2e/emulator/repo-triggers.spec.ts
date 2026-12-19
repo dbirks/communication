@@ -151,7 +151,7 @@ test.describe("repo-triggers (admin pre-publishes the gated workflow)", () => {
     );
     // The lab worker's allowlist names the endpoint's real model
     // (docs/samples/home/plan-with-approval.yaml runs it live).
-    const ALLOWED_MODEL = "david-birks/qwen4-35b-a3b";
+    const ALLOWED_MODEL = "qwen4-35b-a3b";
     const option = model.locator("option").filter({ hasText: /qwen4/i }).first();
     const isSelect = (await model.evaluate((el) => el.tagName)) === "SELECT";
     if (isSelect) {
