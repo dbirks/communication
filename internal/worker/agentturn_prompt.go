@@ -79,8 +79,45 @@ func outputConstraintsSection(schema any) string {
 	if len(lines) > maxConstraintLines {
 		lines = lines[:maxConstraintLines]
 	}
-	return "Output schema constraints (your reply is machine-checked against them; a violating reply fails the attempt as invalid_output):\n" +
+	sec := "Output schema constraints (your reply is machine-checked against them; a violating reply fails the attempt as invalid_output):\n" +
 		strings.Join(lines, "\n")
+	if env := envelopeInstructionSection(obj); env != "" {
+		sec = env + "\n\n" + sec
+	}
+	return sec
+}
+
+// envelopeInstructionSection states the reply's ENVELOPE before the constraint
+// list, when the schema declares required top-level keys. qwen4-35b-a3b
+// answered the m4 seed's /plan (m4-core-a-1, every attempt of every run) with
+// the plan object's INNER fields at the top level — goal/summary/findings/
+// steps, no "plan" key — and the constraint list's "plan: object, required"
+// line did not stop it: a model skimming the nested shape answers the shape.
+// The sentence names the failure mode explicitly. A schema that requires no
+// top-level key promises no envelope, so nothing is said.
+func envelopeInstructionSection(schema map[string]any) string {
+	req, ok := jsonList(schema["required"])
+	if !ok || len(req) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(req))
+	for _, r := range req {
+		if s, ok := r.(string); ok && s != "" {
+			names = append(names, s)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	quoted := make([]string, 0, len(names))
+	for _, n := range names {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	return "Reply format: your ENTIRE reply must be ONE JSON object carrying the required top-level key(s) " +
+		strings.Join(quoted, ", ") + ". Every property listed below lives INSIDE that object. Never answer with the value " +
+		"of one of those keys in place of the object (its own fields at the top level, without the key): a reply " +
+		"missing a required top-level key fails invalid_output."
 }
 
 func walkSchemaObject(obj map[string]any, prefix string, depth int, lines *[]string) {
@@ -262,6 +299,16 @@ func validationFeedbackSection(retryCtx map[string]any) string {
 		case "minLength":
 			clauses = append(clauses, fmt.Sprintf("%s fell below minLength (got %s, want at least %s)", path, got, want))
 		case "required":
+			if path == "/" {
+				// The refusal is a MISSING TOP-LEVEL KEY (m4-core-a-1's /plan:
+				// "at /: missing property 'plan'" on every attempt). "/" does
+				// not read as "the top level" to a model; name the failure mode
+				// itself — the reply must CARRY the key, not BE the key's value.
+				clauses = append(clauses, fmt.Sprintf("the reply's top-level object is missing a required key (%s) — "+
+					"the reply must be the JSON object CARRYING the required top-level key(s), not the value of one of them",
+					capField(msg)))
+				continue
+			}
 			clauses = append(clauses, fmt.Sprintf("%s is missing a required value (%s)", path, capField(msg)))
 		case "type":
 			clauses = append(clauses, fmt.Sprintf("%s has the wrong type (got %s, want %s)", path, got, want))

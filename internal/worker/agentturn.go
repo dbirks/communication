@@ -1748,6 +1748,16 @@ const noticeKindOutputsMerged = "outputs_merged"
 // message channel is where the agent's words are quoted from and it was empty.
 const noticeKindOutputsFromThought = "outputs_from_thought"
 
+// noticeKindOutputsWrapped tags the conversation.notice row the dropped-
+// envelope rescue owes (selectOutputDocument's rescue arm): the agent answered
+// the node's single required top-level object's INNER shape without the
+// envelope key, and the extractor re-wrapped it. The wrapped document
+// validates against the declared schema like any other — the rescue never
+// loosens the rule — and the transcript must say out loud that the envelope
+// was assembled rather than spoken whole (m4-core-a-1: qwen4-35b-a3b answered
+// /plan with goal/summary/findings/steps at the top level, every attempt).
+const noticeKindOutputsWrapped = "outputs_wrapped"
+
 // outputNote is one conversation.notice row the extraction owes the attempt's
 // transcript. Extraction verdicts that needed judgement are never silent (the
 // merged envelope's note was the only one until ADR-0076).
@@ -1799,7 +1809,7 @@ func outputsEnvelope(val any) (AttemptResult, *AttemptResult) {
 // carried — and the caller MUST journal every one, because neither is silently
 // a success.
 func (a *AgentTurn) attachOutputs(c AttemptClaim, spec agentTurnSpec, prof AgentProfile, text string) (AttemptResult, []outputNote, *AttemptResult) {
-	ex := selectOutputDocument(text, a.outputsChecker(c), declaredOutputProperties(c.OutputsSchema))
+	ex := selectOutputDocument(text, a.outputsChecker(c), c.OutputsSchema)
 	if ex.failed != nil {
 		r := invalidOutput(*ex.failed)
 		return AttemptResult{}, nil, &r
@@ -1817,7 +1827,7 @@ func (a *AgentTurn) attachOutputs(c AttemptClaim, spec agentTurnSpec, prof Agent
 		return AttemptResult{}, nil, fail
 	}
 	if ex.note != "" {
-		return built, []outputNote{{noticeKindOutputsMerged, ex.note}}, nil
+		return built, []outputNote{{selectionNoteKind(ex), ex.note}}, nil
 	}
 	return built, nil, nil
 }
@@ -1849,7 +1859,7 @@ func (a *AgentTurn) outputsFromThought(c AttemptClaim, message, thought string) 
 	if c.OutputsSchema == nil || strings.TrimSpace(thought) == "" || !chatterOnly(message) {
 		return AttemptResult{}, nil, false
 	}
-	ex := selectOutputDocument(thought, a.outputsChecker(c), declaredOutputProperties(c.OutputsSchema))
+	ex := selectOutputDocument(thought, a.outputsChecker(c), c.OutputsSchema)
 	if ex.failed != nil || ex.rejection != nil || ex.unverified || ex.value == nil {
 		// No accepted document: the attempt fails exactly as it did before this
 		// arm existed, on the reply channel's own evidence.
@@ -1865,7 +1875,7 @@ func (a *AgentTurn) outputsFromThought(c AttemptClaim, message, thought string) 
 		"and here it was silent")
 	notes := []outputNote{{noticeKindOutputsFromThought, channel}}
 	if ex.note != "" {
-		notes = append(notes, outputNote{noticeKindOutputsMerged, ex.note})
+		notes = append(notes, outputNote{selectionNoteKind(ex), ex.note})
 	}
 	return built, notes, true
 }
@@ -1900,8 +1910,13 @@ func (a *AgentTurn) outputsChecker(c AttemptClaim) outputJudge {
 // objects), the schema verdict on the chosen document (nil = accepted, or no
 // check ran), or the unchanged extraction failure message.
 type outputSelection struct {
-	value     any
-	note      string
+	value any
+	note  string
+	// noteKind is the transcript row kind the note owes when it is non-empty
+	// (outputs_merged for an answer assembled from split objects,
+	// outputs_wrapped for a dropped-envelope rescue). Empty defaults to
+	// outputs_merged — the historical only note (selectionNoteKind).
+	noteKind  string
 	rejection *runtime.OutputRejection
 	failed    *string
 	// unverified marks the one arm that returns a value without ever asking
@@ -1917,7 +1932,7 @@ type outputSelection struct {
 // exactly as before the schema-aware arm. Every extraction test pinned here
 // still pins this behaviour.
 func extractStructuredOutput(text string) (any, *string) {
-	ex := selectOutputDocument(text, nil, nil)
+	ex := selectOutputDocument(text, nil, nil) // schema-blind: no judge, no rescue
 	if ex.failed != nil {
 		return nil, ex.failed
 	}
@@ -1970,7 +1985,20 @@ func extractStructuredOutput(text string) (any, *string) {
 // boundary's own implementation; the chosen document — even today's refused
 // pick — still travels to the engine's validation at Complete, which reports
 // the schema errors with unchanged semantics.
-func selectOutputDocument(text string, check outputJudge, declared map[string]bool) outputSelection {
+//
+// One further narrow arm runs only when NOTHING validated alone: the
+// dropped-envelope rescue. When the schema declares EXACTLY ONE required
+// top-level property and it is an object (the m4 seed's /plan declares
+// {plan: object}), a reply whose top-level object carries NONE of the
+// declared properties answered that property's VALUE without its envelope —
+// qwen4-35b-a3b's /plan (m4-core-a-1) answered goal/summary/findings/steps at
+// the top level, every attempt, every run. The wrapped document {"plan": …}
+// goes through the SAME judge: a wrapped-but-invalid inner object is refused
+// exactly as before, with the original rejection as evidence. The rescue
+// never loosens the schema — it only proposes the envelope the schema already
+// requires — and it owes an outputs_wrapped note, never silent.
+func selectOutputDocument(text string, check outputJudge, schema any) outputSelection {
+	declared := declaredOutputProperties(schema)
 	fail := func(msg string) outputSelection {
 		return outputSelection{failed: &msg}
 	}
@@ -2057,14 +2085,97 @@ func selectOutputDocument(text string, check outputJudge, declared map[string]bo
 	if merged, n, ok := mergeSplitAnswer(objects, check); ok {
 		return mergedAnswerSelection(merged, n, objects)
 	}
+	if rescue := envelopeRescueKey(schema); rescue != "" {
+		for _, obj := range objects {
+			if carriesDeclaredKey(obj, declared) {
+				// The answer already carries a declared top-level key: it is a
+				// (partial) envelope, not a dropped one. Today's behaviour.
+				continue
+			}
+			wrapped := map[string]any{rescue: obj}
+			if ok, _, err := check(wrapped); err == nil && ok {
+				return wrappedAnswerSelection(wrapped, rescue)
+			}
+		}
+	}
 	return outputSelection{value: firstObject, rejection: firstRejection}
+}
+
+// envelopeRescueKey names the ONE top-level property a dropped-envelope reply
+// may be re-wrapped under (selectOutputDocument's rescue arm): the schema
+// must declare EXACTLY ONE required top-level property and that property's
+// schema must be an object — the shape a model answering the property's VALUE
+// without its envelope can be held to without a guess. Every other shape (no
+// schema, no required list, several required keys, a non-object property, an
+// unreadable schema) yields "": the rescue arm stays narrow on purpose, and
+// anything else carries today's behaviour untouched.
+func envelopeRescueKey(schema any) string {
+	obj, ok := jsonMap(schema)
+	if !ok {
+		return ""
+	}
+	req, ok := jsonList(obj["required"])
+	if !ok || len(req) != 1 {
+		return ""
+	}
+	name, ok := req[0].(string)
+	if !ok || name == "" {
+		return ""
+	}
+	props, ok := jsonMap(obj["properties"])
+	if !ok {
+		return ""
+	}
+	prop, ok := jsonMap(props[name])
+	if !ok {
+		return ""
+	}
+	if t, _ := prop["type"].(string); t != "object" {
+		return ""
+	}
+	return name
+}
+
+// carriesDeclaredKey reports whether a decoded top-level object carries any
+// of the schema's declared top-level properties: a document that does is a
+// (partial) ENVELOPE, not a dropped one, and the rescue arm never touches it.
+func carriesDeclaredKey(doc map[string]any, declared map[string]bool) bool {
+	for k := range doc {
+		if declared[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// wrappedAnswerSelection wraps an accepted dropped-envelope rescue with the
+// honest note it owes (the outputs_wrapped transcript row).
+func wrappedAnswerSelection(wrapped any, key string) outputSelection {
+	return outputSelection{
+		value:    wrapped,
+		noteKind: noticeKindOutputsWrapped,
+		note: fmt.Sprintf("re-wrapped the agent's answer under the node's single required top-level property %q: "+
+			"the reply carried none of the declared top-level properties and is that property's inner shape; "+
+			"the wrapped document validates against the node's declared outputs schema (the schema rule itself unchanged)", key),
+	}
+}
+
+// selectionNoteKind is the transcript row kind an extraction note owes:
+// the selection's own kind when it carries one, outputs_merged otherwise —
+// the merge note was the only kind until the wrapped rescue existed.
+func selectionNoteKind(ex outputSelection) string {
+	if ex.noteKind != "" {
+		return ex.noteKind
+	}
+	return noticeKindOutputsMerged
 }
 
 // mergedAnswerSelection wraps an accepted disjoint union with the honest
 // note every merge owes (the outputs_merged transcript row).
 func mergedAnswerSelection(merged any, n int, objects []map[string]any) outputSelection {
 	return outputSelection{
-		value: merged,
+		value:    merged,
+		noteKind: noticeKindOutputsMerged,
 		note: fmt.Sprintf("merged %d objects: the agent split one answer across %d top-level JSON objects (%s); their pairwise-disjoint union validates against the node's declared outputs schema",
 			n, n, describeObjectKeys(objects)),
 	}

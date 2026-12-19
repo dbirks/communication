@@ -23,7 +23,7 @@ import (
 	"github.com/dbirks/communication/internal/pipelines/runtime"
 )
 
-func judgeFor(t *testing.T, schema any) (outputJudge, map[string]bool) {
+func judgeFor(t *testing.T, schema any) (outputJudge, any) {
 	t.Helper()
 	check := func(doc any) (bool, *runtime.OutputRejection, error) {
 		rej, err := runtime.CheckNodeOutputs("\x00test\x00"+t.Name(), t.Name(), schema, doc)
@@ -32,9 +32,10 @@ func judgeFor(t *testing.T, schema any) (outputJudge, map[string]bool) {
 		}
 		return rej == nil, rej, nil
 	}
-	// The declared-property set is derived through the SAME production helper
-	// the worker uses, so these tests pin the real selection rule.
-	return check, declaredOutputProperties(schema)
+	// selectOutputDocument derives the declared-property set through the SAME
+	// production helper the worker uses, so these tests pin the real selection
+	// rule.
+	return check, schema
 }
 
 // implementSchema is /implement's declared outputs with BOTH fields required
@@ -81,8 +82,8 @@ func decodeSelected(t *testing.T, ex outputSelection) map[string]any {
 // object + files_changed object, neither validates alone, keys are disjoint,
 // the union validates — merged, with the honest note and no rejection.
 func TestSelectOutputDocumentMergesSplitAnswer(t *testing.T) {
-	judge, declared := judgeFor(t, implementSchema())
-	ex := selectOutputDocument(splitReply, judge, declared)
+	judge, sch := judgeFor(t, implementSchema())
+	ex := selectOutputDocument(splitReply, judge, sch)
 	obj := decodeSelected(t, ex)
 	if s, _ := obj["summary"].(string); !strings.Contains(s, "syntactically valid Python.") {
 		t.Fatalf("summary = %q, want the journaled reply's summary", s)
@@ -107,8 +108,8 @@ func TestSelectOutputDocumentMergesSplitAnswer(t *testing.T) {
 	// Selection is now most-complete-valid: the disjoint union carries BOTH
 	// declared properties, strictly out-completes each valid fragment, and
 	// wins — with the honest merge note.
-	judge2, declared2 := judgeFor(t, implementSchema("summary"))
-	ex2 := selectOutputDocument(splitReply, judge2, declared2)
+	judge2, sch2 := judgeFor(t, implementSchema("summary"))
+	ex2 := selectOutputDocument(splitReply, judge2, sch2)
 	obj2 := decodeSelected(t, ex2)
 	if _, has := obj2["summary"]; !has {
 		t.Fatalf("most-complete pick %v lacks summary", obj2)
@@ -142,8 +143,8 @@ func TestSelectOutputDocumentMergesSplitAnswer(t *testing.T) {
 // binding_error; the merged union must win with BOTH fields present.
 func TestSelectOutputDocumentMostCompleteWinsOnTheIncidentReply(t *testing.T) {
 	reply := `{"summary": "The approved plan was already largely in place from the prior pass, so I verified each acceptance criterion against the working tree and made two small hardening edits."} {"files_changed": ["app/hello.py", "app/tests/test_hello.py", "app/README.md", "app/build/test-result.json"]}`
-	judge, declared := judgeFor(t, implementSchema("summary"))
-	ex := selectOutputDocument(reply, judge, declared)
+	judge, sch := judgeFor(t, implementSchema("summary"))
+	ex := selectOutputDocument(reply, judge, sch)
 	obj := decodeSelected(t, ex)
 	if s, _ := obj["summary"].(string); !strings.HasPrefix(s, "The approved plan") {
 		t.Fatalf("summary = %q, want the fragment's summary carried through", s)
@@ -199,8 +200,8 @@ func TestSelectOutputDocumentPicksFirstValidObject(t *testing.T) {
 			"evidence": map[string]any{"type": "string"},
 		},
 	}
-	judge, declared := judgeFor(t, schema)
-	ex := selectOutputDocument(reply, judge, declared)
+	judge, sch := judgeFor(t, schema)
+	ex := selectOutputDocument(reply, judge, sch)
 	obj := decodeSelected(t, ex)
 	if obj["approved"] != true {
 		t.Fatalf("selected %v, want the SECOND object (the one that validates)", obj)
@@ -219,8 +220,8 @@ func TestSelectOutputDocumentPicksFirstValidObject(t *testing.T) {
 // semantics — the document travels to the engine, which validates at Complete.
 func TestSelectOutputDocumentOverlappingKeysNoMerge(t *testing.T) {
 	reply := `{"summary": "first half"} {"summary": "second half", "files_changed": "app/hello.py"}`
-	judge, declared := judgeFor(t, implementSchema())
-	ex := selectOutputDocument(reply, judge, declared)
+	judge, sch := judgeFor(t, implementSchema())
+	ex := selectOutputDocument(reply, judge, sch)
 	obj := decodeSelected(t, ex)
 	if obj["summary"] != "first half" {
 		t.Fatalf("pick = %v, want today's choice (the first decoded object)", obj)
