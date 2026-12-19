@@ -610,3 +610,89 @@ func TestSecretMaterializationFailureReasonMapping(t *testing.T) {
 		}
 	}
 }
+
+// TestTurnSecretsProfileDenialNamesTheSecretAndProfile pins the production
+// 2026-12-19 report: a chat on a profile a project secret does not allow
+// failed every turn before launch with a catch-all "refused" message that
+// named neither the secret nor the reason. The turn still refuses (fail
+// closed, no value lands), but the error the worker surfaces must read
+// "secret <slug> (<env>) is not allowed for agent profile \"<display name>\";
+// allow it in the secret's settings or pick a profile it allows" — the profile
+// by its agent_profiles display name — and the journal keeps bad_shape, the
+// frozen enum's only honest value (api/openapi.yaml adds no profile-allowlist
+// reason).
+func TestTurnSecretsProfileDenialNamesTheSecretAndProfile(t *testing.T) {
+	f := nodeAttemptSecretsSetup(t)
+	ctx := testCtx(t)
+	// Allowlisted to f.profile2, which no row names; this unit runs as
+	// f.profile, the seeded "Claude Code" display name.
+	f.mount(t, "denied-named", f.turnOnlyEnv, "turn", f.profile2)
+
+	_, err := f.units.Materialize(ctx, worker.MaterializeRequest{
+		OrganizationID: f.orgID, ProjectID: f.projA, WorkerID: f.worker,
+		AgentProfileID: f.profile, Lifecycle: worker.LifecycleTurn, Repos: f.repos(),
+	})
+	if err == nil {
+		t.Fatal("Materialize(turn) with a profile the secret does not allow = nil, want a refusal")
+	}
+	if !errors.Is(err, errUnitSecretRefused) {
+		t.Errorf("Materialize error = %v, want it to wrap errUnitSecretRefused", err)
+	}
+	msg := err.Error()
+	slug := f.slug("denied-named")
+	for _, want := range []string{slug, f.turnOnlyEnv, "not allowed", `"Claude Code"`} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal message %q does not contain %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "value-of-") {
+		t.Errorf("refusal message %q leaks the secret's value", msg)
+	}
+	// The refusal is still a finding: the journal row carries the frozen
+	// enum's reason, and no value was recorded.
+	if n := f.countEvents(t, "secret.materialization_failed"); n != 1 {
+		t.Errorf("secret.materialization_failed events = %d, want 1", n)
+	}
+	var reason string
+	if err := f.pool.QueryRow(ctx, `
+		SELECT payload->>'reason' FROM domain_events
+		WHERE project_id = $1::uuid AND type = 'secret.materialization_failed'`, f.projA).
+		Scan(&reason); err != nil {
+		t.Fatalf("read the failed event: %v", err)
+	}
+	if reason != events.MaterializationBadShape {
+		t.Errorf("event reason = %q, want %q", reason, events.MaterializationBadShape)
+	}
+	if n := f.countMaterializations(t); n != 0 {
+		t.Errorf("materialization rows = %d, want none for a refusal", n)
+	}
+}
+
+// TestTurnSecretsProfileDenialFallsBackToProfileID covers the other half of the
+// message: when the store holds no agent_profiles row for the profile (it was
+// deleted, or the id never existed), the refusal names the bare id rather than
+// an empty pair of quotes.
+func TestTurnSecretsProfileDenialFallsBackToProfileID(t *testing.T) {
+	f := nodeAttemptSecretsSetup(t)
+	ctx := testCtx(t)
+	// Allowlisted to f.profile only; this unit runs as f.profile2, the id no
+	// agent_profiles row carries.
+	f.mount(t, "denied-unknown", f.turnOnlyEnv, "turn")
+
+	_, err := f.units.Materialize(ctx, worker.MaterializeRequest{
+		OrganizationID: f.orgID, ProjectID: f.projA, WorkerID: f.worker,
+		AgentProfileID: f.profile2, Lifecycle: worker.LifecycleTurn, Repos: f.repos(),
+	})
+	if err == nil {
+		t.Fatal("Materialize(turn) with an unknown profile = nil, want a refusal")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, f.slug("denied-unknown")) ||
+		!strings.Contains(msg, f.turnOnlyEnv) ||
+		!strings.Contains(msg, "not allowed") {
+		t.Errorf("refusal message %q lacks the slug, the env name or the reason", msg)
+	}
+	if !strings.Contains(msg, fmt.Sprintf("%q", f.profile2)) {
+		t.Errorf("refusal message %q does not name the profile id as the fallback", msg)
+	}
+}

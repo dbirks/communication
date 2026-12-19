@@ -433,7 +433,7 @@ func (u *UnitSecrets) Materialize(ctx context.Context, req worker.MaterializeReq
 		// What an earlier mount recorded stays open until the startup sweep
 		// closes it — the row is the finding, and a sweep is the honest closer
 		// for a file this call removed without a unit boundary to journal from.
-		return u.failMaterialization(ctx, req, reason, secretID, slug, delivery, target)
+		return u.failMaterialization(ctx, req, reason, secretID, slug, delivery, target, "")
 	}
 
 	// Deliver authorizes a delivery against the unit's repositories by name —
@@ -488,6 +488,16 @@ func (u *UnitSecrets) Materialize(ctx context.Context, req worker.MaterializeReq
 				// this sentinel; agentturn.go does the same.
 				denied++
 				continue
+			}
+			if errors.Is(err, secrets.ErrNotAuthorized) {
+				// A turn/workspace mount whose secret does not allow this agent
+				// profile: the turn still refuses (fail closed), but the message
+				// the worker surfaces and the chat shows names the secret, the
+				// placement and the profile axis instead of the catch-all "refused"
+				// text, so the user knows what to change. Never the value. The
+				// journal keeps bad_shape: the frozen event enum (api/openapi.yaml)
+				// has no profile-allowlist value, and adding one is an ADR.
+				return out, u.failProfileNotAllowed(ctx, receipts, req, m)
 			}
 			return out, fail(resolveFailureReason(err), m.SecretID, m.Slug, m.DeliveryMode,
 				orRelative(m.RelativePath, m.EnvName))
@@ -619,8 +629,11 @@ func (u *UnitSecrets) ReposForWorkspace(ctx context.Context, workspaceID string)
 // failMaterialization journals the refusal and returns the error the unit
 // fails the turn with. The event carries the enum reason and the rejected
 // relative target only — never a host path, never the message of the git or
-// resolver error behind it.
-func (u *UnitSecrets) failMaterialization(ctx context.Context, req worker.MaterializeRequest, reason, secretID, slug, delivery, target string) error {
+// resolver error behind it. detail, when non-empty, replaces the generic
+// returned message with text that names what was refused and why (the journal
+// row is unchanged); the refusal sentinel is still wrapped so callers that
+// check for the class keep working.
+func (u *UnitSecrets) failMaterialization(ctx context.Context, req worker.MaterializeRequest, reason, secretID, slug, delivery, target, detail string) error {
 	err := u.Secrets.inTx(ctx, func(tx pgx.Tx) error {
 		return secUnitAppendScopeTx(ctx, tx, req.OrganizationID, req.ProjectID, req.ConversationID, req.WorkerID, req.AttemptID,
 			events.TypeSecretMaterializationFailed, events.SecretMaterializationFailedPayload{
@@ -632,7 +645,52 @@ func (u *UnitSecrets) failMaterialization(ctx context.Context, req worker.Materi
 	if err != nil {
 		return fmt.Errorf("postgres: journal secret.materialization_failed: %w", err)
 	}
+	if detail != "" {
+		return fmt.Errorf("%s: %w", detail, errUnitSecretRefused)
+	}
 	return fmt.Errorf("postgres: secret materialization refused (%s): %w", reason, errUnitSecretRefused)
+}
+
+// failProfileNotAllowed is the turn/workspace answer to a resolver refusal on
+// the profile axis: unwind whatever earlier mounts this call delivered, journal
+// the refusal under the frozen enum, and return an error that reads
+// "secret <slug> (<env or path>) is not allowed for agent profile \"<name>\";
+// allow it in the secret's settings or pick a profile it allows". The profile
+// is named by its display name when the store holds the row, its id otherwise.
+// No part of the secret's value is ever in the text.
+func (u *UnitSecrets) failProfileNotAllowed(ctx context.Context, receipts []*materialize.Receipt,
+	req worker.MaterializeRequest, m unitMount) error {
+	for _, r := range receipts {
+		_ = r.Cleanup(ctx)
+	}
+	placement := m.EnvName
+	if placement == "" {
+		placement = m.RelativePath
+	}
+	label := m.Slug
+	if placement != "" {
+		label = fmt.Sprintf("%s (%s)", m.Slug, placement)
+	}
+	detail := fmt.Sprintf("secret %s is not allowed for agent profile %q; "+
+		"allow it in the secret's settings or pick a profile it allows",
+		label, u.agentProfileLabel(ctx, req.AgentProfileID))
+	return u.failMaterialization(ctx, req, resolveFailureReason(secrets.ErrNotAuthorized), m.SecretID, m.Slug,
+		m.DeliveryMode, orRelative(m.RelativePath, m.EnvName), detail)
+}
+
+// agentProfileLabel names an agent profile for user-facing text: the
+// agent_profiles display name when the store holds the row, the bare id when it
+// does not (a deleted or unknown profile must still be nameable).
+func (u *UnitSecrets) agentProfileLabel(ctx context.Context, profileID string) string {
+	if profileID == "" {
+		return "(no agent profile)"
+	}
+	var name string
+	if err := u.Secrets.Pool.QueryRow(ctx,
+		`SELECT name FROM agent_profiles WHERE id = $1::uuid`, profileID).Scan(&name); err == nil && name != "" {
+		return name
+	}
+	return profileID
 }
 
 // errUnitSecretRefused marks the class "a mount was refused" on the unit's
