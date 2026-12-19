@@ -84,6 +84,13 @@ type mcpOut struct {
 }
 
 func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
+	// One request per connection. An agent's MCP client reaches serve through
+	// the sandbox's egress proxy (nono allow_domain), and in production a
+	// Claude Code client got its first answer (server/discover, 200) and then
+	// never completed a second request on the same pooled socket; closing
+	// after each answer makes every JSON-RPC message a fresh connection, which
+	// the CLI's one-request-per-process path already proves works. ADR-0098.
+	w.Header().Set("Connection", "close")
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxJSONBodyBytes+1))
 	if err != nil {
 		WriteProblem(w, http.StatusBadRequest, "Bad Request", "The request body could not be read.")

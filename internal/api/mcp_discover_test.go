@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -383,5 +385,29 @@ func TestOrchestratorMCPRealClaudeCodeExchange(t *testing.T) {
 	requireModernResultFields(t, called, "communication-orchestrator", false)
 	if called["isError"] != false {
 		t.Errorf("project tools/call isError = %v, result = %v", called["isError"], called)
+	}
+}
+
+// TestMCPAnswersCloseTheConnection pins ADR-0098's one-request-per-connection
+// rule on both endpoints: every answer carries Connection: close.
+func TestMCPAnswersCloseTheConnection(t *testing.T) {
+	for _, path := range []string{"/api/v1/visuals/mcp", "/api/v1/orchestrator/mcp"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := &Server{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			if path == "/api/v1/visuals/mcp" {
+				s.handleVisualsMCP(w, r)
+			} else {
+				s.handleOrchestratorMCP(w, r)
+			}
+		}))
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if !resp.Close {
+			t.Errorf("%s: the answer did not close the connection (Connection: %q)", path, resp.Header.Get("Connection"))
+		}
+		srv.Close()
 	}
 }
