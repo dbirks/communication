@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -102,24 +103,29 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), nil, mcpErrParse)
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is empty.")
 		return
 	}
 	// JSON-RPC batching was removed from MCP in 2025-06-18: one message per POST.
 	if trimmed[0] == '[' {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), nil, mcpErrInvalidRequest)
 		s.writeMCPError(w, nil, mcpErrInvalidRequest, "Batch requests are not supported; send one JSON-RPC message per POST.")
 		return
 	}
 	var msg mcpIn
 	if err := json.Unmarshal(trimmed, &msg); err != nil {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), nil, mcpErrParse)
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is not valid JSON.")
 		return
 	}
 	if msg.JSONRPC != "2.0" {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), &msg, mcpErrInvalidRequest)
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
 	if merr := mcpValidateRequest(r, &msg); merr != nil {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), &msg, merr.Code)
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return
 	}
@@ -127,10 +133,12 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 	// error but no method; accept both. Any other request with an id but no
 	// method is invalid, rather than being mistaken for a notification.
 	if msg.ID == nil || (msg.Method == "" && (msg.Result != nil || msg.Error != nil)) {
+		s.mcpLogRequest("orchestrator mcp", r, len(body), &msg, 0)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	if msg.Method == "" {
+		s.mcpLogRequest("orchestrator mcp refused", r, len(body), &msg, mcpErrInvalidRequest)
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: method must be a non-empty string.")
 		return
 	}
@@ -141,11 +149,48 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 	if msg.modern && merr != nil && merr.Code == mcpErrMethodNotFound {
 		merr.Status = http.StatusNotFound
 	}
+	errCode := 0
+	if merr != nil {
+		errCode = merr.Code
+	}
+	s.mcpLogRequest("orchestrator mcp", r, len(body), &msg, errCode)
 	if merr != nil {
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return
 	}
 	s.writeMCPResult(w, msg.ID, result, nil)
+}
+
+// mcpLogRequest is the one structured line each MCP endpoint owes per request —
+// the line an operator reads to see why an MCP client gave up after the first
+// exchange (the ADR-0098 production incident). msg is the endpoint's log name:
+// "orchestrator mcp"/"visuals mcp" for a request that was answered or accepted,
+// the same name plus " refused" for one turned away before dispatch. m is the
+// parsed JSON-RPC envelope when one exists, so the method and the initialize
+// client_protocol are logged whenever they are known; errCode is the JSON-RPC
+// error code when the request carries one. The body, its arguments and the
+// bearer token are never logged.
+func (s *Server) mcpLogRequest(msg string, r *http.Request, bodyLen int, m *mcpIn, errCode int) {
+	attrs := []any{
+		slog.String("request_id", RequestIDFrom(r)),
+		slog.String("accept", r.Header.Get("Accept")),
+		slog.String("user_agent", r.Header.Get("User-Agent")),
+		slog.Int("body_bytes", bodyLen),
+	}
+	if m != nil {
+		attrs = append(attrs, slog.String("method", m.Method))
+		if m.Method == "initialize" {
+			var p struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			attrs = append(attrs, slog.String("client_protocol", p.ProtocolVersion))
+		}
+	}
+	if errCode != 0 {
+		attrs = append(attrs, slog.Int("error_code", errCode))
+	}
+	s.logger.Info(msg, attrs...)
 }
 
 func (s *Server) writeMCPResult(w http.ResponseWriter, id json.RawMessage, result json.RawMessage, merr *mcpError) {

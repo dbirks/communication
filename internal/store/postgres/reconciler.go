@@ -430,18 +430,28 @@ func (r *Reconciler) interruptExpiredTurns(ctx context.Context, conn *pgx.Conn) 
 
 // rcnStaleBindingsSQL selects live session bindings whose worker heartbeat is
 // older than 3 intervals, which is the read-side liveness rule of
-// WorkerRegistry.ListWorkersWithLiveness restated as a predicate.
+// WorkerRegistry.ListWorkersWithLiveness restated as a predicate. Each binding
+// carries the ids of every leased/running turn of its conversation+worker as
+// one aggregated array: a plain LEFT JOIN would emit one row per turn, and the
+// disconnect transaction below would then disconnect the binding once and
+// revoke only the first turn's visuals credential. The one-active-turn index
+// keeps that at one row per binding today, but the aggregate is what stays
+// correct — every live turn's credential dies with the binding — if the
+// invariant is ever relaxed.
 const rcnStaleBindingsSQL = `
 	SELECT b.id, b.conversation_id, b.worker_id, COALESCE(b.acp_session_id, ''),
-	       c.project_id, p.organization_id, COALESCE(t.id::text, '')
+	       c.project_id, p.organization_id, COALESCE(t.turn_ids, '{}'::text[])
 	FROM acp_session_bindings b
 	JOIN workers w ON w.id = b.worker_id
 	JOIN conversations c ON c.id = b.conversation_id
 	JOIN projects p ON p.id = c.project_id
-	LEFT JOIN conversation_turns t
-	  ON t.conversation_id = b.conversation_id
-	 AND t.worker_id = b.worker_id
-	 AND t.status IN ('leased', 'running')
+	LEFT JOIN LATERAL (
+		SELECT array_agg(x.id::text ORDER BY x.id) AS turn_ids
+		FROM conversation_turns x
+		WHERE x.conversation_id = b.conversation_id
+		  AND x.worker_id = b.worker_id
+		  AND x.status IN ('leased', 'running')
+	) t ON true
 	WHERE b.status = 'connected'
 	  AND (w.status = 'offline'
 	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision))
@@ -450,7 +460,8 @@ const rcnStaleBindingsSQL = `
 
 func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn) (int, error) {
 	type stale struct {
-		bindingID, conversationID, workerID, sessionID, projectID, orgID, turnID string
+		bindingID, conversationID, workerID, sessionID, projectID, orgID string
+		turnIDs                                                          []string
 	}
 	window := r.cfg.WorkerHeartbeat * rcnWorkerLivenessIntervals
 	rows, err := conn.Query(ctx, rcnStaleBindingsSQL, window.Seconds(), r.cfg.Batch)
@@ -461,7 +472,7 @@ func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn
 	for rows.Next() {
 		var s stale
 		if err := rows.Scan(&s.bindingID, &s.conversationID, &s.workerID, &s.sessionID,
-			&s.projectID, &s.orgID, &s.turnID); err != nil {
+			&s.projectID, &s.orgID, &s.turnIDs); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("postgres: read stale binding: %w", err)
 		}
@@ -519,13 +530,15 @@ func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn
 				return false, fmt.Errorf("postgres: revoke a lost orchestrator session's token: %w", err)
 			}
 			// ADR-0097: a lost worker cannot run its own turn teardown. Revoke
-			// the visuals credential of the turn belonging to this binding in
-			// the same transaction as the disconnect, just as the orchestrator
-			// token is revoked above. The turn may still await its lease expiry;
-			// its credential must not remain live in the meantime.
-			if s.turnID != "" {
-				if _, err := RevokeForTurnTx(ctx, tx, s.turnID); err != nil {
-					return false, fmt.Errorf("postgres: revoke visuals tokens of a lost session's turn: %w", err)
+			// the visuals credential of every leased/running turn of this binding
+			// in the same transaction as the disconnect, just as the orchestrator
+			// token is revoked above; the scan aggregates the turn ids, so no
+			// second live turn can keep a credential alive behind the first. A
+			// turn may still await its lease expiry; its credential must not
+			// remain live in the meantime.
+			for _, turnID := range s.turnIDs {
+				if _, err := RevokeForTurnTx(ctx, tx, turnID); err != nil {
+					return false, fmt.Errorf("postgres: revoke visuals tokens of a lost session's turn %s: %w", turnID, err)
 				}
 			}
 			r.log.InfoContext(ctx, "agent session lost with its worker",

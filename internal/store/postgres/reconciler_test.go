@@ -251,6 +251,89 @@ func TestReconcilerDisconnectsSessionOfDeadWorker(t *testing.T) {
 	}
 }
 
+// TestReconcilerDisconnectsRevokesEveryLiveTurnOfTheBinding covers the stale
+// binding pass's join against conversation_turns. The scan aggregates every
+// leased/running turn of the binding into one row, so the disconnect
+// transaction revokes every such turn's visuals credential — a plain LEFT JOIN
+// would emit one row per turn, and the binding update's RowsAffected guard
+// would then let the disconnect through once and leave the second turn's token
+// live. The one-active-turn index (conversation_turns_one_active_idx) makes a
+// second live turn per conversation unreachable through the schema today, so
+// the test manufactures the state the way a future schema would allow it: the
+// index is dropped for the duration of this test — in this run's scratch
+// database — and restored by cleanup, after the planted turns are terminalised
+// (a unique index cannot be rebuilt over two live turns of one conversation).
+func TestReconcilerDisconnectsRevokesEveryLiveTurnOfTheBinding(t *testing.T) {
+	f := cnvSetup(t)
+	chat := f.cnvCreate(t, f.alice, "Two live turns, one lost worker", "hello")
+	ctx := f.ctx()
+	turn := f.mustActiveTurn(t, chat.ID)
+	f.cnvClaim(t, turn, f.worker, time.Hour)
+	f.cnvRunning(t, turn)
+	binding := f.cnvAttachBinding(t, chat.ID, f.worker, "acp-session-3", "")
+	firstToken := rcnInsertVisualsToken(t, f, chat.ID, turn)
+
+	// The restore is registered BEFORE the token plants: cleanups run
+	// last-registered-first, so the tokens are deleted first and the extra turn
+	// is cancelled before the index comes back.
+	f.exec(t, `DROP INDEX conversation_turns_one_active_idx`)
+	t.Cleanup(func() {
+		f.exec(t, `
+			UPDATE conversation_turns
+			SET status = 'cancelled', finished_at = now()
+			WHERE conversation_id = $1::uuid AND id <> $2::uuid
+			  AND status IN ('queued', 'leased', 'running')`, chat.ID, turn)
+		f.exec(t, `
+			CREATE UNIQUE INDEX conversation_turns_one_active_idx
+			ON conversation_turns (conversation_id)
+			WHERE status IN ('queued', 'leased', 'running')`)
+	})
+
+	// The second live turn, planted the way a worker would claim it.
+	var second string
+	f.queryRow(t, `
+		INSERT INTO conversation_turns (conversation_id, prompt, submitted_by, status)
+		VALUES ($1::uuid, 'the second live turn', $2::uuid, 'queued')
+		RETURNING id::text`, chat.ID, f.alice).into(t, &second)
+	f.cnvClaim(t, second, f.worker, time.Hour)
+	f.cnvRunning(t, second)
+	secondToken := rcnInsertVisualsToken(t, f, chat.ID, second)
+
+	// The worker stopped heartbeating: the binding is stale, the turns' leases
+	// are not (this pass must not interrupt them).
+	f.exec(t, `
+		UPDATE workers SET last_heartbeat_at = now() - interval '5 minutes' WHERE id = $1::uuid`, f.worker)
+
+	r := NewReconciler(f.pool, ReconcilerConfig{
+		LeaseSafety:     time.Hour,
+		WorkerHeartbeat: 10 * time.Second,
+		Logger:          discardLog(),
+	})
+	res, err := r.Pass(ctx)
+	if err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if res.SessionsDisconnected != 1 {
+		t.Fatalf("result = %+v, want one disconnected session", res)
+	}
+
+	row := f.read(t, `
+		SELECT status FROM acp_session_bindings WHERE id = $1::uuid`, binding)
+	if row["status"] != "disconnected" {
+		t.Fatalf("binding = %+v, want disconnected", row)
+	}
+	// Both turns' visuals tokens are revoked: the binding's scan row aggregates
+	// every live turn, so one disconnect transaction cannot leave the second
+	// turn's credential alive behind the first.
+	for _, tok := range []string{firstToken, secondToken} {
+		var revoked bool
+		f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM visuals_tokens WHERE id = $1::uuid`, tok).into(t, &revoked)
+		if !revoked {
+			t.Errorf("visuals token %s is still live after its worker's session was disconnected", tok)
+		}
+	}
+}
+
 func TestReconcilerExpiresUnansweredPermission(t *testing.T) {
 	f := cnvSetup(t)
 	chat := f.cnvCreate(t, f.alice, "Nobody answered", "go")

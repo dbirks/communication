@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
+	"time"
 )
 
 // MCP revision 2026-07-28 is the modern, stateless protocol era. Earlier
@@ -34,10 +36,23 @@ func mcpSupportedVersions() []string {
 	return append([]string(nil), mcpSupportedProtocolVersions...)
 }
 
+// mcpProtocolVersionShape is the strict YYYY-MM-DD shape every MCP protocol
+// revision has: exactly four digits, a dash, two digits, a dash, two digits.
+var mcpProtocolVersionShape = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
 // mcpIsModernProtocolVersion reports whether version belongs to the stateless
 // era. Protocol revisions are date strings, so their lexical order is their
-// chronological order.
+// chronological order — but only for well-formed dates. A header or envelope
+// value such as "banana" or "2026-7-28" compares >= "2026-07-28" lexically and
+// would otherwise flip a legacy request into the modern era by accident, so
+// anything that is not a strict, real YYYY-MM-DD date is legacy.
 func mcpIsModernProtocolVersion(version string) bool {
+	if !mcpProtocolVersionShape.MatchString(version) {
+		return false
+	}
+	if _, err := time.Parse("2006-01-02", version); err != nil {
+		return false
+	}
 	return version >= mcpModernProtocol
 }
 

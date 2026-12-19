@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -69,28 +68,29 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrParse), slog.Int("body_bytes", len(body)))
+		s.mcpLogRequest("visuals mcp refused", r, len(body), nil, mcpErrParse)
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is empty.")
 		return
 	}
 	// JSON-RPC batching was removed from MCP in 2025-06-18: one message per POST.
 	if trimmed[0] == '[' {
-		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
+		s.mcpLogRequest("visuals mcp refused", r, len(body), nil, mcpErrInvalidRequest)
 		s.writeMCPError(w, nil, mcpErrInvalidRequest, "Batch requests are not supported; send one JSON-RPC message per POST.")
 		return
 	}
 	var msg mcpIn
 	if err := json.Unmarshal(trimmed, &msg); err != nil {
-		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrParse), slog.Int("body_bytes", len(body)))
+		s.mcpLogRequest("visuals mcp refused", r, len(body), nil, mcpErrParse)
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is not valid JSON.")
 		return
 	}
 	if msg.JSONRPC != "2.0" {
-		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
+		s.mcpLogRequest("visuals mcp refused", r, len(body), &msg, mcpErrInvalidRequest)
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
 	if merr := mcpValidateRequest(r, &msg); merr != nil {
+		s.mcpLogRequest("visuals mcp refused", r, len(body), &msg, merr.Code)
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return
 	}
@@ -98,11 +98,12 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 	// error but no method; accept both. Any other request with an id but no
 	// method is invalid, rather than being mistaken for a notification.
 	if msg.ID == nil || (msg.Method == "" && (msg.Result != nil || msg.Error != nil)) {
+		s.mcpLogRequest("visuals mcp", r, len(body), &msg, 0)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	if msg.Method == "" {
-		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
+		s.mcpLogRequest("visuals mcp refused", r, len(body), &msg, mcpErrInvalidRequest)
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: method must be a non-empty string.")
 		return
 	}
@@ -113,23 +114,16 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 	if msg.modern && merr != nil && merr.Code == mcpErrMethodNotFound {
 		merr.Status = http.StatusNotFound
 	}
-	// One line per answered request: the JSON-RPC method, the client's asked
-	// protocol version on initialize, and the error code when there is one.
-	// Never the body, the arguments or the token — this is what an operator
-	// needs to see why an MCP client gave up after the first exchange.
-	attrs := []any{slog.String("method", msg.Method), slog.String("request_id", RequestIDFrom(r)),
-		slog.String("accept", r.Header.Get("Accept")), slog.String("user_agent", r.Header.Get("User-Agent"))}
-	if msg.Method == "initialize" {
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(msg.Params, &p)
-		attrs = append(attrs, slog.String("client_protocol", p.ProtocolVersion))
-	}
+	// One line per answered request, through the helper the orchestrator
+	// endpoint shares: the JSON-RPC method, the client's asked protocol version
+	// on initialize, and the error code when there is one. Never the body, the
+	// arguments or the token — this is what an operator needs to see why an MCP
+	// client gave up after the first exchange.
+	errCode := 0
 	if merr != nil {
-		attrs = append(attrs, slog.Int("error_code", merr.Code))
+		errCode = merr.Code
 	}
-	s.logger.Info("visuals mcp", attrs...)
+	s.mcpLogRequest("visuals mcp", r, len(body), &msg, errCode)
 	if merr != nil {
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return

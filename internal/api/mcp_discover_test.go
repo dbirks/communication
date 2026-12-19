@@ -411,3 +411,56 @@ func TestMCPAnswersCloseTheConnection(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// TestMCPProtocolVersionEraIsStrictDates pins the era classification: only a
+// strict, real YYYY-MM-DD date is compared against the modern revision at all,
+// so junk in a protocol-version header can no longer flip a legacy request into
+// the modern era by lexical accident ("banana" and "2026-7-28" both compare
+// >= "2026-07-28" as strings). A well-formed date is a date, even an absurd
+// one: 9999-01-01 is a valid revision shape and stays modern era.
+func TestMCPProtocolVersionEraIsStrictDates(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		modern  bool
+		why     string
+	}{
+		{mcpModernProtocol, true, "the modern revision itself"},
+		{"2027-01-01", true, "a well-formed future revision is modern era"},
+		{"9999-01-01", true, "a well-formed date is a date: only junk falls back to legacy"},
+		{"2025-11-25", false, "the newest initialize-era revision"},
+		{"2024-11-05", false, "the oldest supported revision"},
+		{"banana", false, "junk must not flip a legacy request into the modern era"},
+		{"2026-7-28", false, "unpadded shape is junk — and lexically above 2026-07-28"},
+		{"2026-13-45", false, "digit shape but not a real date"},
+		{"2026-02-30", false, "February never has a 30th"},
+		{"", false, "the empty header is legacy"},
+		{"2026-07-28 ", false, "a trailing space is junk"},
+	} {
+		if got := mcpIsModernProtocolVersion(tc.version); got != tc.modern {
+			t.Errorf("mcpIsModernProtocolVersion(%q) = %v, want %v (%s)", tc.version, got, tc.modern, tc.why)
+		}
+	}
+}
+
+// TestMCPJunkProtocolHeaderFallsBackToLegacy pins the fix end to end: a legacy
+// request (no _meta envelope) whose MCP-Protocol-Version header is junk must be
+// served as legacy, not refused as a malformed modern request. Before strict
+// date validation "banana" compared >= "2026-07-28" and dragged this request
+// into the modern era, where it died on the missing envelope.
+func TestMCPJunkProtocolHeaderFallsBackToLegacy(t *testing.T) {
+	s := newMCPTestServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orchestrator/mcp",
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Authorization", "Bearer "+mcpTestToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("MCP-Protocol-Version", "banana")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("junk header status = %d, want the legacy 200 answer: %s", rec.Code, rec.Body.String())
+	}
+	res := mcpResult(t, rec)
+	if tools, _ := res["tools"].([]any); len(tools) != 8 {
+		t.Errorf("junk header answered %d tools, want the legacy 8-tool list", len(tools))
+	}
+}
