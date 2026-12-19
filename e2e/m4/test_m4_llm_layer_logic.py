@@ -117,7 +117,7 @@ class LayerFile(unittest.TestCase):
                          "lines count)")
 
     def test_the_model_is_the_operators_env_with_the_current_lab_default(self):
-        self.assertIn("${COMMUNICATION_LLM_MODEL:-david-birks/qwen3-8-flash-next}",
+        self.assertIn("${COMMUNICATION_LLM_MODEL:-qwen4-35b-a3b}",
                       self.text, "the gateway retired qwen3-8-27b (commit d5242a1)")
 
 

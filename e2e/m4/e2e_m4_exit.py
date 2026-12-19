@@ -15562,7 +15562,7 @@ C10C_NODE_ID = "chat_review"
 C10C_NODE_KEY = "/" + C10C_NODE_ID
 # The lab's model is the SAME one every other agent leg talks to, and it is the
 # OPERATOR's choice, not this file's: the acceptance workflow sets
-# COMMUNICATION_LLM_MODEL (currently david-birks/qwen3-8-flash-next after the
+# COMMUNICATION_LLM_MODEL (currently qwen4-35b-a3b; flash-next is parked; earlier the
 # gateway retired qwen3-8-27b/ripple-65b) and compose.m4-llm.yml hands it to the
 # worker as COMMUNICATION_MODEL_CHAT_MODELS. A node naming a model the worker
 # does not allowlist is refused by name (internal/worker/modelchat.go), so the

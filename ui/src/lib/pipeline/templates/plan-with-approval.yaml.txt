@@ -126,7 +126,7 @@ spec:
           - timeout
           - invalid_output
       config:
-        model: david-birks/qwen3-8-flash-next
+        model: qwen4-35b-a3b
         temperature: 0.2
         maxTokens: 16000 # reasoning models spend part of this budget thinking before they answer
         messages:
