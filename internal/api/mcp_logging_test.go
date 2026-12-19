@@ -11,6 +11,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -358,5 +359,46 @@ func TestMCPOversizedBodyIsLogged(t *testing.T) {
 			t.Errorf("%s: msg = %v, want %q", tc.name, lines[0]["msg"], tc.name+" refused")
 		}
 		mcpLineLeaks(t, lines[0], tc.token, "Bearer ", "AAAAAAAA")
+	}
+}
+
+// mcpErrBody is a request body whose Read always fails, the 400 path.
+type mcpErrBody struct{}
+
+func (mcpErrBody) Read([]byte) (int, error) { return 0, errors.New("mcp-log-test: body read failed") }
+func (mcpErrBody) Close() error             { return nil }
+
+// TestMCPUnreadableBodyIsLogged: a body that cannot be read is refused with 400
+// before any JSON-RPC exists, and that refusal writes the endpoint's one line.
+func TestMCPUnreadableBodyIsLogged(t *testing.T) {
+	orch := newMCPTestServer(t)
+	vis := newVisMCPFixture(t)
+	for _, tc := range []struct {
+		name, path, token string
+		s                 *Server
+	}{
+		{"orchestrator mcp", "/api/v1/orchestrator/mcp", mcpTestToken, orch},
+		{"visuals mcp", "/api/v1/visuals/mcp", visTokenOK, vis.server},
+	} {
+		cap := newMCPLogCapture()
+		tc.s.logger = cap.log
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.Body = mcpErrBody{}
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		tc.s.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: unreadable body status = %d, want 400", tc.name, rec.Code)
+		}
+		raw, recs := cap.drain(t)
+		lines := mcpEndpointLines(recs, tc.name)
+		if len(lines) != 1 {
+			t.Fatalf("%s: unreadable body wrote %d endpoint log lines, want exactly 1: %.300s", tc.name, len(lines), raw)
+		}
+		if lines[0]["msg"] != tc.name+" refused" {
+			t.Errorf("%s: msg = %v, want %q", tc.name, lines[0]["msg"], tc.name+" refused")
+		}
+		mcpLineLeaks(t, lines[0], tc.token, "Bearer ")
 	}
 }
