@@ -296,65 +296,66 @@ func (l *TurnLoop) captureAndRelease(ctx context.Context, c Claim) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 
-	// ADR-0096 § 2.1: an `os_user` turn that ran with no sandbox has nothing to
-	// capture, because there is nothing to capture FROM. Capture is the mirror-write
-	// half of the unit contract — it commits the agent's work onto the run ref in
-	// the project's mirror — and the tree this turn wrote is the operator's own
-	// working copy, which the product never commits, pushes, stashes, resets or
-	// cleans (ADR-0096 § 3.3; the same rule that makes a bound folder's dirt the
-	// user's business, and which is why this arm is a no-op rather than a narrower
-	// commit path). The record § 3.4 asks for in place of a capture is written by
-	// folderTurnEnd just above, on the folder arm only — a turn that ran in a derived
-	// workspace has the unit's own evidence and needs no note about a directory it
-	// never touched. § 2.3's sandboxed arm is the ordinary unit contract in every
-	// respect, capture included, so it is NOT skipped.
-	//
+	// The unit arm is the same contract under every policy, `os_user` included.
+	// Capture is the mirror-write half of the unit contract — it commits the
+	// agent's work onto the run ref in the project's mirror — and the tree this
+	// turn wrote is a DERIVED worktree the product owns: prepared from the
+	// project mirror and pinned to a run ref, never the operator's own checkout.
+	// ADR-0096 § 3.3 (the product never commits, pushes, stashes, resets or
+	// cleans the operator's working copy) has nothing to bite on here. The arm
+	// that rule describes is the folder arm, and the folder arm never reaches
+	// this code: a folder turn carries no unit (a session's unit and folder are
+	// exactly one of the two), folderTurnEnd above has already written its
+	// record and its staleness flip, and forgetUnit above returns nil for it.
+	// Skipping capture for an unsandboxed `os_user` unit instead would silently
+	// discard the agent's edits — Cleanup below removes the worktree, and a
+	// tree nobody captured is a tree whose work is gone with it.
+	outcomes, err := u.Capture(cleanupCtx)
+	if err != nil {
+		l.log.Warn("unit capture failed",
+			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
+	}
+	for _, res := range outcomes {
+		if !res.Committed {
+			continue
+		}
+		// workspace.committed is the post-transaction readback, so it reports a
+		// ref that git says exists. A commit whose ref update silently failed
+		// (probe P8: exit 128 with a plausible command) cannot produce this event.
+		if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
+			Type: events.TypeWorkspaceCommitted, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
+			Payload: events.WorkspaceCommittedPayload{
+				WorkspaceID: u.WorkspaceID, ProjectID: c.ProjectID,
+				RepositoryID: res.RepositoryID, RunRef: res.RunRef, HeadCommit: res.HeadCommit,
+			},
+		}); err != nil {
+			l.log.Warn("workspace.committed could not be journalled", slog.String("error", err.Error()))
+		}
+	}
+	// ADR-0097 § 4's staleness flip: the checkpoint's modified-path manifest
+	// is the turn's changed-path set already computed for the capture, and an
+	// uncommitted edit lives in that same manifest. Best effort, logged, never
+	// journalled: the flag is advisory, the turn's terminal row is durable,
+	// and a flip that blinks costs a marker and not the work. Every unit arm
+	// flips from its own capture manifest, the unsandboxed `os_user` arm
+	// included; the folder arm flips from its own delta in folderTurnEnd above.
+	l.markTurnStale(cleanupCtx, c, captureChangedPaths(outcomes))
+	// ADR-0035's evidence read, the conversation path's half of it. It lands here
+	// rather than in the ACP runtime because this is the loop's turn-end hook: the
+	// turn's terminal row is already durable (so a lost audit read can cost a label
+	// and never the turn), the append is fenced on the claim it belongs to, and it
+	// runs before Cleanup because a wedged teardown must not be able to swallow the
+	// one row that says what this turn's allowlist did. It is a no-op unless this
+	// turn launched the unit and its profile committed to a host set — and an
+	// unsandboxed `os_user` turn ran no sandbox chain, so there is no nono audit
+	// journal to read and no label to earn.
+	if !u.OsUserUnsandoxed() {
+		l.journalTurnEgressAudit(cleanupCtx, c, u)
+	}
 	// Cleanup below still runs: the unit's own trees (scratch, the per-unit agent
 	// home when the sandbox owned one, the private policy file) are worker-owned
 	// and are the only thing u.Cleanup removes — the operator's HOME is a path in
 	// the launch environment, never an argument to a removal.
-	if !u.OsUserUnsandoxed() {
-		outcomes, err := u.Capture(cleanupCtx)
-		if err != nil {
-			l.log.Warn("unit capture failed",
-				slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
-		}
-		for _, res := range outcomes {
-			if !res.Committed {
-				continue
-			}
-			// workspace.committed is the post-transaction readback, so it reports a
-			// ref that git says exists. A commit whose ref update silently failed
-			// (probe P8: exit 128 with a plausible command) cannot produce this event.
-			if err := l.store.WorkspaceEvent(ctx, c, TurnEvent{
-				Type: events.TypeWorkspaceCommitted, ActorKind: events.ActorKindWorker, ActorID: c.WorkerID,
-				Payload: events.WorkspaceCommittedPayload{
-					WorkspaceID: u.WorkspaceID, ProjectID: c.ProjectID,
-					RepositoryID: res.RepositoryID, RunRef: res.RunRef, HeadCommit: res.HeadCommit,
-				},
-			}); err != nil {
-				l.log.Warn("workspace.committed could not be journalled", slog.String("error", err.Error()))
-			}
-		}
-		// ADR-0097 § 4's staleness flip: the checkpoint's modified-path manifest
-		// is the turn's changed-path set already computed for the capture, and an
-		// uncommitted edit lives in that same manifest. Best effort, logged, never
-		// journalled: the flag is advisory, the turn's terminal row is durable,
-		// and a flip that blinks costs a marker and not the work. An `os_user`
-		// turn without a sandbox takes no flip here — capture skipped, nothing
-		// measured, and the folder arm (which does flip, from its own delta) is
-		// the shape such a turn takes when it touches files at all.
-		l.markTurnStale(cleanupCtx, c, captureChangedPaths(outcomes))
-		// ADR-0035's evidence read, the conversation path's half of it. It lands here
-		// rather than in the ACP runtime because this is the loop's turn-end hook: the
-		// turn's terminal row is already durable (so a lost audit read can cost a label
-		// and never the turn), the append is fenced on the claim it belongs to, and it
-		// runs before Cleanup because a wedged teardown must not be able to swallow the
-		// one row that says what this turn's allowlist did. It is a no-op unless this
-		// turn launched the unit and its profile committed to a host set — and an
-		// unsandboxed turn has no nono audit journal to read at all.
-		l.journalTurnEgressAudit(cleanupCtx, c, u)
-	}
 	if l.keepsUnit(c.ConversationID, u) {
 		// ADR-0092: the harness process (and under the kubernetes launcher its
 		// chat pod) outlives this turn, so the tree, HOME and policy file it

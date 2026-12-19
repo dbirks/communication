@@ -284,13 +284,14 @@ func TestOsUserLaunchCarriesNoCommitAttribution(t *testing.T) {
 	}
 }
 
-// TestOsUserTurnEndCapturesNothingAndStillCleansUp is finding 10: the brief said
-// `captureAndRelease` is a no-op under `os_user` and the first implementation did
-// not make it one. Nothing here captures anything (there is no run ref to write a
-// commit onto, and ADR-0096 § 3.3 forbids the product from committing, pushing,
-// stashing, resetting or cleaning a folder the user bound), while the unit's own
-// scratch still goes away — the no-op is about the USER's tree, not about leaving
-// worker state behind.
+// TestOsUserTurnEndCapturesNothingAndStillCleansUp pins the clean-tree case on
+// the unsandboxed `os_user` unit arm. Capture RUNS there — the unit's tree is a
+// derived worktree the product owns, so the old blanket skip was wrong (see
+// turnloop_units_osuser_test.go) — but a turn that changed nothing has an empty
+// manifest and a HEAD that never moved, so no commit is recorded and nothing is
+// journalled as committed (ADR-0096 § 3.3 still forbids the product from
+// committing the operator's own working copy, and a folder turn's record is
+// folderTurnEnd's, not this code's). The unit's own scratch still goes away.
 func TestOsUserTurnEndCapturesNothingAndStillCleansUp(t *testing.T) {
 	fx := newOsUserFixture(t, "claude")
 	credEnvVars(t, fx, "claude")
