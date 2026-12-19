@@ -25,9 +25,14 @@
  * and zooming (the −/+/fit row, built from `ds/Button`) are on; the graph fits
  * the frame it is given, but never below the size where its own labels stop
  * being readable: a graph too big for the frame pans. The frame is 320px tall
- * and 420px from 768px up — the heights are Tailwind classes on the frame. The
- * List toggle in `VisualView` is the same graph in words, and it is the route a
- * keyboard or screen-reader user takes.
+ * and 420px from 768px up — the heights are Tailwind classes on the frame, and
+ * a caller that puts the lens in a box of its own (the wide visual dialog) may
+ * name a `frameClassName` instead, which replaces the defaults wholesale: the
+ * fit is computed from the frame the lens is actually given (a `ResizeObserver`
+ * re-reads it on every size change, and `fit` recomputes against it), so the
+ * dialog's frame is what a graph fits to on open. The List toggle in
+ * `VisualView` is the same graph in words, and it is the route a keyboard or
+ * screen-reader user takes.
  *
  * Every test id is `${testid}-…` with `testid` defaulting to `visual`, so two
  * documents open in one chat never share an id.
@@ -373,6 +378,14 @@ export interface GraphLensProps {
    * refuse.
    */
   place?: (graph: VisualGraph) => VisualGraphLayout;
+  /**
+   * Tailwind classes for the drawing frame's box. Given, they REPLACE the
+   * lens' own `h-[320px] min-[768px]:h-[420px]` defaults — the seam the wide
+   * visual dialog uses to grow the canvas into the dialog instead of cropping
+   * the graph at 420px inside a taller frame. The fit still floors at
+   * `MIN_READABLE_SCALE`; the frame it fits against is whatever this box is.
+   */
+  frameClassName?: string;
 }
 
 export function GraphLens({
@@ -381,6 +394,7 @@ export function GraphLens({
   className = "",
   testid = "visual",
   place,
+  frameClassName,
 }: GraphLensProps) {
   const shown = useMemo(() => safeLayout(graph, place ?? layoutVisualGraph), [graph, place]);
   // The arrowheads live in one `<defs>` per graph: an unprefixed id is the same
@@ -447,7 +461,9 @@ export function GraphLens({
         // The frame is a tab stop: a graph wider or taller than 320px is
         // otherwise unreachable by keyboard once the fit has cropped it.
         tabIndex={0}
-        className={`relative flex w-full overflow-auto rounded-[10px] border border-line bg-paper h-[320px] min-[768px]:h-[420px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+        className={`relative flex w-full overflow-auto rounded-[10px] border border-line bg-paper ${
+          frameClassName ?? "h-[320px] min-[768px]:h-[420px]"
+        } focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
           pans ? (dragging ? "cursor-grabbing" : "cursor-grab") : ""
         }`}
         onKeyDown={(event) => {

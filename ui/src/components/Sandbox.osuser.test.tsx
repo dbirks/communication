@@ -64,6 +64,23 @@ describe("TurnSandboxPanel under the os_user policy", () => {
     expect(screen.getByTestId("sandbox-verdict").textContent).toContain("Runs as your OS user");
     // The chip says what is true of this launch, and nothing else: no sandbox.
     expect(screen.getByTestId("sandbox-verdict-panel").textContent).toContain("no sandbox");
+    // …and it says it AMBER. The live run showed "× NO SANDBOX" on the red
+    // failed treatment, which reads "this turn went wrong" — the record does not
+    // say that; the person opted into this policy. The chat's own
+    // ExecutionPolicyNote wears the waiting set (`!`, the pale amber box), and
+    // the verdict now wears the same one (ADR-0096 § 2.1, the f033619 note).
+    expect(alert.className).toContain("bg-st-waiting-pale-body");
+    expect(alert.className).not.toContain("st-failed");
+    const bar = screen
+      .getByTestId("sandbox-verdict-panel")
+      .querySelector('[data-ds-bar=""]') as HTMLElement;
+    expect(bar?.className).toContain("bg-st-waiting-strong");
+    const chip = screen.getByText("no sandbox").parentElement as HTMLElement;
+    expect(chip.className).toContain("bg-st-waiting-tag");
+    // The alert's glyph is the warning `!`, not the failure `×` (rule 06: glyph
+    // + word + colour, never colour alone — and never the wrong glyph).
+    expect(alert.textContent).toContain("! RUNS AS YOUR OS USER");
+    expect(alert.textContent).not.toContain("×");
     // Never a claim the record does not carry.
     for (const banned of ["permissive-dev", "verified", "sandboxed", "unknown enforcement"]) {
       expect(screen.getByTestId("sandbox-verdict-panel").textContent).not.toContain(banned);
@@ -91,6 +108,9 @@ describe("TurnSandboxPanel under the os_user policy", () => {
     const alert = await screen.findByTestId("sandbox-verdict-alert");
     expect(alert.textContent).toContain("Nothing ran");
     expect(screen.queryByTestId("sandbox-execution-policy")).toBeNull();
+    // A record that REPORTS a failure keeps the red treatment — the amber
+    // os_user tone must not have softened this one.
+    expect(alert.className).toContain("border-st-failed-strong");
   });
 
   it("states no policy over a record that reported grants", async () => {

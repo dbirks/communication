@@ -290,24 +290,26 @@ export const REFLOW_ALLOWLIST: Record<string, ReflowAllowEntry> = {
     reach: "catchup-item-stop-select",
   },
   // The chat's SHOWS rail (ADR-0097 § 2, goal V2, `ui/src/components/threads/ThreadVisuals.tsx`):
-  // from `md` up the opened visual document is static inside the section — inside
-  // `<main>`, so this inventory sees it — and below `md` it is the shell's own
-  // `ds/Sheet` dialog, because a graph does not fit the 22rem drawer the rail lives
-  // in. `ds/Sheet` portals to `document.body` (deliberately, so no panel's stacking
-  // context buries it), which is OUTSIDE the `<main>` every parity inventory reads:
-  // the document is painted at 390 — the journey asserts it, its testids, its
-  // `aria-modal` and its absence of sideways scroll — and the landmarks see it
-  // (design.ts searches `<main>` OR an open dialog), but the inventory cannot, so a
-  // resize alone filed its whole subtree as lost (emulator #844, fingerprint
-  // 34713b71a4e138b3, 28 items at rev 1 / 32 at rev 2, every pass of the Acceptance
-  // run of 4996cf0). Keyed on the PANEL, not the rail: `shows-rail` would excuse the
-  // list and its rows too, and those all render at 390 and need no exemption. The
-  // reach is the covering details sheet the dialog stands on — it carries the rail,
-  // closing the document gives it back, and a phone with the sheet shut has truly
-  // lost the thread's context, so the entry must not apply.
+  // the opened visual document is the shell's own `ds/Sheet` dialog at EVERY
+  // width — the wide `min(1100px, 92vw)` dialog the live visuals run asked for
+  // from `md` up (a graph the 22rem drawer cropped does not read there either),
+  // and the phone sheet below `md`. `ds/Sheet` portals to `document.body`
+  // (deliberately, so no panel's stacking context buries it), which is OUTSIDE
+  // the `<main>` every parity inventory reads: the document is painted — the
+  // journey asserts it, its testids, its `aria-modal`, its dialog box and its
+  // absence of sideways scroll, at both widths — and the landmarks see it
+  // (design.ts searches `<main>` OR an open dialog), but the inventory cannot at
+  // either width, so a resize alone would file its whole subtree as lost
+  // (emulator #844, fingerprint 34713b71a4e138b3, 28 items at rev 1 / 32 at rev 2,
+  // every pass of the Acceptance run of 4996cf0). Keyed on the PANEL, not the
+  // rail: `shows-rail` would excuse the list and its rows too, and those all
+  // render at 390 and need no exemption. The reach is the covering details sheet
+  // the dialog stands on — it carries the rail, closing the document gives it
+  // back, and a phone with the sheet shut has truly lost the thread's context,
+  // so the entry must not apply.
   "thread-visual-document": {
     reason:
-      "below md the opened visual document is the shell's portaled ds/Sheet dialog, painted at 390 but outside the `<main>` the parity inventory reads (#844); the covering details sheet that carries the rail renders at 390, and visuals.spec.ts asserts the dialog holds the same document",
+      "the opened visual document is the shell's portaled ds/Sheet dialog at every width (wide from md, the phone sheet below it), painted but outside the `<main>` the parity inventory reads (#844); the covering details sheet that carries the rail renders at 390, and visuals.spec.ts asserts the dialog holds the same document at both widths",
     reach: "chat-details-sheet",
     subtree: true,
   },

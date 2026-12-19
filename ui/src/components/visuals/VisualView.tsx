@@ -35,6 +35,14 @@ export interface VisualViewProps {
   /** Test id of the region and prefix of every id inside it; a chat keeps one
    * per open document. */
   testid?: string;
+  /**
+   * Grow the drawing to the height the caller's box offers (the wide visual
+   * dialog): the section becomes a flex column and the graph canvas fills it,
+   * so the fit is computed against the dialog frame rather than the lens' own
+   * 320/420px defaults. The phone sheet and the inline callers leave this off
+   * and keep the fixed frame heights. List mode ignores it — words flow.
+   */
+  fill?: boolean;
 }
 
 export function VisualView({
@@ -43,6 +51,7 @@ export function VisualView({
   headingLevel = 3,
   className = "",
   testid = "visual-view",
+  fill = false,
 }: VisualViewProps) {
   const [mode, setMode] = useState<"diagram" | "list">("diagram");
   const states = statesDrawn(doc);
@@ -55,7 +64,9 @@ export function VisualView({
       data-testid={testid}
       data-lens={doc.lens}
       aria-labelledby={`${testid}-title`}
-      className={`min-w-0 overflow-hidden rounded-[10px] border border-line bg-surface ${className}`}
+      className={`min-w-0 overflow-hidden rounded-[10px] border border-line bg-surface ${
+        fill ? "md:flex md:flex-col" : ""
+      } ${className}`}
     >
       <header className="flex min-w-0 flex-wrap items-baseline gap-x-[8px] gap-y-[2px] border-b border-line px-[10px] py-[8px]">
         <Heading
@@ -116,12 +127,20 @@ export function VisualView({
         </div>
       </div>
 
-      <div className="min-w-0 pb-[10px]">
+      <div
+        className={`min-w-0 pb-[10px] ${fill ? "md:flex md:min-h-0 md:flex-1 md:flex-col" : ""}`}
+      >
         {mode === "list" ? (
           <VisualList doc={doc} testid={`${testid}-list`} />
         ) : graph ? (
-          <div className="p-[10px]">
-            <GraphLens graph={graph} title={doc.title} testid={testid} />
+          <div className={`p-[10px] ${fill ? "md:flex md:min-h-0 md:flex-1 md:flex-col" : ""}`}>
+            <GraphLens
+              graph={graph}
+              title={doc.title}
+              testid={testid}
+              className={fill ? "md:flex md:min-h-0 md:flex-1 md:flex-col" : ""}
+              frameClassName={fill ? "h-[320px] md:h-auto md:min-h-[420px] md:flex-1" : undefined}
+            />
           </div>
         ) : tree ? (
           <TreeLens tree={tree} title={doc.title} className="p-[10px]" testid={testid} />

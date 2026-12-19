@@ -26,12 +26,20 @@
  *   like a chat with no visuals. A *failed refresh* over rows already on screen is
  *   the other case: the rows stay (they are the last read, and the last read was
  *   true once) with one inline line saying the refresh did not land.
- * - **Opened in place on desktop, a dialog on phone.** From `md` up the document
- *   is static inside the section, because the rail is already a column there. Below
- *   `md` the section lives inside a 22rem drawer and a graph does not fit a drawer,
- *   so the opened document is the shell's own `ds/Sheet`: `role="dialog"`,
+ * - **Opened as a dialog at every width — a wide one from `md` up.** A visual
+ *   document is drawn in the shell's own `ds/Sheet`: `role="dialog"`,
  *   `aria-modal`, focus moved in and returned to the row that opened it, focus
- *   trapped against the covered list, and the list itself `inert` while it is up.
+ *   trapped against the covered list, and the list itself `inert` while it is
+ *   up. Below `md` that was always the rule — the section lives inside a 22rem
+ *   drawer and a graph does not fit a drawer. At `md` and up it became the rule
+ *   too for the same reason in a new costume: the rail column is still too
+ *   narrow for a graph to read (one node of five visible, edges running off the
+ *   frame, “fit” fitting to a frame the drawer set rather than to the drawing),
+ *   so the dialog opens wide — `min(1100px, 92vw)` across, and for a graph a
+ *   canvas that fills `min(820px, 88vh)` of height, so the fit the lens computes
+ *   is the fit against the dialog frame and “fit” shows every node. The list
+ *   stays in the rail behind it at every width. A tree — rows of words, not a
+ *   canvas — keeps the dialog's natural height, capped at the same box.
  *   Escape and Back close the opened document before either closes the chat. The
  *   rail claims the key for its own boxes — for a keypress that comes out of one of
  *   them, out of anything inside them (the dialog's panel, and the `role="dialog"`
@@ -45,9 +53,9 @@
  *   some other layer keeps the key for itself.
  *   The rail also returns focus to the row that opened the document when the
  *   document closes: `ds/Sheet` gives focus back to whatever was focused when the
- *   dialog mounted, and at phone width that is `body` — the row had just been
- *   blurred by the `inert` list — so the sheet's own return lands nowhere and the
- *   keyboard loses its place.
+ *   dialog mounted, and the browser's blur of a focused row inside the just-
+ *   `inert` list can make that `body` — at any width — so the sheet's own return
+ *   lands nowhere and the rail performs the last, aimed one.
  * - **Refreshed by the journal, not by a timer.** § 3 journals `visual.created` and
  *   `visual.revised` with the conversation id, and ADR-0097 § 4 explicitly rules out
  *   a background refresh, so the rail polls nothing: `refetchInterval` is off and
@@ -73,7 +81,6 @@ import { Alert } from "../ds/Alert";
 import { Button } from "../ds/Button";
 import { Sheet } from "../ds/Sheet";
 import { formatAge } from "../../lib/format";
-import { useIsNarrow } from "../Shell";
 import { VisualView } from "../visuals/VisualView";
 import {
   useConversationVisuals,
@@ -103,7 +110,6 @@ export interface ThreadVisualsProps {
 export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps) {
   const query = useConversationVisuals(conversationId);
   const rows = visualRows(query.data);
-  const phone = useIsNarrow();
   const [openId, setOpenId] = useState<string | null>(null);
   // The revision on screen; `null` is the head, so a document that moved while
   // it was open moves on screen too rather than freezing on what was first read.
@@ -133,8 +139,8 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
 
   // Focus goes back where the reader left it. This runs AFTER the dialog's own
   // return of focus (a parent effect, and the child's cleanup has already run), so
-  // it is the last word — which is what it needs to be, since at phone width the
-  // dialog's return aims at a row the list had just blurred.
+  // it is the last word — which is what it needs to be, since with the list inert
+  // the dialog's return can aim at a row the list had just blurred.
   const previousOpenId = useRef<string | null>(null);
   useEffect(() => {
     const was = previousOpenId.current;
@@ -211,7 +217,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
       ref={setRailBox}
       id="chat-details-shows"
       data-testid="shows-rail"
-      inert={phone && openId !== null ? true : undefined}
+      inert={openId !== null ? true : undefined}
       className="min-w-0 space-y-2"
     >
       <h3 className={SHOWS_HEADING_CLASS} data-testid="shows-heading">
@@ -261,7 +267,7 @@ export function ThreadVisuals({ conversationId, anchorRef }: ThreadVisualsProps)
         <ThreadVisualDocument
           visualId={openId}
           title={openRow.title}
-          asDialog={phone}
+          lens={openRow.lens}
           revision={revision}
           read={read}
           onRevision={setRevision}
@@ -439,9 +445,11 @@ export interface ThreadVisualDocumentProps {
   /** The rail's own words for this document — the dialog's accessible name, and
    * it is on screen before any body has been read. */
   title: string;
-  /** Below `md` the document is the shell's dialog (a graph does not fit the
-   * 22rem drawer it is opened from); from `md` up it is static in the section. */
-  asDialog: boolean;
+  /** The row's lens, known from the list before any body is read: a graph gets
+   * the dialog sized as a canvas (a box that fills `min(820px, 88vh)` from `md`
+   * up, so the fit the lens computes is computed against the dialog frame); a
+   * tree — words, not a canvas — keeps the dialog's natural height. */
+  lens: "graph" | "tree";
   revision: number | null;
   read: ReturnType<typeof useVisualRead>;
   onRevision: (revision: number) => void;
@@ -451,9 +459,15 @@ export interface ThreadVisualDocumentProps {
 }
 
 /**
- * The opened document: the revision switcher, then `VisualView` drawing the body
- * under the document's own test id (`visual-<id>`, so two documents open in one
- * chat own two of everything), then the staleness line.
+ * The opened document, in the shell's dialog at every width: the revision
+ * switcher, then `VisualView` drawing the body under the document's own test id
+ * (`visual-<id>`, so two documents open in one chat own two of everything),
+ * then the staleness line. From `md` up the dialog is wide
+ * (`min(1100px, 92vw)`) and a graph's canvas fills its height
+ * (`min(820px, 88vh)`) — a graph opened in the rail's own column was one node
+ * of five and edges running off the drawer; opened in this frame it fits, and
+ * it re-fits when the frame resizes. Below `md` the dialog is the phone sheet
+ * it was, sized by the same rules the shell gives every sheet.
  *
  * The switcher is a real `<select>` over the history that travelled with the body
  * — every option is a revision the document names, so switching can never ask for
@@ -470,13 +484,14 @@ export interface ThreadVisualDocumentProps {
 export function ThreadVisualDocument({
   visualId,
   title,
-  asDialog,
+  lens,
   revision,
   read,
   onRevision,
   onClose,
   attachEscapeHost,
 }: ThreadVisualDocumentProps) {
+  const isGraph = lens === "graph";
   // A placeholder carried across a switch belongs to whichever document was open
   // before: drawing it under another document's id would put one visual's graph
   // inside another's frame.
@@ -499,9 +514,7 @@ export function ThreadVisualDocument({
       ref={attachEscapeHost}
       data-testid="thread-visual-document"
       className={
-        asDialog
-          ? "min-w-0 space-y-2"
-          : "min-w-0 space-y-2 rounded-[10px] border border-line-strong bg-surface p-[10px]"
+        isGraph ? "min-w-0 space-y-2 md:flex md:min-h-0 md:flex-1 md:flex-col" : "min-w-0 space-y-2"
       }
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-[8px] gap-y-[6px]">
@@ -578,7 +591,8 @@ export function ThreadVisualDocument({
           doc={doc}
           testid={`visual-${visualId}`}
           headingLevel={4}
-          className="max-w-full"
+          className={isGraph ? "max-w-full md:min-h-0 md:flex-1" : "max-w-full"}
+          fill={isGraph}
           meta={
             shown === null
               ? undefined
@@ -598,8 +612,6 @@ export function ThreadVisualDocument({
     </div>
   );
 
-  if (!asDialog) return panel;
-
   return (
     <Sheet
       onClose={onClose}
@@ -609,8 +621,12 @@ export function ThreadVisualDocument({
       ignoreEsc
       ariaLabel={title}
       testid="thread-visual-dialog"
-      widthClassName="w-full"
-      panelClassName="p-[12px] max-md:p-[12px]"
+      widthClassName="w-full md:w-[min(1100px,92vw)]"
+      panelClassName={
+        isGraph
+          ? "p-[12px] max-md:p-[12px] md:h-[min(820px,88vh)] md:flex md:flex-col"
+          : "p-[12px] max-md:p-[12px] md:max-h-[min(820px,88vh)]"
+      }
       backdropProps={{ "data-testid": "thread-visual-backdrop" }}
     >
       {panel}

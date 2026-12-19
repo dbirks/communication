@@ -12,8 +12,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
+  CARET_COLUMN_CLASS,
+  INDENT_PX,
   REDUCED_MOTION_QUERY,
   REVEAL_TOTAL_MS,
+  ROW_PAD_LEFT_PX,
   TreeLens,
   buildTreeBranches,
   buildTreeRows,
@@ -240,6 +243,53 @@ describe("TreeLens", () => {
     const deep = screen.getByTestId("visual-entry-internal/visuals/testdata/graph-flow.json");
     expect((deep.firstElementChild as HTMLElement).style.paddingLeft).toBe("54px"); // 3 × 16 + 6
     expect(screen.getByTestId("visual-entry-name-internal/visuals").textContent).toBe("visuals/");
+  });
+
+  it("indents every row of one depth alike, with the caret column reserved on files too", () => {
+    // The live visuals run caught siblings that did not line up: a depth-0 file
+    // (`doc.go`) sat at a different left offset than the depth-0 folder
+    // (`testdata/`), because the folder's caret column flexed and grew on a
+    // phone while the file's spacer neither. Indent is now a strict function of
+    // depth — same padding for every row at a depth, and one reserved caret
+    // column (`CARET_COLUMN_CLASS`, 44px on a phone) on folders AND files.
+    stubMatchMedia(false);
+    render(<TreeLens tree={tree} />);
+    const rowBox = (path: string) =>
+      screen.getByTestId(`visual-entry-${path}`).firstElementChild as HTMLElement;
+    const caretColumn = (path: string) => rowBox(path).firstElementChild as HTMLElement;
+    const folder = caretColumn("internal/visuals"); // a folder with its button
+    const file = caretColumn("internal/visuals/doc.go"); // a file with its spacer
+    for (const token of CARET_COLUMN_CLASS.split(" ")) {
+      expect(folder.classList.contains(token), `folder carries ${token}`).toBe(true);
+      expect(file.classList.contains(token), `file carries ${token}`).toBe(true);
+    }
+    // The inline padding is depth alone. `doc.go` is two levels under the
+    // listing's root folder; so is its sibling `validate.go`.
+    expect(rowBox("internal/visuals/doc.go").style.paddingLeft).toBe(
+      String(2 * INDENT_PX + ROW_PAD_LEFT_PX) + "px",
+    );
+    // A deeper sibling and a deeper folder share the same box, files and dirs
+    // alike: `internal/api` and `internal/visuals` are both depth 1.
+    expect(rowBox("internal/api").style.paddingLeft).toBe(
+      rowBox("internal/visuals").style.paddingLeft,
+    );
+  });
+
+  it("draws the root row's caret in the state the root is in: expanded", () => {
+    // The root's children are the whole listing — they never fold away — so a
+    // right-pointing "collapsed" caret on it was a caret that lied.
+    stubMatchMedia(false);
+    render(<TreeLens tree={tree} title={treeAddedDoc.title} />);
+    const root = screen.getByTestId("visual-tree-root");
+    const caret = root.firstElementChild as HTMLElement;
+    expect(caret.getAttribute("aria-hidden")).toBe("true");
+    expect(caret.style.transform).toBe("rotate(90deg)"); // the open state, as any open folder's
+    // The root sits in the row grid too: its caret column is the reserved one,
+    // so its name lands where every depth-0 name lands.
+    for (const token of CARET_COLUMN_CLASS.split(" ")) {
+      expect(caret.classList.contains(token), `root caret carries ${token}`).toBe(true);
+    }
+    expect((root as HTMLElement).style.paddingLeft).toBe(`${ROW_PAD_LEFT_PX}px`);
   });
 
   it("is a list an assistive technology can walk", () => {

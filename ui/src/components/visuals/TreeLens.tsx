@@ -21,6 +21,15 @@
  * assistive technology; `role="tree"` over a flat group of non-focusable
  * `treeitem`s that do not own their children is a tree the AT cannot walk.
  *
+ * Indentation is a strict function of depth: every row at one depth starts at
+ * `depth × INDENT_PX + 6`, files and folders alike, and the caret column is
+ * reserved on every row — a folder's button and a file's spacer share one width
+ * at every breakpoint (44px on a phone for both, not just for the button), so
+ * siblings line up and a child sits exactly one column and one step from its
+ * parent. The root row carries the same column with its caret in the state the
+ * root is always in — expanded, since the rows under it are the whole listing —
+ * and its name lands where every depth-0 name lands.
+ *
  * Rows mount with a 4px rise and a 25ms stagger, capped so the last row lands
  * inside 600ms. Under `prefers-reduced-motion: reduce` nothing animates and no
  * row carries the animation class — the answer comes from `matchMedia` through
@@ -50,6 +59,13 @@ export function usePrefersReducedMotion(): boolean {
 
 /** The indent one level of the tree costs, in px. */
 export const INDENT_PX = 16;
+/** The caret column every row reserves, folders and files alike: one width at
+ * every breakpoint, a touch target on a phone. The row's caret button and the
+ * file row's empty spacer both carry these classes, and both are `shrink-0` —
+ * a column that flexes is a column that misaligns its row's siblings. */
+export const CARET_COLUMN_CLASS = "w-[22px] max-[560px]:w-[44px] shrink-0";
+/** The row box's own left inset at depth 0, and every row's padding. */
+export const ROW_PAD_LEFT_PX = 6;
 /** The gap between two rows' reveals. */
 export const REVEAL_STAGGER_MS = 25;
 /** One revealed row's own animation. */
@@ -322,8 +338,19 @@ export function TreeLens({ tree, title, className = "", testid = "visual" }: Tre
           <div
             data-testid={`${testid}-tree-root`}
             className="flex h-[26px] items-center gap-[6px] border-b border-line font-mono text-[12.5px] font-semibold text-ink"
+            style={{ paddingLeft: ROW_PAD_LEFT_PX }}
           >
-            <span aria-hidden>{"\u25B8"}</span>
+            {/* The root is never closed — the rows under it are the whole
+                listing — so its caret sits in the expanded state, rotated the
+                same 90° an open folder rotates its own, in the same reserved
+                column every row reserves. */}
+            <span
+              aria-hidden
+              className={`inline-block text-center text-[10px] ${CARET_COLUMN_CLASS}`}
+              style={{ transform: "rotate(90deg)" }}
+            >
+              {"\u25B8"}
+            </span>
             {tree.root}
           </div>
         ) : null}
@@ -387,7 +414,7 @@ function TreeBranchRow({
     >
       <div
         className="flex min-w-0 flex-wrap items-baseline gap-x-[6px] border-b border-line-soft py-[3px] pr-[6px] last:border-b-0"
-        style={{ paddingLeft: row.depth * INDENT_PX + 6 }}
+        style={{ paddingLeft: row.depth * INDENT_PX + ROW_PAD_LEFT_PX }}
       >
         {row.hasChildren ? (
           <Button
@@ -406,7 +433,7 @@ function TreeBranchRow({
               else next.add(row.path);
               setClosed(next);
             }}
-            className="self-center w-[22px] min-w-0 px-0 text-[10px] max-[560px]:h-[44px] max-[560px]:w-[44px] max-[560px]:min-w-[44px]"
+            className={`self-center min-w-0 px-0 text-[10px] ${CARET_COLUMN_CLASS} max-[560px]:h-[44px] max-[560px]:min-w-[44px]`}
           >
             <span
               aria-hidden
@@ -417,7 +444,9 @@ function TreeBranchRow({
             </span>
           </Button>
         ) : (
-          <span aria-hidden className="w-[22px] shrink-0" />
+          // The same column, reserved: a file row that skipped it would indent
+          // its name away from the folders it sits beside.
+          <span aria-hidden className={`inline-block ${CARET_COLUMN_CLASS}`} />
         )}
         <span
           className={`min-w-0 break-all font-mono text-[12.5px] leading-[17px] ${

@@ -154,10 +154,11 @@ function liveOptions(key: readonly unknown[]): Record<string, unknown> | undefin
 }
 
 /** GraphLens reads the frame it was given and TreeLens reveals with motion, and
- * the phone presentation asks the frame question; jsdom has neither a layout nor
- * a `matchMedia`, so the tests supply both (the same shape
- * `VisualView.test.tsx` installs). `phone=true` makes the shell's phone frame
- * match, which is what mounts the dialog instead of the inline panel. */
+ * the shell's phone question rides on the same `matchMedia`; jsdom has neither
+ * a layout nor a `matchMedia`, so the tests supply both (the same shape
+ * `VisualView.test.tsx` installs). The opened document is a dialog at every
+ * width now, so the phone answer no longer picks a presentation — `phone=true`
+ * just keeps the stub answering the same questions the shell asks there. */
 function stubMedia(phone = false): void {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches:
@@ -278,7 +279,7 @@ describe("the chat's Shows rail", () => {
     await waitFor(() => expect(screen.queryByTestId("shows-rail-note")).toBeNull());
   });
 
-  it("opens a document in place and draws its graph nodes under the document's own id", async () => {
+  it("opens a document as the wide dialog and draws its graph nodes under the document's own id", async () => {
     noMotion();
     harness([
       { path: listPath, body: { visuals: [headRow] } },
@@ -297,9 +298,16 @@ describe("the chat's Shows rail", () => {
     );
     // One body read for the row the reader opened — the list never carries one.
     expect(fetchCalls().filter((url) => url === readPath)).toHaveLength(1);
-    // At desk width the document is static in the section, not a dialog: the
-    // section is already a column there.
-    expect(screen.queryByTestId("thread-visual-dialog")).toBeNull();
+    // At desk width the document is a dialog too, and a graph's dialog is the
+    // wide box the live visuals run asked for — the rail column showed one node
+    // of five. `min(1100px, 92vw)` across; a graph fills `min(820px, 88vh)`.
+    const dialog = screen.getByTestId("thread-visual-dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.className).toContain("md:w-[min(1100px,92vw)]");
+    expect(dialog.className).toContain("md:h-[min(820px,88vh)]");
+    // And the covered list is out of the tab order here as it was only on the
+    // phone before: the dialog is the one presentation now.
+    expect(railBox().hasAttribute("inert")).toBe(true);
   });
 
   it("switches revision through the query string and says Revision 1 of 2", async () => {
@@ -622,7 +630,7 @@ describe("the chat's Shows rail", () => {
     }
   });
 
-  it("presents the opened document as a dialog on phone, and returns focus to its row", async () => {
+  it("presents the opened document as a dialog and returns focus to its row", async () => {
     stubMedia(true);
     harness([
       { path: listPath, body: { visuals: [headRow] } },

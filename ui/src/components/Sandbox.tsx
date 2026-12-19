@@ -246,7 +246,13 @@ export function TurnSandboxPanel({
   // from: an alert that appears on a looser shape than the sentence under it is an
   // alert that can contradict its own text (ADR-0096 § 2.5).
   const osUserVerdict = osUser && recordReportsNoSandbox(record);
-  const state = failed ? "failed" : record.verified ? "done" : osUserVerdict ? "failed" : "waiting";
+  // The red ("failed") treatment belongs to a record that REPORTS a failure — a
+  // chain that stopped at a stage. The os_user verdict is the opposite fact: the
+  // person chose this policy, nothing broke, so it wears the same amber warning as
+  // the chat's own `ExecutionPolicyNote` (`!`, the `waiting` set) — loudly labelled,
+  // never as a finding about a broken worker. A turn that simply never verified is
+  // `waiting` too, and an enforced success is `done`.
+  const state = failed ? "failed" : record.verified ? "done" : "waiting";
 
   return (
     <div data-testid="sandbox-verdict-panel">
@@ -270,9 +276,7 @@ export function TurnSandboxPanel({
         title="SANDBOX VERDICT"
         headingId={`turn-sandbox-heading-${shortId(turnId)}`}
         headingLevel={3}
-        state={
-          failed ? undefined : record.verified ? undefined : osUserVerdict ? "failed" : "waiting"
-        }
+        state={failed || record.verified ? undefined : "waiting"}
         meta={
           <StatusChip
             state={stateOf(state)}
@@ -285,16 +289,15 @@ export function TurnSandboxPanel({
             {turnSandboxCopy(record, osUser)}
           </p>
           {osUserVerdict ? (
-            // ADR-0096 § 2.1: the policy is shown on the chat as loudly as a
-            // missing sandbox would be flagged anywhere else. It is not a
-            // finding about a broken worker — it is what the person opted into —
-            // and it is stated rather than left to the absence of rows.
-            <Alert
-              state="failed"
-              label="RUNS AS YOUR OS USER"
-              barTone="strong"
-              testid="sandbox-execution-policy"
-            >
+            // ADR-0096 § 2.1: the policy is shown on the chat as loudly as the
+            // chat's own execution-policy notice shows it. It is not a finding
+            // about a broken worker — it is what the person opted into — and it
+            // is stated rather than left to the absence of rows. The tone is the
+            // same amber warning that notice wears (`waiting`, the `!` glyph, the
+            // pale alert box), not the red of a failure: `× NO SANDBOX` over an
+            // opted-in policy told the reader the turn went wrong, which the
+            // record does not say.
+            <Alert state="waiting" label="RUNS AS YOUR OS USER" testid="sandbox-execution-policy">
               {EXECUTION_POLICY_COPY}
             </Alert>
           ) : null}

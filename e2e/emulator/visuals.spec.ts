@@ -19,13 +19,16 @@
 // conversation id in the URL is one the server issued.
 //
 // One screen in the pass carries a `REFLOW_ALLOWLIST` entry, and this journey is
-// why: below `md` the opened document is a `ds/Sheet`, which portals to
-// `document.body` — painted, and outside the `<main>` the parity inventory measures.
-// The exemption says so (reflow.ts, `thread-visual-document`); the phone leg below
-// pays for it by walking the dialog's own contents, so "same content, different
-// container" is proven here rather than assumed. `reflow-portal-parity.spec.ts`
-// (the no-lab `reflow` project) judges the exemption's EDGES: what it covers, what
-// it does not, and that it goes inert when its reach control is off the screen.
+// why: at EVERY width the opened document is a `ds/Sheet`, which portals to
+// `document.body` — painted, and outside the `<main>` the parity inventory
+// measures (from `md` up it is the wide dialog the V-ui-polish run asked for; a
+// graph the 22rem drawer cropped does not read at any width). The exemption says
+// so (reflow.ts, `thread-visual-document`); the journey pays for it at both widths
+// — the desktop leg measures the dialog's box and its fitted nodes, and the phone
+// leg walks the dialog's own contents — so "same content, different container" is
+// proven here rather than assumed. `reflow-portal-parity.spec.ts` (the no-lab
+// `reflow` project) judges the exemption's EDGES: what it covers, what it does
+// not, and that it goes inert when its reach control is off the screen.
 import { test, expect, apiMutate } from "./fixtures";
 import { EMU_ADMIN_STATE, EMU_BASE_URL } from "./env";
 import { GRAPH_ID, TREE_ID, visualRead, visualsList } from "./fixtures-visuals";
@@ -70,7 +73,7 @@ async function expectNoSidewaysScroll(page: import("@playwright/test").Page): Pr
 }
 
 test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
-  test("draws both lenses, switches revision, and opens as a dialog on phone", async ({
+  test("draws both lenses, switches revision, and opens as a dialog at every width", async ({
     page,
     request,
     emu,
@@ -146,16 +149,55 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     await expectNoSidewaysScroll(page);
     await emu.screen("chats", "thread");
 
-    // ---- the graph: dagre has laid it out, and the proposal is dashed
+    // ---- the graph: dagre has laid it out, and the proposal is dashed.
+    // At 1280 the opened document is the wide dialog: `min(1100px, 92vw)` ×
+    // `min(820px, 88vh)` — 1100 × 792 at this viewport. The run this spec
+    // follows up on opened the document inside the rail's own column, where a
+    // five-node graph showed one node and a "fit" reading 84% of a cropped
+    // frame; sizing is now the dialog's, and the fit is computed against it.
     await page.locator(GRAPH_ROW).click();
+    const boxOf = async (testid: string) =>
+      page.getByTestId(`visual-${GRAPH_ID}-node-${testid}`).boundingBox();
+    const desktopDialog = page.getByTestId("thread-visual-dialog");
+    await expect(desktopDialog).toBeVisible();
+    await expect(desktopDialog).toHaveAttribute("aria-modal", "true");
+    // The covered list steps out of the tab order while the dialog is up — at
+    // this width too, which it did not before.
+    await expect(page.getByTestId("shows-rail")).toHaveJSProperty("inert", true);
+    const dialogBox = await desktopDialog.boundingBox();
+    expect(dialogBox, "the visual dialog renders at 1280").not.toBeNull();
+    expect(Math.round(dialogBox!.width)).toBe(1100);
+    expect(Math.round(dialogBox!.height)).toBe(792);
     const frame = page.getByTestId(`visual-${GRAPH_ID}`);
     await expect(frame).toBeVisible();
     await expect(page.getByTestId(`visual-${GRAPH_ID}-node-login`)).toBeVisible();
     await expect(page.getByTestId(`visual-${GRAPH_ID}-node-token`)).toBeVisible();
+    // "fit" means ALL nodes: every node card sits inside the drawing frame, not
+    // off its edge. (The floor `MIN_READABLE_SCALE` keeps words readable when a
+    // frame is genuinely too small — the dialog is what makes this frame big
+    // enough for the floor never to bite.)
+    const frameBox = await page.getByTestId(`visual-${GRAPH_ID}-graph`).boundingBox();
+    expect(frameBox).not.toBeNull();
+    for (const node of ["login", "token", "refresh"]) {
+      const box = await boxOf(node);
+      expect(box, `node ${node} is drawn`).not.toBeNull();
+      expect(box!.x, `node ${node} sits inside the frame's left edge`).toBeGreaterThanOrEqual(
+        frameBox!.x - 1,
+      );
+      expect(
+        box!.x + box!.width,
+        `node ${node} sits inside the frame's right edge`,
+      ).toBeLessThanOrEqual(frameBox!.x + frameBox!.width + 1);
+      expect(box!.y, `node ${node} sits inside the frame's top edge`).toBeGreaterThanOrEqual(
+        frameBox!.y - 1,
+      );
+      expect(
+        box!.y + box!.height,
+        `node ${node} sits inside the frame's bottom edge`,
+      ).toBeLessThanOrEqual(frameBox!.y + frameBox!.height + 1);
+    }
     // Two nodes in one group sit at different coordinates: the layout ran, the
     // renderer did not stack them.
-    const boxOf = async (testid: string) =>
-      page.getByTestId(`visual-${GRAPH_ID}-node-${testid}`).boundingBox();
     const login = await boxOf("login");
     const token = await boxOf("token");
     expect(login, "the graph frame lays its nodes out").not.toBeNull();
@@ -185,7 +227,9 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     await expectNoSidewaysScroll(page);
     await emu.screen("chats", "thread");
 
-    // ---- the tree: implied folders appear above the files that named them
+    // ---- the tree: implied folders appear above the files that named them.
+    // Opened the same way as the graph — the rail closes the dialog with the
+    // Back button and opens the next document in a new one.
     await page.getByTestId("thread-visual-close").click();
     await page.locator(TREE_ROW).click();
     const tree = page.getByTestId(`visual-${TREE_ID}`);
@@ -202,34 +246,39 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
       "an implied directory says it is implied",
     ).toBeVisible();
     await expectNoSidewaysScroll(page);
-    // Close it: an open document stays open across a resize (and becomes the phone
-    // dialog), so the phone leg starts from the list.
+    // Back to the graph for the phone leg — and the tree document is closed
+    // first, so the leg below starts its own document from the list. The graph
+    // row is the one the desktop dialog was drawn for; the tree keeps only the
+    // words a dialog swap costs nothing to re-read.
     await page.getByTestId("thread-visual-close").click();
+    await page.locator(GRAPH_ROW).click();
 
-    // ---- phone: the document is a dialog, and Escape gives the list back
+    // ---- phone: the same document is the phone sheet, and Escape gives the
+    // list back. An open document stays open across the resize — the dialog
+    // travels with it, re-anchored as the shell's bottom sheet.
     await page.setViewportSize({ width: 390, height: 844 });
     const dialog = page.getByTestId("thread-visual-dialog");
     const sheet = page.getByTestId("chat-details-sheet");
-    await expect(dialog).toHaveCount(0);
-    await expectNoSidewaysScroll(page);
-    // At 390 the details sheet is an overlay, and it is the rail's one place: the
-    // tree document was closed above (an open document stays open across a resize,
-    // and the phone leg starts from the list), and the graph row is reached through
-    // the sheet. Unconditional, because a phone that cannot reach its Shows rail has
-    // lost the feature — and a conditional here is how that passes.
-    const phoneRow = page.locator(GRAPH_ROW);
-    await expect(sheet).toBeVisible();
-    await expect(phoneRow).toBeVisible();
-    await phoneRow.click();
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveAttribute("aria-modal", "true");
-    // The exemption this screen carries in `REFLOW_ALLOWLIST` (see reflow.ts) states
-    // WHY the 390 parity inventory cannot see the opened document at all: below `md`
-    // it paints inside the shell's `ds/Sheet`, which portals to `document.body` and
-    // so stands outside the `<main>` the inventory reads. The journey pays for that
-    // entry instead of trusting it — the same panel, the same controls and the same
-    // drawn graph are inside the dialog at 390. That is content parity, asked of the
-    // one container the checker is blind to.
+    const phoneBox = await dialog.boundingBox();
+    expect(phoneBox).not.toBeNull();
+    // Full width of the 390 frame, no sideways overflow, and shorter than the
+    // frame: the sheet, not the 1100px desktop box.
+    expect(phoneBox!.width).toBeGreaterThanOrEqual(388);
+    expect(phoneBox!.width).toBeLessThanOrEqual(390);
+    expect(phoneBox!.height).toBeLessThan(844);
+    await expectNoSidewaysScroll(page);
+    // At 390 the details sheet is an overlay, and it is the rail's one place;
+    // it stands behind the dialog. (Unconditional, because a phone that cannot
+    // reach its Shows rail has lost the feature.)
+    await expect(sheet).toBeVisible();
+    // The exemption this screen carries in `REFLOW_ALLOWLIST` (see reflow.ts)
+    // states WHY the parity inventory cannot see the opened document at ANY
+    // width: it paints inside the shell's `ds/Sheet`, which portals to
+    // `document.body` and so stands outside the `<main>` the inventory reads.
+    // The journey pays for that entry instead of trusting it — the same panel,
+    // the same controls and the same drawn graph are inside the dialog at 390.
+    // That is content parity, asked of the one container the checker is blind to.
     for (const part of [
       "thread-visual-document",
       "thread-visual-close",
@@ -240,22 +289,21 @@ test.describe("the chat's Shows rail (ADR-0097 § 2, § 4)", () => {
     ]) {
       await expect(dialog.getByTestId(part), `the phone dialog carries ${part}`).toBeVisible();
     }
-    // The covering sheet keeps the page from scrolling under it; the dialog
-    // itself must not push the phone frame sideways.
     await expectNoSidewaysScroll(page);
     await emu.screen("chats", "thread");
-    // `emu.screen` hands the page back at 1280×900, where this document is the
-    // inline panel and no dialog exists: an Escape pressed there would test the
-    // desktop. The phone leg therefore goes back to the phone frame first, and the
-    // dialog has to have come with it — an open document stays open across a
-    // resize, in whichever presentation that width draws.
+    // `emu.screen` hands the page back at 1280×900 with the document still open;
+    // the phone leg presses Escape as the phone keyboard would, so the frame
+    // goes back to 390 first — and the dialog has to have come with it (an open
+    // document stays open across a resize, in whichever sheet that width
+    // draws).
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    // Escape closed the document, not the chat: the sheet stands and the rail is
-    // still on screen inside it.
+    // Escape closed the document, not the chat: the sheet stands, the rail is
+    // still on screen inside it, and it is no longer inert.
     await expect(sheet).toBeVisible();
     await expect(rail).toBeVisible();
+    await expect(rail).toBeEnabled();
   });
 });
