@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -61,20 +62,24 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
+		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrParse), slog.Int("body_bytes", len(body)))
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is empty.")
 		return
 	}
 	// JSON-RPC batching was removed from MCP in 2025-06-18: one message per POST.
 	if trimmed[0] == '[' {
+		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
 		s.writeMCPError(w, nil, mcpErrInvalidRequest, "Batch requests are not supported; send one JSON-RPC message per POST.")
 		return
 	}
 	var msg mcpIn
 	if err := json.Unmarshal(trimmed, &msg); err != nil {
+		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrParse), slog.Int("body_bytes", len(body)))
 		s.writeMCPError(w, nil, mcpErrParse, "Parse error: the body is not valid JSON.")
 		return
 	}
 	if msg.JSONRPC != "2.0" {
+		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
@@ -86,10 +91,28 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if msg.Method == "" {
+		s.logger.Info("visuals mcp refused", slog.String("request_id", RequestIDFrom(r)), slog.Int("error_code", mcpErrInvalidRequest), slog.Int("body_bytes", len(body)))
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: method must be a non-empty string.")
 		return
 	}
 	result, merr := s.visualsMCPDispatch(w, r, &msg)
+	// One line per answered request: the JSON-RPC method, the client's asked
+	// protocol version on initialize, and the error code when there is one.
+	// Never the body, the arguments or the token — this is what an operator
+	// needs to see why an MCP client gave up after the first exchange.
+	attrs := []any{slog.String("method", msg.Method), slog.String("request_id", RequestIDFrom(r)),
+		slog.String("accept", r.Header.Get("Accept")), slog.String("user_agent", r.Header.Get("User-Agent"))}
+	if msg.Method == "initialize" {
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(msg.Params, &p)
+		attrs = append(attrs, slog.String("client_protocol", p.ProtocolVersion))
+	}
+	if merr != nil {
+		attrs = append(attrs, slog.Int("error_code", merr.Code))
+	}
+	s.logger.Info("visuals mcp", attrs...)
 	if merr != nil {
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return
