@@ -67,6 +67,22 @@ func visMCPTool(t *testing.T, res map[string]any) (text string, isErr bool) {
 	return text, isErr
 }
 
+// visMCPProblem decodes a tool error into the REST problem it carries. The
+// isError assertion is part of the helper: a successful tool result is not a
+// substitute for the route's refusal.
+func visMCPProblem(t *testing.T, rec *httptest.ResponseRecorder) Problem {
+	t.Helper()
+	text, isErr := visMCPTool(t, visMCPResult(t, rec))
+	if !isErr {
+		t.Fatalf("tool result isError = false, want an error; text = %q", text)
+	}
+	var problem Problem
+	if err := json.Unmarshal([]byte(text), &problem); err != nil {
+		t.Fatalf("tool error text = %q, want problem JSON: %v", text, err)
+	}
+	return problem
+}
+
 func TestVisualsMCPInitialize(t *testing.T) {
 	fx := newVisMCPFixture(t)
 
@@ -282,6 +298,57 @@ func TestVisualsMCPRevise(t *testing.T) {
 	}
 }
 
+func TestVisualsMCPShowScopeBoundary(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		projectID      string
+		conversationID string
+		wantStatus     int
+	}{
+		{name: "another project", projectID: visProjB, conversationID: visConvForeign, wantStatus: http.StatusNotFound},
+		{name: "another conversation in the same project", projectID: visProjA, conversationID: visConvOther, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newVisMCPFixture(t)
+			fx.store.docs[visDocB].head.ProjectID = tt.projectID
+			fx.store.docs[visDocB].head.ConversationID = tt.conversationID
+
+			rec := visMCPDo(t, fx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"visuals_show","arguments":{"visual_id":"`+visDocB+`"}}}`, visTokenOK)
+			problem := visMCPProblem(t, rec)
+			if problem.Status != tt.wantStatus {
+				t.Errorf("visuals_show visDocB problem status = %d, want %d; text = %+v", problem.Status, tt.wantStatus, problem)
+			}
+		})
+	}
+}
+
+func TestVisualsMCPReviseScopeBoundary(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		projectID      string
+		conversationID string
+		wantStatus     int
+	}{
+		{name: "another project", projectID: visProjB, conversationID: visConvForeign, wantStatus: http.StatusNotFound},
+		{name: "another conversation in the same project", projectID: visProjA, conversationID: visConvOther, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fx := newVisMCPFixture(t)
+			fx.store.docs[visDocB].head.ProjectID = tt.projectID
+			fx.store.docs[visDocB].head.ConversationID = tt.conversationID
+
+			rec := visMCPDo(t, fx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"visuals_revise","arguments":{"visual_id":"`+visDocB+`","base_revision":1,"body":`+string(visTreeBody("not mine"))+`}}}`, visTokenOK)
+			problem := visMCPProblem(t, rec)
+			if problem.Status != tt.wantStatus {
+				t.Errorf("visuals_revise visDocB problem status = %d, want %d; text = %+v", problem.Status, tt.wantStatus, problem)
+			}
+			if head := fx.store.docs[visDocB].head.HeadRevision; head != 1 {
+				t.Errorf("refused revise changed visDocB head to %d, want 1", head)
+			}
+		})
+	}
+}
+
 func TestVisualsMCPList(t *testing.T) {
 	fx := newVisMCPFixture(t)
 	rec := visMCPDo(t, fx, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"visuals_list","arguments":{}}}`, visTokenOK)
@@ -331,6 +398,16 @@ func TestVisualsMCPShow(t *testing.T) {
 	text, isErr = visMCPTool(t, res)
 	if !isErr || !strings.Contains(text, "No such visual document.") {
 		t.Errorf("unknown id: isError = %v, text = %q", isErr, text)
+	}
+
+	// Zero and negative revisions are forwarded to the REST route, which refuses
+	// them with its own 422 rather than silently reading the head.
+	for _, tc := range []struct{ id, revision string }{{"5", "0"}, {"6", "-2"}} {
+		rec = visMCPDo(t, fx, `{"jsonrpc":"2.0","id":`+tc.id+`,"method":"tools/call","params":{"name":"visuals_show","arguments":{"visual_id":"`+visDocA+`","revision":`+tc.revision+`}}}`, visTokenOK)
+		problem := visMCPProblem(t, rec)
+		if problem.Status != http.StatusUnprocessableEntity || !strings.Contains(problem.Type, "invalid_revision") {
+			t.Errorf("revision %s: problem = %+v, want the REST invalid_revision 422", tc.revision, problem)
+		}
 	}
 
 	// A revision that is not a number is refused before any route is reached: the
@@ -390,6 +467,20 @@ func TestVisualsMCPProtocol(t *testing.T) {
 	rec = visMCPDo(t, fx, `{"jsonrpc":"2.0","id":3,"method":"ping"}`, visTokenOK)
 	if res := visMCPResult(t, rec); res == nil || len(res) != 0 {
 		t.Errorf("ping result = %v, want {}", res)
+	}
+
+	// A request with an id but no method is invalid, not a notification.
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":4}`,
+		`{"jsonrpc":"2.0","id":5,"method":""}`,
+	} {
+		rec = visMCPDo(t, fx, body, visTokenOK)
+		var missing struct {
+			Error *mcpError `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &missing); err != nil || missing.Error == nil || missing.Error.Code != mcpErrInvalidRequest {
+			t.Errorf("missing method = %s, want -32600 error", rec.Body.String())
+		}
 	}
 
 	// Unknown method: -32601. Batch: -32600. Unknown tool: -32602.

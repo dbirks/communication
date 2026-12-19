@@ -65,6 +65,8 @@ type mcpIn struct {
 	ID      json.RawMessage `json:"id"` // absent => notification
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params"`
+	Result  json.RawMessage `json:"result"`
+	Error   json.RawMessage `json:"error"`
 }
 
 type mcpError struct {
@@ -108,9 +110,15 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
-	// Notifications and client responses carry no method: accept, 202, no body.
-	if msg.ID == nil || msg.Method == "" {
+	// Notifications carry no id. Client responses carry an id and a result or
+	// error but no method; accept both. Any other request with an id but no
+	// method is invalid, rather than being mistaken for a notification.
+	if msg.ID == nil || (msg.Method == "" && (msg.Result != nil || msg.Error != nil)) {
 		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if msg.Method == "" {
+		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: method must be a non-empty string.")
 		return
 	}
 	result, merr := s.mcpDispatch(w, r, &msg)

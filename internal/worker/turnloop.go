@@ -1175,7 +1175,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		}
 		orchFiles, orchToken = files, token
 		if l.orch.MCP {
-			if u, err := orchestratorURLParts(l.orch.URL); err == nil {
+			if u, err := orchestratorURLParts(l.orch.URL); err != nil {
+				l.log.Warn("orchestrator MCP URL is invalid; omitting the MCP server", slog.String("error", err.Error()))
+			} else {
 				req.MCPServers = []domain.MCPServer{{
 					Name:    "communication",
 					URL:     u.url + OrchestratorMCPPath,
@@ -1194,7 +1196,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 	// launch env names — and stays current across a reused session's turns, which
 	// the fixed header cannot be.
 	if vis != nil && visToken != "" {
-		if u, _, err := VisualsURLParts(l.visuals.URL); err == nil {
+		if u, _, err := VisualsURLParts(l.visuals.URL); err != nil {
+			l.log.Warn("visuals MCP URL is invalid; omitting the MCP server", slog.String("error", err.Error()))
+		} else {
 			req.MCPServers = append(req.MCPServers, domain.MCPServer{
 				Name:    VisualsMCPName,
 				URL:     u + VisualsMCPPath,

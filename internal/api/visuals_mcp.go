@@ -78,9 +78,15 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
-	// Notifications and client responses carry no method: accept, 202, no body.
-	if msg.ID == nil || msg.Method == "" {
+	// Notifications carry no id. Client responses carry an id and a result or
+	// error but no method; accept both. Any other request with an id but no
+	// method is invalid, rather than being mistaken for a notification.
+	if msg.ID == nil || (msg.Method == "" && (msg.Result != nil || msg.Error != nil)) {
 		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if msg.Method == "" {
+		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: method must be a non-empty string.")
 		return
 	}
 	result, merr := s.visualsMCPDispatch(w, r, &msg)
@@ -311,7 +317,9 @@ func (s *Server) runVisualsMCPTool(r *http.Request, name string, args map[string
 			return "", false, &mcpError{Code: mcpErrInvalidParams, Message: err.Error()}
 		}
 		method, path = http.MethodGet, VisualsRoutePrefix+"/"+url.PathEscape(id)
-		if revision > 0 {
+		if _, present := args["revision"]; present {
+			// Forward every supplied integer, including zero and negative values:
+			// the REST route owns the 422 for revisions below 1.
 			path += "?revision=" + strconv.FormatInt(revision, 10)
 		}
 	default:

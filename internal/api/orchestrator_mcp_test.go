@@ -229,6 +229,20 @@ func TestOrchestratorMCPProtocolErrors(t *testing.T) {
 		t.Fatalf("unknown method = %s, want -32601", rec.Body.String())
 	}
 
+	// A request with an id but no method is invalid, not a notification.
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":2}`,
+		`{"jsonrpc":"2.0","id":3,"method":""}`,
+	} {
+		rec = mcpDo(t, s, body)
+		var missing struct {
+			Error *mcpError `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &missing); err != nil || missing.Error == nil || missing.Error.Code != mcpErrInvalidRequest {
+			t.Errorf("missing method = %s, want -32600 error", rec.Body.String())
+		}
+	}
+
 	// Batch: rejected with a JSON-RPC error.
 	rec = mcpDo(t, s, `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]`)
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Error == nil || out.Error.Code != mcpErrInvalidRequest {
