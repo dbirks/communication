@@ -20,9 +20,9 @@
  * more start on the chip's "No repository" row, and picking a row sends its
  * name.
  *
- * The agent chip starts on `pickDefaultAgent` (ADR-0086): this person's stored
- * choice for the project, else the project's own default agent, else the first
- * profile.
+ * The agent chip starts on `useDefaultAgent` (ADR-0086): this person's stored
+ * choice for the project, else the local deployment's first runnable profile,
+ * else the project's own default agent, else the first profile.
  *
  * With no projects at all the box is disabled and the footer says so with a
  * link to Manage → Projects.
@@ -37,7 +37,7 @@ import {
   useRepositories,
 } from "../../api/queries";
 import { AgentPicker } from "../shell/AgentPicker";
-import { pickDefaultAgent, rememberAgentChoice, storedAgentChoice } from "../../lib/defaultAgent";
+import { rememberAgentChoice, storedAgentChoice, useDefaultAgent } from "../../lib/defaultAgent";
 import { Menu } from "../ds/Menu";
 import { PromptBox, PromptChip } from "../ds/PromptBox";
 import { FormError } from "../Feedback";
@@ -101,15 +101,14 @@ export function HomePrompt({ projectId, placeholder, extraChips }: HomePromptPro
   const profilesQuery = useAgentProfiles();
   const profiles = profilesQuery.data?.items ?? [];
   const preferredAgent = agentPicks[selectedId] ?? storedAgentChoice(selectedId);
-  // ADR-0086's one order: the choice stored for this project, else the project's
-  // default profile while it is still offered, else the first profile.
-  const profileId = selectedId
-    ? pickDefaultAgent({
-        stored: preferredAgent,
-        projectDefault: selected?.default_agent_profile_id,
-        profiles,
-      })
-    : null;
+  // ADR-0086's stored pick still wins. The shared resolver also applies the
+  // local deployment's readiness order once its catalog has answered; with no
+  // selected project there are no profiles to offer.
+  const profileId = useDefaultAgent({
+    stored: preferredAgent,
+    projectDefault: selected?.default_agent_profile_id,
+    profiles: selectedId ? profiles : [],
+  });
   const pickAgent = (id: string) => {
     setAgentPicks((picks) => ({ ...picks, [selectedId]: id }));
     rememberAgentChoice(selectedId, id);

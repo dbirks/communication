@@ -2,21 +2,27 @@
  * The ADR-0086 rules that are not a screen: which profile the agent chip starts
  * on, and which profile a step the editor just added starts on.
  */
-import { describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   pickDefaultAgent,
   stepNamesProfile,
   storedAgentChoice,
+  useDefaultAgent,
   withProjectDefaultAgent,
 } from "./defaultAgent";
 import { addNode } from "./pipeline/graphDoc";
 import type { AgentProfile } from "../api/types";
+import type { components } from "../api/schema";
+import { mockFetch, requestsTo } from "../test/fakes";
 
-function profile(id: string): AgentProfile {
+function profile(id: string, launcherId = "claude"): AgentProfile {
   return {
     id,
     name: id,
-    launcher_id: "claude",
+    launcher_id: launcherId,
     permission_mode: "ask",
     created_at: "2026-11-20T10:00:00Z",
     version: 1,
@@ -24,7 +30,28 @@ function profile(id: string): AgentProfile {
 }
 
 const claude = profile("p-claude");
-const codex = profile("p-codex");
+const codex = profile("p-codex", "codex");
+const pi = profile("p-pi", "pi");
+
+type LocalAgent = components["schemas"]["LocalAgent"];
+
+function localAgent(id: LocalAgent["id"], state: LocalAgent["state"]): LocalAgent {
+  return {
+    id,
+    name: id,
+    state,
+    version: null,
+    signed_in: null,
+    harness_path: null,
+    adapter_path: null,
+    hint: null,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("pickDefaultAgent", () => {
   it("the stored choice wins while the profile is still offered", () => {
@@ -61,10 +88,126 @@ describe("pickDefaultAgent", () => {
     expect(pickDefaultAgent({ stored: "x", projectDefault: "y", profiles: [] })).toBeNull();
   });
 
+  it("in local mode prefers an acp_ok profile over an installed or missing one", () => {
+    const catalog = [
+      localAgent("claude", "not_installed"),
+      localAgent("codex", "found"),
+      localAgent("pi", "acp_ok"),
+    ];
+    expect(
+      pickDefaultAgent({
+        stored: null,
+        projectDefault: claude.id,
+        profiles: [claude, codex, pi],
+        local: true,
+        localAgents: catalog,
+      }),
+    ).toBe(pi.id);
+  });
+
+  it("in local mode prefers an installed profile to a not_installed one", () => {
+    const catalog = [
+      localAgent("claude", "not_installed"),
+      localAgent("codex", "found"),
+      localAgent("pi", "not_installed"),
+    ];
+    expect(
+      pickDefaultAgent({
+        stored: null,
+        projectDefault: claude.id,
+        profiles: [claude, codex, pi],
+        local: true,
+        localAgents: catalog,
+      }),
+    ).toBe(codex.id);
+  });
+
+  it("uses the first profile only when every local agent is not_installed", () => {
+    const catalog = [
+      localAgent("claude", "not_installed"),
+      localAgent("codex", "not_installed"),
+      localAgent("pi", "not_installed"),
+    ];
+    expect(
+      pickDefaultAgent({
+        stored: null,
+        projectDefault: codex.id,
+        profiles: [claude, codex, pi],
+        local: true,
+        localAgents: catalog,
+      }),
+    ).toBe(claude.id);
+  });
+
+  it("a stored pick still wins over local readiness", () => {
+    expect(
+      pickDefaultAgent({
+        stored: codex.id,
+        projectDefault: claude.id,
+        profiles: [claude, codex, pi],
+        local: true,
+        localAgents: [
+          localAgent("claude", "not_installed"),
+          localAgent("codex", "not_installed"),
+          localAgent("pi", "acp_ok"),
+        ],
+      }),
+    ).toBe(codex.id);
+  });
+
+  it("keeps the project default outside local mode", () => {
+    expect(
+      pickDefaultAgent({
+        stored: null,
+        projectDefault: codex.id,
+        profiles: [claude, codex, pi],
+        local: false,
+        localAgents: [localAgent("pi", "acp_ok")],
+      }),
+    ).toBe(codex.id);
+  });
+
   it("storage that is unavailable reads as 'never chosen here'", () => {
     // jsdom has localStorage; the helper's job is only to never throw.
     expect(storedAgentChoice("")).toBeNull();
     expect(storedAgentChoice("absent-project")).toBeNull();
+  });
+});
+
+describe("useDefaultAgent", () => {
+  it("reads the local catalog and selects the ready profile", async () => {
+    const { requests } = mockFetch([
+      { path: "/auth/providers", body: { providers: [], local: true } },
+      {
+        path: "/api/v1/local/agents",
+        body: {
+          agents: [
+            localAgent("claude", "not_installed"),
+            localAgent("codex", "found"),
+            localAgent("pi", "acp_ok"),
+          ],
+          checked_at: "2026-12-13T12:00:00Z",
+        },
+      },
+    ]);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const { result } = renderHook(
+      () =>
+        useDefaultAgent({
+          stored: null,
+          projectDefault: claude.id,
+          profiles: [claude, codex, pi],
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current).toBe(pi.id));
+    expect(requestsTo(requests, "/auth/providers")).toHaveLength(1);
+    expect(requestsTo(requests, "/api/v1/local/agents")).toHaveLength(1);
   });
 });
 

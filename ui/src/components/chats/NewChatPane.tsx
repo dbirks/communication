@@ -12,10 +12,11 @@
  * and AgentPicker. Creates the conversation with its first prompt and
  * navigates to the new thread.
  *
- * The agent chip starts on `pickDefaultAgent` (ADR-0086) — the choice stored
- * for this project, else the project's default agent, else the first profile —
- * and a profile picked here is stored the same way the Home box stores it, so
- * the two boxes remember one choice instead of two.
+ * The agent chip starts on `useDefaultAgent` (ADR-0086) — the choice stored
+ * for this project, else the local deployment's first runnable profile, else
+ * the project's default agent, else the first profile — and a profile picked
+ * here is stored the same way the Home box stores it, so the two boxes remember
+ * one choice instead of two.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -42,7 +43,7 @@ import { FormError } from "../Feedback";
 import { Menu, type MenuEntry } from "../ds/Menu";
 import { PromptBox, PromptChip } from "../ds/PromptBox";
 import { AgentPicker } from "../shell/AgentPicker";
-import { pickDefaultAgent, rememberAgentChoice, storedAgentChoice } from "../../lib/defaultAgent";
+import { rememberAgentChoice, storedAgentChoice, useDefaultAgent } from "../../lib/defaultAgent";
 import { useThreadList } from "../threads/ThreadListPane";
 import { legacyRunThreadTitle } from "../threads/runThreadTitle";
 import { chatRowStatus } from "./ChatList";
@@ -109,19 +110,18 @@ export function NewChatPane({ scope, showBack = false }: NewChatPaneProps) {
 
   const repositories = useRepositories(activeProjectId);
   const profileItems = profiles.data?.items ?? [];
-  // ADR-0086's one preselect order, shared with the Home prompt box: an
-  // explicit pick in this pane wins, then the choice stored for this project,
-  // then the project's own default agent while it is still offered, then the
-  // first profile. Computed ABOVE the repository list because the two are one
-  // decision (see `foldersRunnable`): a folder row is offered only under an
-  // agent that could run a turn in it.
-  const effectiveProfileId =
-    selectedProfileId ??
-    pickDefaultAgent({
-      stored: storedAgentChoice(activeProjectId),
-      projectDefault: activeProject?.default_agent_profile_id,
-      profiles: profileItems,
-    });
+  // ADR-0086's preselect order, shared with the Home prompt box: an explicit
+  // pick in this pane wins, then the choice stored for this project, then the
+  // local deployment's first runnable profile (or, outside local mode, the
+  // project's default), then the first profile. Computed ABOVE the repository
+  // list because the two are one decision (see `foldersRunnable`): a folder row
+  // is offered only under an agent that could run a turn in it.
+  const defaultProfileId = useDefaultAgent({
+    stored: storedAgentChoice(activeProjectId),
+    projectDefault: activeProject?.default_agent_profile_id,
+    profiles: profileItems,
+  });
+  const effectiveProfileId = selectedProfileId ?? defaultProfileId;
 
   // ADR-0096 § 3 (L2-B4b): a folder of this machine is chatted IN place, so the
   // picker offers it — on the one deployment that can run such a turn, under the

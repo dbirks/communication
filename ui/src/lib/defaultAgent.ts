@@ -7,22 +7,32 @@
  *
  * 1. the choice this person last made in this project — it is theirs, and a
  *    project default never overwrites a pick they already made;
- * 2. else the project's default profile, but only while that profile is still
- *    offered: a profile deleted server-side clears the project's own row, and a
- *    profile that simply is not in this list anymore cannot be chosen either;
- * 3. else the first profile of the list.
+ * 2. on `communication local`, once its catalog has loaded, the first profile
+ *    by agent readiness: `acp_ok`, then an installed agent, with
+ *    `not_installed` last;
+ * 3. otherwise the project's default profile, but only while that profile is
+ *    still offered: a profile deleted server-side clears the project's own row,
+ *    and a profile that simply is not in this list anymore cannot be chosen;
+ * 4. else the first profile of the list.
  *
  * Null only when there is no profile to pick at all — nothing is invented.
  */
+import { useQuery } from "@tanstack/react-query";
 import { isMap, isSeq, parseDocument, type Document, type YAMLMap } from "yaml";
 import { updateConfig, type OpResult } from "./pipeline/graphDoc";
+import { apiFetch } from "../api/client";
+import type { components } from "../api/schema";
 import type { AgentProfile } from "../api/types";
+import { localAgentsKey, useIsLocalProfile } from "../components/local/AgentsCard";
 
 /** The profile's id when the list really carries it, else null. */
 function offered(profiles: AgentProfile[], id: string | null | undefined): string | null {
   if (!id) return null;
   return profiles.some((profile) => profile.id === id) ? id : null;
 }
+
+type LocalAgent = components["schemas"]["LocalAgent"];
+type LocalAgentList = components["schemas"]["LocalAgentList"];
 
 export interface DefaultAgentChoice {
   /** The stored pick for this project (localStorage), or null. */
@@ -31,15 +41,68 @@ export interface DefaultAgentChoice {
   projectDefault: string | null | undefined;
   /** The profiles the chip may offer. */
   profiles: AgentProfile[];
+  /** Whether this replica is `communication local`. */
+  local?: boolean;
+  /** The same local-agent catalog the Agents card reads. Undefined means not loaded yet. */
+  localAgents?: LocalAgent[];
 }
 
-/** The id the agent chip starts on, per the order above. */
+/** A profile's position in the local-mode preference order. Unknown launchers
+ * are not called installed: they stay ahead of a proven `not_installed` row,
+ * but behind an agent discovery actually found on this machine. */
+function localProfileRank(profile: AgentProfile, agents: Map<string, LocalAgent>): number {
+  const agent = agents.get(profile.launcher_id);
+  if (!agent) return 2;
+  if (agent.state === "acp_ok") return 0;
+  if (agent.state === "not_installed") return 3;
+  if (agent.state === "acp_unknown") return 2;
+  // `found` and `acp_failed` both prove that the harness/adapter is on disk;
+  // neither is ready, but both are preferable to a missing installation.
+  return 1;
+}
+
+/** The id the agent chip starts on, per the order above. A stored pick always
+ * wins. In local mode, with the catalog loaded, the project default is not a
+ * promise that the agent can start here: choose the first profile by readiness
+ * instead, preserving profile-list order within each readiness tier. */
 export function pickDefaultAgent({
   stored,
   projectDefault,
   profiles,
+  local = false,
+  localAgents,
 }: DefaultAgentChoice): string | null {
-  return offered(profiles, stored) ?? offered(profiles, projectDefault) ?? profiles[0]?.id ?? null;
+  const storedChoice = offered(profiles, stored);
+  if (storedChoice) return storedChoice;
+
+  if (local && localAgents !== undefined) {
+    const agents = new Map(localAgents.map((agent) => [agent.id, agent]));
+    const first = profiles
+      .map((profile, index) => ({ profile, index, rank: localProfileRank(profile, agents) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)[0];
+    if (first) return first.profile.id;
+  }
+
+  return offered(profiles, projectDefault) ?? profiles[0]?.id ?? null;
+}
+
+/** Resolve the composer's default from the deployment and the local catalog.
+ * The query deliberately uses the Agents card's key and endpoint (the same
+ * read as `useLocalAgents`). It is disabled until the providers read says local
+ * mode: a team replica does not mount `/api/v1/local/agents`, and must retain
+ * the project-default behaviour without making a doomed request. */
+export function useDefaultAgent(choice: DefaultAgentChoice): string | null {
+  const local = useIsLocalProfile();
+  const agents = useQuery<LocalAgentList>({
+    queryKey: localAgentsKey(0),
+    queryFn: () => apiFetch<LocalAgentList>("/api/v1/local/agents"),
+    enabled: local,
+  });
+  return pickDefaultAgent({
+    ...choice,
+    local,
+    localAgents: agents.data?.agents,
+  });
 }
 
 /** The localStorage key carrying this person's agent pick for one project —
