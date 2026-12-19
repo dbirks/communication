@@ -266,9 +266,19 @@ func (s *VisualsTokenStore) RevokeForTurn(ctx context.Context, turnID string) (i
 	return s.revokeBy(ctx, "turn_id", turnID, "turn")
 }
 
-// RevokeForConversation ends every live token of one conversation: the closes and
-// archives of a chat take their tokens with them. See RevokeForTurn for the
-// invariants (count, idempotence, database clock).
+// RevokeForTurnTx is RevokeForTurn inside the caller's transaction. The
+// reconciler uses it with the turn's interrupt or lost-worker write so the
+// credential's revocation commits or rolls back with the state change that
+// ended its authority.
+func RevokeForTurnTx(ctx context.Context, q prjQuerier, turnID string) (int64, error) {
+	return revokeVisualsTokensBy(ctx, q, "turn_id", turnID, "turn")
+}
+
+// RevokeForConversation ends every live token of one conversation. A chat
+// close/archive write must call it in that write's transaction when archiving
+// is implemented; Resolve independently refuses tokens of archived
+// conversations in the meantime. See RevokeForTurn for the invariants (count,
+// idempotence, database clock).
 func (s *VisualsTokenStore) RevokeForConversation(ctx context.Context, conversationID string) (int64, error) {
 	return s.revokeBy(ctx, "conversation_id", conversationID, "conversation")
 }

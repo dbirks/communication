@@ -374,6 +374,12 @@ func (r *Reconciler) interruptExpiredTurns(ctx context.Context, conn *pgx.Conn) 
 				// that proves.
 				return false, nil
 			}
+			// ADR-0097: the turn's credential ends with the turn. Keep the
+			// revoke in this transaction so an interrupted turn cannot leave a
+			// live token row behind (and a rollback restores both writes).
+			if _, err := RevokeForTurnTx(ctx, tx, e.turnID); err != nil {
+				return false, fmt.Errorf("postgres: revoke visuals tokens of interrupted turn: %w", err)
+			}
 			if _, err := AppendEvent(ctx, tx, events.New{
 				Type:           events.TypeConversationTurnInterrupted,
 				OrganizationID: e.orgID,
@@ -427,11 +433,15 @@ func (r *Reconciler) interruptExpiredTurns(ctx context.Context, conn *pgx.Conn) 
 // WorkerRegistry.ListWorkersWithLiveness restated as a predicate.
 const rcnStaleBindingsSQL = `
 	SELECT b.id, b.conversation_id, b.worker_id, COALESCE(b.acp_session_id, ''),
-	       c.project_id, p.organization_id
+	       c.project_id, p.organization_id, COALESCE(t.id::text, '')
 	FROM acp_session_bindings b
 	JOIN workers w ON w.id = b.worker_id
 	JOIN conversations c ON c.id = b.conversation_id
 	JOIN projects p ON p.id = c.project_id
+	LEFT JOIN conversation_turns t
+	  ON t.conversation_id = b.conversation_id
+	 AND t.worker_id = b.worker_id
+	 AND t.status IN ('leased', 'running')
 	WHERE b.status = 'connected'
 	  AND (w.status = 'offline'
 	       OR w.last_heartbeat_at < now() - make_interval(secs => $1::double precision))
@@ -440,7 +450,7 @@ const rcnStaleBindingsSQL = `
 
 func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn) (int, error) {
 	type stale struct {
-		bindingID, conversationID, workerID, sessionID, projectID, orgID string
+		bindingID, conversationID, workerID, sessionID, projectID, orgID, turnID string
 	}
 	window := r.cfg.WorkerHeartbeat * rcnWorkerLivenessIntervals
 	rows, err := conn.Query(ctx, rcnStaleBindingsSQL, window.Seconds(), r.cfg.Batch)
@@ -451,7 +461,7 @@ func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn
 	for rows.Next() {
 		var s stale
 		if err := rows.Scan(&s.bindingID, &s.conversationID, &s.workerID, &s.sessionID,
-			&s.projectID, &s.orgID); err != nil {
+			&s.projectID, &s.orgID, &s.turnID); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("postgres: read stale binding: %w", err)
 		}
@@ -507,6 +517,16 @@ func (r *Reconciler) disconnectStaleBindings(ctx context.Context, conn *pgx.Conn
 				UPDATE orchestrator_tokens SET revoked_at = now()
 				WHERE binding_id = $1::uuid AND revoked_at IS NULL`, s.bindingID); err != nil {
 				return false, fmt.Errorf("postgres: revoke a lost orchestrator session's token: %w", err)
+			}
+			// ADR-0097: a lost worker cannot run its own turn teardown. Revoke
+			// the visuals credential of the turn belonging to this binding in
+			// the same transaction as the disconnect, just as the orchestrator
+			// token is revoked above. The turn may still await its lease expiry;
+			// its credential must not remain live in the meantime.
+			if s.turnID != "" {
+				if _, err := RevokeForTurnTx(ctx, tx, s.turnID); err != nil {
+					return false, fmt.Errorf("postgres: revoke visuals tokens of a lost session's turn: %w", err)
+				}
 			}
 			r.log.InfoContext(ctx, "agent session lost with its worker",
 				slog.String("binding_id", s.bindingID),

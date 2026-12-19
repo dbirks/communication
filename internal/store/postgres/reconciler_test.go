@@ -32,6 +32,7 @@ func TestReconcilerInterruptsExpiredLease(t *testing.T) {
 	turn := f.mustActiveTurn(t, chat.ID)
 	token := f.cnvClaim(t, turn, f.worker, time.Minute)
 	f.cnvRunning(t, turn)
+	visualToken := rcnInsertVisualsToken(t, f, chat.ID, turn)
 	f.cnvAttachBinding(t, chat.ID, f.worker, "acp-session-1", "")
 
 	// Push the deadline into the past the way a dead worker's clock would: the
@@ -95,6 +96,11 @@ func TestReconcilerInterruptsExpiredLease(t *testing.T) {
 	status := f.read(t, `SELECT status FROM conversations WHERE id = $1::uuid`, chat.ID)
 	if status["status"] != "disconnected" {
 		t.Errorf("conversation status = %v, want disconnected", status["status"])
+	}
+	var visualsRevoked bool
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM visuals_tokens WHERE id = $1::uuid`, visualToken).into(t, &visualsRevoked)
+	if !visualsRevoked {
+		t.Error("visuals token is still live after its turn was interrupted")
 	}
 
 	// The actor is the system, because a deadline decided this and not any human
@@ -171,7 +177,11 @@ func TestReconcilerDisconnectsSessionOfDeadWorker(t *testing.T) {
 	f := cnvSetup(t)
 	chat := f.cnvCreate(t, f.alice, "Worker vanished", "hello")
 	ctx := f.ctx()
+	turn := f.mustActiveTurn(t, chat.ID)
+	f.cnvClaim(t, turn, f.worker, time.Hour)
+	f.cnvRunning(t, turn)
 	binding := f.cnvAttachBinding(t, chat.ID, f.worker, "acp-session-2", "")
+	visualToken := rcnInsertVisualsToken(t, f, chat.ID, turn)
 
 	// The worker stopped heartbeating: not offline by request, just silent for
 	// more than three intervals, which is the same liveness rule the worker
@@ -196,6 +206,11 @@ func TestReconcilerDisconnectsSessionOfDeadWorker(t *testing.T) {
 		SELECT status, disconnected_at IS NOT NULL AS cut FROM acp_session_bindings WHERE id = $1::uuid`, binding)
 	if row["status"] != "disconnected" || row["cut"] != true {
 		t.Fatalf("binding = %+v, want disconnected with disconnected_at set", row)
+	}
+	var visualsRevoked bool
+	f.queryRow(t, `SELECT revoked_at IS NOT NULL FROM visuals_tokens WHERE id = $1::uuid`, visualToken).into(t, &visualsRevoked)
+	if !visualsRevoked {
+		t.Error("visuals token is still live after its worker's session was disconnected")
 	}
 
 	var payload events.SessionDisconnectedPayload
@@ -569,6 +584,28 @@ func (f *cnvFixture) countEvents(t *testing.T, conversationID, typ string) int {
 		SELECT count(*) FROM domain_events WHERE conversation_id = $1::uuid AND type = $2`,
 		conversationID, typ).into(t, &n)
 	return n
+}
+
+// rcnInsertVisualsToken plants the database row a worker would have after a
+// successful mint. The reconciler tests are about revocation, not the mint's
+// profile opt-in, so a direct row keeps those tests independent of global
+// profile settings. Its cleanup runs before cnvSetup's turn/conversation cleanup.
+func rcnInsertVisualsToken(t *testing.T, f *cnvFixture, conversationID, turnID string) string {
+	t.Helper()
+	var id string
+	f.queryRow(t, `
+		INSERT INTO visuals_tokens
+		    (id, token_sha256, project_id, conversation_id, turn_id, owner_user_id,
+		     profile_id, expires_at)
+		VALUES (uuidv7(), sha256(uuidv7()::text::bytea), $1::uuid, $2::uuid, $3::uuid,
+		        $4::uuid, $5::uuid, now() + interval '1 hour')
+		RETURNING id::text`, f.project, conversationID, turnID, f.alice, f.profile).into(t, &id)
+	t.Cleanup(func() {
+		if _, err := f.pool.Exec(context.Background(), `DELETE FROM visuals_tokens WHERE id = $1::uuid`, id); err != nil {
+			t.Errorf("cleanup visuals token: %v", err)
+		}
+	})
+	return id
 }
 
 func discardLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
