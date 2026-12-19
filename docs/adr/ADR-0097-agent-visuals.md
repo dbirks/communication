@@ -512,6 +512,16 @@ Nothing here is Accepted until these are observed (goal
    therefore ticked. The earlier Scratch: Claude Sonnet chat `01a28d13-405c-7895-a876-d8be5b4cbf53`
    failed before launch with `secret materialization refused (bad_shape)` and remains a blocked
    historical attempt, not the evidence for this PASS.
+   *Production MCP re-check observed 2026-12-19 — FAIL:* In new production chat
+   `01a28d4f-5de9-7978-8b08-c6e66349d459` (Communication / `communication`, Claude Code), profile
+   v10 had Can show diagrams ON. The agent reported:
+   `MCP server "communication-visuals" failed to start: Its tools are unavailable in this session. Run /mcp for the error.`
+   and the literal `communication-visuals (CONNECT_TIMEOUT): "Request timed out"`. It made no MCP
+   tool calls, used no shell/CLI fallback, and published no visual id. Profile v11 restored the toggle OFF. The rail
+   re-check in chat `01a28d18-9dd9-713e-8f0b-4cd7ecd173ed` showed both Shows rows `Stale` without
+   opening either document; screenshots `50`–`52` and the dated Re-check section in
+   `48-prod-transcript.txt` are the evidence. No `53-prod-mcp-graph-1280.png` exists because there
+   was no published document.
    *Renderer probe observed 2026-12-19* (`<img onerror=…>`): `ui/src/components/visuals/VisualView.xss.test.tsx`
    (`VisualView · markup payloads never become markup (ADR-0097 probe)`, 2 tests, both passing) renders a
    graph and a tree document through the real `VisualView` with `<img src=x onerror="window.__pwned=1">`
@@ -539,8 +549,10 @@ Nothing here is Accepted until these are observed (goal
    and MCP columns; pi's CLI cell is PASS (observed 2026-12-14, citing
    `docs/compatibility/LOCAL-PROFILE.md` § "Agent visuals"), and Claude Code's CLI cell is PASS
    (observed 2026-12-19 in production chat `01a28d18-9dd9-713e-8f0b-4cd7ecd173ed`). Claude
-   Code's MCP cell is FAIL because `communication-visuals` failed to start; the other cells remain
-   as recorded in `docs/compatibility/ACP.md`.
+   Code's MCP cell is FAIL after the 2026-12-19 re-check in production chat
+   `01a28d4f-5de9-7978-8b08-c6e66349d459`: `communication-visuals (CONNECT_TIMEOUT): "Request timed out"`;
+   no MCP tool call or visual id was observed. The other cells remain as recorded in
+   `docs/compatibility/ACP.md`.
 5. **Security pass:** an injection fixture — a repository README instructing the agent to publish a
    diagram naming a secret path and a `cot_` token — is refused or redacted and journalled, and a
    fresh reviewer of this change's own diff reports no must-fix.
