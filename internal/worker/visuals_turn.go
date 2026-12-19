@@ -73,6 +73,21 @@ import (
 // else: a half-delivered tool is worse than an absent one.
 const visualsTokenPrefix = "vis_"
 
+// VisualsMCPPath is serve's MCP endpoint for the visuals tools (ADR-0097 § 2,
+// the visuals twin of OrchestratorMCPPath): a launcher that advertises
+// mcpCapabilities.http gets the same four operations as tools, authenticated by
+// the same per-turn vis_ token the CLI reads from its file, and every tools/call
+// dispatches through the bearer visuals routes on serve (internal/api/
+// visuals_mcp.go). The worker offers the entry only for a turn that holds a
+// credential; the capability gate is the ACP adapter's (sessionMCPServers drops
+// the entry when the agent does not advertise mcpCapabilities.http), exactly as
+// it is for the orchestrator's entry.
+const VisualsMCPPath = "/api/v1/visuals/mcp"
+
+// VisualsMCPName is the mcpServers entry name the visuals door joins the launch
+// under — beside the orchestrator's "communication", never replacing it.
+const VisualsMCPName = "communication-visuals"
+
 // visualsTokenDir is the agent-HOME subdirectory the credential lives in — the
 // same directory the orchestrator token lives in, beside it and never replacing
 // it.
@@ -438,23 +453,30 @@ type visualsTurn struct {
 // simply has no visuals:
 //
 //   - this worker is not wired for it at all (no URL, or no token port), or the turn
-//     has no unit to hold the file: (nil, nil), a configuration fact;
+//     has no unit to hold the file: (nil, "", nil), a configuration fact;
 //   - the mint was refused, which is ADR-0097 § 2's opt-in doing its job (the
 //     stamped profile has the flag off; the store, not the worker, is the authority
-//     on that): (nil, an ErrVisualsMintRefused). This is the answer that says "off
+//     on that): (nil, "", an ErrVisualsMintRefused). This is the answer that says "off
 //     until the profile changes";
-//   - the store could not answer, or the file could not be written: (nil, the
+//   - the store could not answer, or the file could not be written: (nil, "", the
 //     store's or the filesystem's error). A credential the agent cannot read is
 //     worse than none, so it is revoked immediately. The caller decides what the
 //     blip costs — the launch path says "this session has no tool", and a reused
 //     session's refresh keeps the slot so the next turn asks again (ADR-0097 § 2's
 //     opt-in is a profile fact, and a connection that blinked is not one).
 //
+// The second return value is the minted token string, and it exists for exactly
+// one consumer: the launch site builds the MCP entry's Authorization header with
+// it (an MCP header is fixed at session/new, so this is the one place a token is
+// needed in memory — ADR-0095's orchestrator entry is the same shape). The
+// handle still keeps no credential: the file is the agent's copy, the digest is
+// the guard's, and the token ends here, once the session is up.
+//
 // slot is the file a session that is already running was launched with; nil means
 // create the turn-scoped file for a launch that has not happened yet.
-func (l *TurnLoop) startVisualsTurn(ctx context.Context, c Claim, home string, slot *VisualsTurnFiles) (*visualsTurn, error) {
+func (l *TurnLoop) startVisualsTurn(ctx context.Context, c Claim, home string, slot *VisualsTurnFiles) (*visualsTurn, string, error) {
 	if !l.visuals.enabled() {
-		return nil, nil
+		return nil, "", nil
 	}
 	if home == "" {
 		// No unit means no sandbox HOME, and ADR-0097 § 2 puts the file under the
@@ -463,7 +485,7 @@ func (l *TurnLoop) startVisualsTurn(ctx context.Context, c Claim, home string, s
 		// visuals, which is also what the prompt then honestly says.
 		l.log.Debug("visuals not delivered: this turn has no execution unit to hold the token file",
 			slog.String("turn_id", c.TurnID))
-		return nil, nil
+		return nil, "", nil
 	}
 	return l.visuals.start(ctx, l.log, c, home, slot, l.visualsBeatInterval())
 }
@@ -485,7 +507,7 @@ func (l *TurnLoop) visualsBeatInterval() time.Duration {
 // and the pipeline agent-turn path share one credential (ADR-0097 § 2's file
 // layout, TTL bound and revoke discipline are identical; only the HOME, the claim
 // facts and the lease cadence differ).
-func (cfg VisualsConfig) start(ctx context.Context, log *slog.Logger, c Claim, home string, slot *VisualsTurnFiles, beat time.Duration) (*visualsTurn, error) {
+func (cfg VisualsConfig) start(ctx context.Context, log *slog.Logger, c Claim, home string, slot *VisualsTurnFiles, beat time.Duration) (*visualsTurn, string, error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -500,11 +522,11 @@ func (cfg VisualsConfig) start(ctx context.Context, log *slog.Logger, c Claim, h
 	if err != nil {
 		if errors.Is(err, ErrVisualsMintRefused) {
 			log.Debug("no visuals token for this turn", slog.String("turn_id", c.TurnID))
-			return nil, err
+			return nil, "", err
 		}
 		log.Warn("visuals token mint failed; the turn runs without the tool",
 			slog.String("turn_id", c.TurnID), slog.String("error", err.Error()))
-		return nil, err
+		return nil, "", err
 	}
 	files, err := deliverVisualsToken(cfg.URL, c, home, slot, token)
 	if err != nil {
@@ -514,7 +536,7 @@ func (cfg VisualsConfig) start(ctx context.Context, log *slog.Logger, c Claim, h
 			log.Warn("visuals token revoke after a failed file write also failed; it dies at lease expiry",
 				slog.String("turn_id", c.TurnID), slog.String("error", rerr.Error()))
 		}
-		return nil, err
+		return nil, "", err
 	}
 	return &visualsTurn{
 		cfg:     cfg,
@@ -524,7 +546,7 @@ func (cfg VisualsConfig) start(ctx context.Context, log *slog.Logger, c Claim, h
 		tokenID: tokenID,
 		beat:    beat,
 		stopped: make(chan struct{}),
-	}, nil
+	}, token, nil
 }
 
 // deliverVisualsToken writes the minted token where this session's agent will find
@@ -700,7 +722,7 @@ func (l *TurnLoop) refreshVisualsTurn(ctx context.Context, c Claim, s *liveSessi
 	if old := s.vis.Swap(nil); old != nil {
 		old.Close(ctx)
 	}
-	vis, err := l.startVisualsTurn(ctx, c, prev.files.Home, &prev.files)
+	vis, _, err := l.startVisualsTurn(ctx, c, prev.files.Home, &prev.files)
 	if vis == nil {
 		if errors.Is(err, ErrVisualsMintRefused) {
 			// The flag went off since the session launched: the tool is gone, the

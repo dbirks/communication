@@ -1822,7 +1822,15 @@ func serveStack(d serveStackDeps) (http.Handler, func(), error) {
 	// therefore fails every write in a secret-bearing conversation closed — ADR-0020
 	// D4's rule, not a gap: the alternative is a diagram that quietly carries an API key
 	// into a row every member of the project reads.
-	api.RegisterVisuals(handler, postgres.APIVisualsDeps(d.Pool, d.M3.Keyring, apiConversations))
+	visualsDeps := postgres.APIVisualsDeps(d.Pool, d.M3.Keyring, apiConversations)
+	api.RegisterVisuals(handler, visualsDeps)
+	// The same four operations as MCP tools (Streamable HTTP, JSON responses) for
+	// launchers that advertise mcpCapabilities.http — the visuals twin of
+	// RegisterOrchestratorMCP above, on the same per-turn vis_ token the CLI uses
+	// (ADR-0097 § 2). Each tools/call dispatches through the bearer visuals routes
+	// themselves, so authorization, validation, redaction and errors are the
+	// routes' own.
+	api.RegisterVisualsMCP(handler, func() api.VisualsTokens { return visualsDeps.Tokens })
 	api.RegisterWorkers(handler, postgres.APIWorkerStore{
 		R:                 &postgres.WorkerRegistry{Pool: d.Pool},
 		HeartbeatInterval: d.WorkerHeartbeat,

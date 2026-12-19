@@ -1648,6 +1648,30 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/visuals/mcp": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Not supported — the MCP endpoint accepts POST only
+     * @description The endpoint never opens an SSE stream (JSON-response mode), so a GET answers `405` with `Allow: POST`.
+     */
+    get: operations["visualsMcpGet"];
+    put?: never;
+    /**
+     * MCP endpoint — the visuals tools as JSON-RPC 2.0
+     * @description ADR-0097 § 2: the same four operations as the routes above, served as an MCP server over the Streamable HTTP transport in JSON-response mode — every request answers `application/json` and no SSE stream is ever opened. Methods: `initialize`, `ping`, `tools/list`, `tools/call`; notifications (no `id`) answer `202` with no body; JSON-RPC protocol errors (parse, invalid request, method not found, invalid params) answer `200` with an `error` member. Batch requests are rejected (the transport removed batching in 2025-06-18). The tools are `visuals_publish`, `visuals_revise`, `visuals_list` and `visuals_show`; each `tools/call` dispatches through the bearer visuals routes themselves with the token forwarded verbatim, so authorization, validation, redaction and errors are exactly the routes' own — a refused call is a tool result with `isError: true` carrying the route's problem+json body. Authentication is the CLI's own per-turn `vis_` token; the worker offers the entry only for a turn that holds one, and only a launcher advertising `mcpCapabilities.http` receives it.
+     */
+    post: operations["visualsMcpPost"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/conversations": {
     parameters: {
       query?: never;
@@ -8440,6 +8464,37 @@ export interface components {
       head_revision: number;
     };
     /**
+     * VisualsMcpRequest
+     * @description One MCP JSON-RPC 2.0 message posted to `/api/v1/visuals/mcp` (Streamable HTTP transport, JSON-response mode — no SSE). Methods: `initialize`, `ping`, `tools/list`, `tools/call`; a message without an `id` is a notification or client response and answers `202`. Batches (a JSON array) are rejected: one message per POST.
+     */
+    VisualsMcpRequest: {
+      /** @enum {string} */
+      jsonrpc: "2.0";
+      /** @description Request id (string or integer); absent on a notification, which is accepted with `202` and no body. */
+      id?: string | number;
+      /** @enum {string} */
+      method?: "initialize" | "ping" | "tools/list" | "tools/call";
+      /** @description Method params. `tools/call`'s params carry the tool name (`visuals_publish`, `visuals_revise`, `visuals_list`, `visuals_show`) and its arguments — `body` for the two writes, `visual_id` and `base_revision`/`revision` for revise and show. */
+      params?: unknown;
+    };
+    /**
+     * VisualsMcpResponse
+     * @description The JSON-RPC response to `POST /api/v1/visuals/mcp`: either a `result` or a protocol-level `error` (JSON-RPC codes -32700 parse, -32600 invalid request, -32601 method not found, -32602 invalid params). A tool call the REST routes refuse (an invalid body, a stale base, a credential in the document) is a `result` with `isError: true` in its content, carrying the route's own problem+json body — never a protocol error.
+     */
+    VisualsMcpResponse: {
+      /** @enum {string} */
+      jsonrpc: "2.0";
+      /** @description The request's id (`null` when the response answers a broken request). */
+      id: string | number | null;
+      /** @description The method's result (`initialize`, `ping`, `tools/list` or a `tools/call` envelope). */
+      result?: unknown;
+      error?: {
+        /** @description JSON-RPC error code (-32700, -32600, -32601, -32602). */
+        code: number;
+        message: string;
+      };
+    };
+    /**
      * Communication durable event envelope
      * @description Envelope for every row of the `domain_events` journal and every `data:` frame of the project SSE stream (communication-spec/09-api-events-data.md, 'Durable event envelope'). Identifiers are Postgres `uuid` values rendered as strings; timestamps are RFC 3339 in UTC. `global_seq` is the monotonic replay cursor used for SSE `Last-Event-ID` / `?after=`. The envelope is stable; the shape of `payload` is defined per event `type` and per `schema_version` by the event type's own schema.
      * @example {
@@ -11728,6 +11783,89 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
+    };
+  };
+  visualsMcpGet: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      401: components["responses"]["VisualsUnauthorized"];
+      /** @description Method not allowed; `Allow: POST`. */
+      405: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "type": "https://communication.dev/errors/method-not-allowed",
+           *       "title": "Method Not Allowed",
+           *       "status": 405,
+           *       "detail": "The MCP endpoint accepts POST only (JSON-response mode; no SSE stream)."
+           *     }
+           */
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      503: components["responses"]["VisualsAuthUnavailable"];
+    };
+  };
+  visualsMcpPost: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["VisualsMcpRequest"];
+      };
+    };
+    responses: {
+      /** @description The JSON-RPC response (a `result` or a protocol `error`). */
+      200: {
+        headers: {
+          "X-Communication-Replica": components["headers"]["XCommunicationReplica"];
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["VisualsMcpResponse"];
+        };
+      };
+      /** @description A notification or client response — accepted, no body. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request body could not be read. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      401: components["responses"]["VisualsUnauthorized"];
+      /** @description The request body is too large. */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      503: components["responses"]["VisualsAuthUnavailable"];
     };
   };
   listConversationsCrossProject: {

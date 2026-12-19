@@ -1237,10 +1237,15 @@ func TestVisualsRoutesAreDocumented(t *testing.T) {
 		t.Fatalf("read openapi document: %v", err)
 	}
 	registered := visRegisteredPatterns(t, "visuals.go")
+	// The MCP endpoint registers through the same HandleVisuals guard, in its
+	// own file: the documented set is the union of both.
+	for key := range visRegisteredPatterns(t, "visuals_mcp.go") {
+		registered[key] = true
+	}
 	documented := visOpenAPIOperations(t, string(raw))
 	m4SetEqual(t, "api/openapi.yaml's visuals operations vs the registered patterns", documented, registered)
-	if len(registered) != 5 {
-		t.Errorf("visuals.go registers %d routes, want the 5 ADR-0097 § 2 mounts: %v",
+	if len(registered) != 7 {
+		t.Errorf("the visuals surface registers %d routes, want the 5 ADR-0097 § 2 mounts plus the MCP endpoint's POST and 405 GET: %v",
 			len(registered), visSortedKeys(registered))
 	}
 }

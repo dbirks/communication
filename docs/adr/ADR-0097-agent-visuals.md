@@ -187,19 +187,20 @@ clobber. A revision over 256 KiB, or one that fails `visuals.Parse`, is refused 
    (`internal/worker/orchestrator_files.go:85`): a path in the environment, never the secret. The
    worker image already carries this binary (`worker/Dockerfile:295`), so this costs no new image
    content. This is the path that works for Pi, and Pi is why it is not optional.
-2. **Not shipped: MCP tools.** The decision was for MCP tools named `publish`, `revise`, `get`,
-   `list` on a visuals MCP endpoint, offered only to a launcher that advertises
-   `mcpCapabilities.http` (`internal/agent/acp/handle.go:315-333`), exactly as the orchestrator's are
-   (`internal/worker/turnloop.go:878-897`), dispatching **through the bearer routes themselves** like
-   ADR-0095's MCP server (`internal/api/orchestrator_mcp.go:32-36,337`) so authorization is exactly
-   the routes' and there is no second rule to keep in sync. **As of this writing the delivery is
-   CLI-only (item 1): no visuals MCP server exists, `internal/api/visuals.go` mounts no MCP handler,
-   and the `mcpCapabilities.http` arm is built for the orchestrator's tools and nothing else.** The
-   extension point stands — the bearer routes it would dispatch through are shipped and unchanged —
-   and an MCP-capable launcher reaches the same four operations today by running the CLI, which its
-   own tool permission already covers. Claiming the endpoint in this ADR while no code serves it was
-   the defect; V3's compatibility matrix (Verification step 6) records the observed row per launcher,
-   and pi's is CLI-only.
+2. **Shipped: MCP tools.** The four operations are also served as MCP tools — `visuals_publish`,
+   `visuals_revise`, `visuals_list` and `visuals_show` — on `POST /api/v1/visuals/mcp`
+   (`internal/api/visuals_mcp.go`), a Streamable HTTP server in JSON-response mode that mirrors
+   ADR-0095's orchestrator endpoint (`internal/api/orchestrator_mcp.go`) exactly: same framing, same
+   JSON-RPC protocol errors, authenticated by the same per-turn `vis_` token the CLI uses, and every
+   `tools/call` dispatches **through the bearer routes themselves** with the token forwarded
+   verbatim, so authorization, validation (`internal/visuals`), the conversation's redaction and the
+   errors are the routes' own and there is no second rule to keep in sync. The worker offers the
+   entry (`communication-visuals`: URL plus the `Authorization` header, `internal/worker/turnloop.go`)
+   only for a turn that holds a credential, and only a launcher that advertises `mcpCapabilities.http`
+   receives it (`internal/agent/acp/handle.go:315-333`); a launcher without the capability keeps the
+   CLI, which its own tool permission already covers. **Delivery is therefore: CLI always; MCP when
+   the agent supports HTTP MCP.** The compatibility matrix (Verification item 4) still records the
+   observed row per launcher, and pi's remains CLI-only — pi takes no MCP servers at all.
 
 **Credential — a new token kind, not a reuse.** A *visuals token* mirrors the orchestrator token's
 mechanics and narrows the authority:
@@ -214,12 +215,16 @@ mechanics and narrows the authority:
   `lease_expires_at`, and the worker extends it with each successful lease renewal. A turn whose
   lease dies takes its token with it, which is the whole point of the bound.
   *The MCP caveat is real and is inherited, not invented:* an MCP `Authorization` header is fixed
-  at `session/new`, so where the agent's ACP session outlives one turn the mint carries the live
-  session's bound instead — the same amendment ADR-0095 § Implementation notes 1 had to make — with
-  the identical remedy: a session found running on a dead token is relaunched with a fresh one, and
-  no request is ever served with an expired token. The CLI path keeps the strict per-turn bound,
-  because the CLI re-reads its token file on every call
-  (`cmd/communication/sessions.go:344`).
+  at `session/new`, so on a session that outlives one turn the header carries the FIRST turn's
+  credential while every later turn mints its own — and the per-turn revoke ends that header with
+  the first turn, leaving the MCP door dead on the reused session (every call answers 401: the
+  fail-closed answer, and no request is ever served with an expired token). The orchestrator's
+  remedy — a session found running on a dead token is relaunched with a fresh one — is not wired
+  for visuals tokens. The CLI path keeps the strict per-turn bound and stays current across the
+  session's turns, because the CLI re-reads its token file on every call
+  (`cmd/communication/sessions.go:344`). An MCP-capable agent on a reused session therefore keeps
+  the CLI for later turns and loses the MCP door after the first; a relaunch remedy for the visuals
+  token is a later question, and the compatibility matrix records what each launcher observes.
 - delivered as a 0400 file under the agent's HOME through the `os.Root` discipline that replaced
   the planted-symlink attack in ADR-0095's review
   (`internal/worker/orchestrator_files.go:26` and ADR-0095 § Implementation notes 13, seventeenth
@@ -279,9 +284,11 @@ agent profile has visuals enabled: a new `agent_profiles.visuals_enabled boolean
   (`internal/api/agent_profiles.go:283-290,533-538`, the ADR-0086/0095 audit pattern):
   `agent_profile.visuals.changed` with previous and new value and actor. A missing flag, an
   unresolvable profile or an off flag means no token and the route answers 401 — fail closed.
-- The CLI's `visuals` subcommand (and, when item 2 above is ever built, the MCP tools entry) appear
-  in a session's prompt brief only when that session actually has the token; a session without one is
-  told nothing (an advertised tool that always 401s is a trap). What the shipped brief says is in
+- The CLI's `visuals` subcommand appears in a session's prompt brief only when that session actually
+  has the token; a session without one is told nothing (an advertised tool that always 401s is a
+  trap). The MCP entry follows the same rule one layer down: it joins the launch only for a turn
+  that holds a credential, and needs no brief line at all — a launcher that takes MCP servers
+  discovers the tools by `tools/list`. What the shipped brief says is in
   `internal/worker/visuals_turn.go`'s `visualsBrief`, and it names the CLI and nothing else.
 
 ### 3. Storage — two tables, immutable revisions, redaction before the row
@@ -402,7 +409,12 @@ The document row is the identity and the head pointer; a revision row is the fac
   skill/brief (work package V2) carry the "when to publish" instructions, since a harness with no
   tool discovery learns the tool only from its prompt.
 - Two delivery paths for one service is a permanent tax ADR-0095 already pays; it is accepted
-  because the alternative excludes half the harnesses.
+  because the alternative excludes half the harnesses. **Both paths shipped:** the CLI is the path
+  every harness gets (and the only one Pi gets — it takes no MCP servers), and the MCP endpoint
+  (`POST /api/v1/visuals/mcp`) is the path a launcher that advertises `mcpCapabilities.http` gets,
+  with tool discovery instead of a brief. The tax's sharp edge is the fixed MCP header on a reused
+  session (§ 2's credential caveat): the CLI re-reads its token file and stays current, the MCP door
+  ends with the first turn's credential.
 - The `stale` flag is computed, so a document that refs paths touched by a *different* conversation
   is not stale — staleness is per-conversation, matching "what this chat's later work moved".
   Cross-chat staleness is a later question with the evidence registry (open question, below).

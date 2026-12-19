@@ -863,6 +863,12 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		notices []turnNotice
 		unit    *Unit
 		vis     *visualsTurn
+		// visToken is this turn's minted visuals credential, held only until the
+		// session is up: it is the one memory of the token string the launch needs,
+		// to build the MCP entry's Authorization header (an MCP header is fixed at
+		// session/new; the agent's own copy is the 0400 file, and the handle keeps
+		// no credential). Empty whenever vis is nil.
+		visToken string
 	)
 	// ADR-0096 § 3: a claim that names a bound folder runs IN that directory, and
 	// nothing in the `else` below applies to it. The arm is decided from the claim and
@@ -946,8 +952,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// operator's real account directory), and ADR-0097 § 2 puts the file under
 		// whatever the agent's HOME is — a token written where the env does not point
 		// is a tool the agent cannot find and a file nobody told it to write.
-		if v, _ := l.startVisualsTurn(ctx, c, unit.AgentHome(), nil); v != nil {
+		if v, tok, _ := l.startVisualsTurn(ctx, c, unit.AgentHome(), nil); v != nil {
 			vis = v
+			visToken = tok
 			unit.appendAgentEnv(vis.files.Env, []string{vis.files.EgressHost})
 		}
 	} else if folder != nil {
@@ -960,8 +967,9 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 		// the turn ends. `os_user` is an arm that predates the visuals tool, and a
 		// folder chat's profile can turn the flag on; what it gets is the tool with no
 		// egress allowlist over it, which is what the mode already promises.
-		if v, _ := l.startVisualsTurn(ctx, c, folder.AgentHome(), nil); v != nil {
+		if v, tok, _ := l.startVisualsTurn(ctx, c, folder.AgentHome(), nil); v != nil {
 			vis = v
+			visToken = tok
 			folder.appendAgentEnv(vis.files.Env)
 		}
 	}
@@ -1174,6 +1182,24 @@ func (l *TurnLoop) sessionFor(ctx context.Context, c Claim, rt *runningTurn) (*l
 					Headers: map[string]string{"Authorization": "Bearer " + token},
 				}}
 			}
+		}
+	}
+	// ADR-0097 § 2: the visuals door joins the launch the same way the
+	// orchestrator's does — one mcpServers entry, URL plus the Authorization
+	// header, fixed at session/new. It is offered only when this turn holds a
+	// credential (an MCP server that always 401s is a trap), and only a launcher
+	// that advertises mcpCapabilities.http receives it: the gate is the ACP
+	// adapter's (sessionMCPServers), one layer down, exactly as it is for the
+	// orchestrator's entry. The CLI path stays as it is — the token file the
+	// launch env names — and stays current across a reused session's turns, which
+	// the fixed header cannot be.
+	if vis != nil && visToken != "" {
+		if u, _, err := VisualsURLParts(l.visuals.URL); err == nil {
+			req.MCPServers = append(req.MCPServers, domain.MCPServer{
+				Name:    VisualsMCPName,
+				URL:     u + VisualsMCPPath,
+				Headers: map[string]string{"Authorization": "Bearer " + visToken},
+			})
 		}
 	}
 	sess, err := l.spawn.NewSession(ctx, req)

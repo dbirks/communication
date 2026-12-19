@@ -194,7 +194,7 @@ func visClaim() Claim {
 func TestStartVisualsTurnWritesProtectedTurnScopedFile(t *testing.T) {
 	home := t.TempDir()
 	tokens := &visTokens{}
-	v, _ := visLoop(tokens, "http://serve.internal:8080/").startVisualsTurn(context.Background(), visClaim(), home, nil)
+	v, _, _ := visLoop(tokens, "http://serve.internal:8080/").startVisualsTurn(context.Background(), visClaim(), home, nil)
 	if v == nil {
 		t.Fatal("startVisualsTurn returned no credential with a working store")
 	}
@@ -282,7 +282,7 @@ func TestStartVisualsTurnNoTokenWhenProfileOff(t *testing.T) {
 	home := t.TempDir()
 	tokens := &visTokens{mintErr: fmt.Errorf("%w: profile visuals_enabled is false", ErrVisualsMintRefused)}
 	l := visLoop(tokens, "http://serve.internal:8080")
-	if v, _ := l.startVisualsTurn(context.Background(), visClaim(), home, nil); v != nil {
+	if v, _, _ := l.startVisualsTurn(context.Background(), visClaim(), home, nil); v != nil {
 		t.Fatalf("a refused mint produced a credential: %+v", v)
 	}
 	if mints, _, revokes := tokens.counts(); mints != 1 || len(revokes) != 0 {
@@ -303,7 +303,7 @@ func TestStartVisualsTurnNoTokenWhenProfileOff(t *testing.T) {
 func TestStartVisualsTurnStoreFailureCostsTheToolNotTheTurn(t *testing.T) {
 	tokens := &visTokens{mintErr: errors.New("dial tcp: connection refused")}
 	l := visLoop(tokens, "http://serve.internal:8080")
-	if v, _ := l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
+	if v, _, _ := l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
 		t.Fatalf("a store failure produced a credential: %+v", v)
 	}
 }
@@ -314,16 +314,16 @@ func TestStartVisualsTurnStoreFailureCostsTheToolNotTheTurn(t *testing.T) {
 func TestStartVisualsTurnWithoutWiringOrHome(t *testing.T) {
 	tokens := &visTokens{}
 	l := visLoop(tokens, "")
-	if v, _ := l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
+	if v, _, _ := l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
 		t.Error("a worker with no visuals URL produced a credential")
 	}
 	l2 := &TurnLoop{log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		visuals: VisualsConfig{URL: "http://serve.internal:8080"}, live: map[string]*liveSession{}}
-	if v, _ := l2.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
+	if v, _, _ := l2.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil); v != nil {
 		t.Error("a worker with no token port produced a credential")
 	}
 	l3 := visLoop(tokens, "http://serve.internal:8080")
-	if v, _ := l3.startVisualsTurn(context.Background(), visClaim(), "", nil); v != nil {
+	if v, _, _ := l3.startVisualsTurn(context.Background(), visClaim(), "", nil); v != nil {
 		t.Error("a turn with no HOME produced a credential")
 	}
 	if mints, _, _ := tokens.counts(); mints != 0 {
@@ -337,7 +337,7 @@ func TestStartVisualsTurnWithoutWiringOrHome(t *testing.T) {
 func TestVisualsTurnCloseRevokesAndRemoves(t *testing.T) {
 	home := t.TempDir()
 	tokens := &visTokens{}
-	v, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), home, nil)
+	v, _, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), home, nil)
 	if v == nil {
 		t.Fatal("no credential")
 	}
@@ -364,7 +364,7 @@ func TestVisualsTurnCloseRevokesAndRemoves(t *testing.T) {
 	// context either (the teardown is detached by design).
 	home2 := t.TempDir()
 	fail := &visTokens{revokeEr: errors.New("connection reset")}
-	v2, _ := visLoop(fail, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), home2, nil)
+	v2, _, _ := visLoop(fail, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), home2, nil)
 	if v2 == nil {
 		t.Fatal("no credential")
 	}
@@ -388,7 +388,7 @@ func TestVisualsTurnFileWriteFailureRevokesTheToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := &visTokens{}
-	if v, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), path, nil); v != nil {
+	if v, _, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), path, nil); v != nil {
 		t.Fatal("a HOME that is not a directory produced a credential")
 	}
 	if _, _, revokes := tokens.counts(); len(revokes) != 1 || revokes[0] != visTestTurn {
@@ -453,7 +453,7 @@ func TestVisualsTokenFileReplacesALiveCredentialOnlyAtomically(t *testing.T) {
 	l := visLoop(tokens, "http://serve.internal:8080")
 	nextTurn := visClaim()
 	nextTurn.TurnID = secondTurn
-	v, _ := l.startVisualsTurn(context.Background(), nextTurn, home, &first)
+	v, _, _ := l.startVisualsTurn(context.Background(), nextTurn, home, &first)
 	if v == nil {
 		t.Fatal("the refresh produced no credential")
 	}
@@ -512,7 +512,7 @@ func TestVisualsBeatEndsWithTheTurn(t *testing.T) {
 	home := t.TempDir()
 	tokens := &visTokens{}
 	l := visLoop(tokens, "http://serve.internal:8080")
-	v, _ := l.startVisualsTurn(context.Background(), visClaim(), home, nil)
+	v, _, _ := l.startVisualsTurn(context.Background(), visClaim(), home, nil)
 	if v == nil {
 		t.Fatal("no credential")
 	}
@@ -560,7 +560,7 @@ func TestVisualsBeatEndsWithTheTurn(t *testing.T) {
 // rather than keep advertising a dead tool.
 func TestVisualsBeatExtendsOnCadenceAndStopsWhenTheLeaseGoes(t *testing.T) {
 	tokens := &visTokens{extEnd: 2}
-	v, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
+	v, _, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
 	if v == nil {
 		t.Fatal("no credential")
 	}
@@ -590,7 +590,7 @@ func TestVisualsBeatExtendsOnCadenceAndStopsWhenTheLeaseGoes(t *testing.T) {
 // cost a working agent its tool.
 func TestVisualsBeatSurvivesATransientStoreError(t *testing.T) {
 	tokens := &visTokens{extErr: errors.New("connection reset")}
-	v, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
+	v, _, _ := visLoop(tokens, "http://serve.internal:8080").startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
 	if !v.extend(context.Background()) {
 		t.Error("a store error ended the beat; the turn's lease may still be live")
 	}
@@ -621,9 +621,9 @@ func TestVisualsTokenTTLIsRequestedNotClaimed(t *testing.T) {
 	tokens := &visTokens{}
 	l := visLoop(tokens, "http://serve.internal:8080")
 	l.visuals.TokenTTL = 90 * time.Second
-	_, _ = l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
+	_, _, _ = l.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
 	l2 := visLoop(tokens, "http://serve.internal:8080")
-	_, _ = l2.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
+	_, _, _ = l2.startVisualsTurn(context.Background(), visClaim(), t.TempDir(), nil)
 	tokens.mu.Lock()
 	defer tokens.mu.Unlock()
 	if len(tokens.ttls) != 2 {
@@ -683,7 +683,7 @@ func TestVisualsMintCarriesTheClaimsStampedScope(t *testing.T) {
 	tokens := &visTokens{}
 	c := visClaim()
 	c.WorkerID = "01987a74-5555-7000-8000-abcdef012345"
-	if _, err := visLoop(tokens, "http://serve.internal:8080").
+	if _, _, err := visLoop(tokens, "http://serve.internal:8080").
 		startVisualsTurn(context.Background(), c, t.TempDir(), nil); err != nil {
 		t.Fatalf("startVisualsTurn: %v", err)
 	}
@@ -756,7 +756,7 @@ func TestVisualsReusedSessionRidesPastThePreviousTurnsTeardown(t *testing.T) {
 	l := visLoop(tokens, "http://serve.internal:8080")
 
 	first := visClaim()
-	v1, err := l.startVisualsTurn(context.Background(), first, home, nil)
+	v1, _, err := l.startVisualsTurn(context.Background(), first, home, nil)
 	if err != nil || v1 == nil {
 		t.Fatalf("turn one's credential: %v (%v)", v1, err)
 	}
@@ -818,7 +818,7 @@ func TestRefreshVisualsTurnKeepsTheToolSlotAfterABlip(t *testing.T) {
 	tokens := &visTokens{distinct: true}
 	l := visLoop(tokens, "http://serve.internal:8080")
 	first := visClaim()
-	v1, _ := l.startVisualsTurn(context.Background(), first, home, nil)
+	v1, _, _ := l.startVisualsTurn(context.Background(), first, home, nil)
 	s := &liveSession{loop: l, conversationID: visTestConv, done: make(chan struct{})}
 	s.vis.Store(v1)
 	l.live[visTestConv] = s
@@ -866,7 +866,7 @@ func TestRefreshVisualsTurnStopsAskingWhenTheMintIsRefused(t *testing.T) {
 	tokens := &visTokens{distinct: true}
 	l := visLoop(tokens, "http://serve.internal:8080")
 	first := visClaim()
-	v1, _ := l.startVisualsTurn(context.Background(), first, home, nil)
+	v1, _, _ := l.startVisualsTurn(context.Background(), first, home, nil)
 	s := &liveSession{loop: l, conversationID: visTestConv, done: make(chan struct{})}
 	s.vis.Store(v1)
 	l.live[visTestConv] = s
@@ -1277,5 +1277,82 @@ func TestSessionForLaunchesQuietlyWithoutTheTool(t *testing.T) {
 				t.Errorf("a refused mint still wrote %s under the agent HOME", e.Name())
 			}
 		}
+	}
+}
+
+// ---------------------------------------------------- the MCP arm (ADR-0097 § 2)
+//
+// The visuals door joins the launch beside the CLI's: a turn that holds a
+// credential also offers serve's MCP endpoint as an mcpServers entry, the
+// orchestrator's entry shape exactly (name, URL, Authorization header). The
+// worker's contract is the OFFER — the SessionRequest carries the entry — and
+// the ACP adapter's is the GATE: sessionMCPServers delivers the entry to
+// session/new only to an agent that advertises mcpCapabilities.http, which the
+// acp package pins with TestHandshakeSendsMCPWhenAgentSupportsHTTP and
+// TestHandshakeDropsMCPWithoutCap. What these tests hold is the half the worker
+// owns: with the credential, the entry; without it, nothing at all — an MCP
+// server that always 401s is a trap.
+
+// TestSessionForCarriesTheVisualsMCPServer is the launch-time seam with the
+// tool armed: the spawn receives exactly one mcpServers entry, named
+// "communication-visuals", pointing at VisualsMCPPath on the wiring's URL and
+// carrying THIS turn's minted token in its Authorization header — the same
+// credential the token file holds, and the only place the token string is
+// needed in memory.
+func TestSessionForCarriesTheVisualsMCPServer(t *testing.T) {
+	tokens := &visTokens{}
+	l, _, _, _ := visLaunchFixture(t, tokens)
+	c := visLaunchClaim(visTestTurn)
+	rt := &runningTurn{loop: l, claim: c, permVoid: make(chan struct{}), voidOnce: sync.Once{}}
+	s, err := l.sessionFor(context.Background(), c, rt)
+	if err != nil {
+		t.Fatalf("sessionFor: %v", err)
+	}
+	t.Cleanup(func() { rt.voidPermissions() })
+	if s == nil {
+		t.Fatal("sessionFor returned no session: the fixture prepared nothing")
+	}
+	spawn, ok := l.spawn.(*spawnStub)
+	if !ok {
+		t.Fatal("the fixture's spawn is not a spawnStub")
+	}
+	req := spawn.lastReq()
+	if len(req.MCPServers) != 1 {
+		t.Fatalf("MCPServers = %+v, want exactly the one visuals entry", req.MCPServers)
+	}
+	entry := req.MCPServers[0]
+	if entry.Name != VisualsMCPName {
+		t.Errorf("mcp server name = %q, want %q", entry.Name, VisualsMCPName)
+	}
+	if want := "http://serve.internal:8080" + VisualsMCPPath; entry.URL != want {
+		t.Errorf("mcp server URL = %q, want %q", entry.URL, want)
+	}
+	if len(entry.Headers) != 1 {
+		t.Errorf("headers = %v, want only the Authorization pair", entry.Headers)
+	}
+	if got := entry.Headers["Authorization"]; got != "Bearer "+visTestTok {
+		t.Errorf("Authorization = %q, want this turn's minted token", got)
+	}
+}
+
+// TestSessionForOffersNoVisualsMCPServerWithoutTheCredential is the same seam
+// with the opt-in closed: no mint, no entry, no MCP server on the wire — the
+// launch the CLI arm also runs quiet (TestSessionForLaunchesQuietlyWithoutTheTool
+// holds that half).
+func TestSessionForOffersNoVisualsMCPServerWithoutTheCredential(t *testing.T) {
+	tokens := &visTokens{mintErr: fmt.Errorf("%w: profile visuals_enabled is false", ErrVisualsMintRefused)}
+	l, _, _, _ := visLaunchFixture(t, tokens)
+	c := visLaunchClaim("01987a70-cccc-7000-8000-abcdef012345")
+	rt := &runningTurn{loop: l, claim: c, permVoid: make(chan struct{}), voidOnce: sync.Once{}}
+	if _, err := l.sessionFor(context.Background(), c, rt); err != nil {
+		t.Fatalf("sessionFor with the tool off: %v", err)
+	}
+	t.Cleanup(func() { rt.voidPermissions() })
+	spawn, ok := l.spawn.(*spawnStub)
+	if !ok {
+		t.Fatal("the fixture's spawn is not a spawnStub")
+	}
+	if got := spawn.lastReq().MCPServers; len(got) != 0 {
+		t.Errorf("a turn with no credential offered mcpServers = %+v", got)
 	}
 }
