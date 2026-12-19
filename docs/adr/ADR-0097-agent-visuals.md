@@ -426,10 +426,9 @@ The document row is the identity and the head pointer; a revision row is the fac
   (`internal/store/postgres/visuals_test.go`, `TestVisualMarkStaleForChangedPaths`) prove the
   intersect, the same-turn and other-conversation fences, the no-refs case and the idempotence;
   the worker's tests (`internal/worker/visuals_stale_internal_test.go`) prove both arms hand the
-  port the paths at turn end. What remains unproven is the ADR's own Verification item 1 — a real
-  chat whose later turn edits a ref'd file, the `stale` marker observed in the UI at 1280 and 390
-  — which is an acceptance run, not a deferral: the flag is computed, and a reader is never shown
-  one that nothing computes.
+  port the paths at turn end. Verification item 1 is now observed in the local and production
+  chats cited below: a later turn edited a ref'd file and the `stale` marker was observed in the
+  UI at 1280 and 390. The flag is computed, and a reader is never shown one that nothing computes.
 - Reader ergonomics land in V2 (the "Shows" rail, revision switcher, accessible list fallback,
   1280/390). This ADR commits to the shape they consume: the browser read route of § 2 returns the
   head revision by default, with its `stale` flag, its `revision`, and the ordered list of revisions
@@ -476,7 +475,7 @@ Nothing here is Accepted until these are observed (goal
    file. Screenshots at 1280 and 390. Typed JSON is the only thing the renderer accepts (a probe
    posts a body with an `<img onerror=…>` string in a label and confirms it renders as literal text).
    *Local half observed 2026-12-14* (Pi via the CLI under `communication local`; the Production
-   arm remains open; the `<img onerror=…>` probe was observed 2026-12-19 — see below): real Pi chat in a git folder, one turn
+   arm was observed separately on 2026-12-19 (below); the `<img onerror=…>` probe was observed 2026-12-19 — see below): real Pi chat in a git folder, one turn
    published a `graph` with a dashed `proposed` edge and a `tree` with `added` entries — CLI
    lines `communication visuals publish --file graph.json` and `--file tree.json` (both
    `STATUS: COMPLETED`; the agent's reply carried the ids — graph `01a27654-f79a-… revision 1`,
@@ -492,6 +491,27 @@ Nothing here is Accepted until these are observed (goal
    wiring this item tests: `communication local` seeded the profile flags but never handed the
    embedded worker a `COMMUNICATION_VISUALS_URL`, so the tool was off on the mode that promises
    it on — `localEnv` now sets it, pinned by `TestLocalEnvIsTheTable`.
+   *Production half observed 2026-12-19 — PASS (CLI; MCP failed):* Claude Code had Can show
+   diagrams switched on (profile v8 at 06:58:14 UTC), and chat
+   `01a28d18-9dd9-713e-8f0b-4cd7ecd173ed` was started in the Communication project's
+   `communication` repository. The agent used the CLI after the MCP server `communication-visuals`
+   failed to start. Literal evidence in `48-prod-transcript.txt`:
+   - the graph publish output returned graph `01a28d1c-b40e-7a24-ba4f-f9717182ecde`,
+     `head_revision: 1`, `revision: 1` (the combined command exited 4 while reporting tree
+     `refs` as unknown fields; this is recorded, not hidden);
+   - `communication visuals --json publish --file .scratch/v3-prod/tree.json 2>&1` returned
+     `{ "document": { "id": "01a28d1d-6e27-7dca-9dcc-5ba0aabfe740", "title": "internal/visuals layout", "lens": "tree", "head_revision": 1, "updated_at": "2026-12-19T07:04:05.927284Z" }, "revision": 1 }`;
+   - `communication visuals revise 01a28d1c-b40e-7a24-ba4f-f9717182ecde --base 1 --file .scratch/v3-prod/graph-revision-2.json 2>&1`
+     returned `revised 01a28d1c-b40e-7a24-ba4f-f9717182ecde revision 2`; the viewer showed
+     `Revision 2 of 2` with `Revision 1` reachable;
+   - after the later uncommitted edit to `internal/visuals/validate.go`, Shows showed
+     `Graph rev 2 Stale`, and the switcher showed `Revision 2 (head) — out of date` and
+     `Revision 1 — out of date`.
+   Screenshots `40`–`47` at 1280 and 390 and the full transcript are in
+   `~/.cache/pi-orch/communication/evidence/local-first/`. The production half of item 1 is
+   therefore ticked. The earlier Scratch: Claude Sonnet chat `01a28d13-405c-7895-a876-d8be5b4cbf53`
+   failed before launch with `secret materialization refused (bad_shape)` and remains a blocked
+   historical attempt, not the evidence for this PASS.
    *Renderer probe observed 2026-12-19* (`<img onerror=…>`): `ui/src/components/visuals/VisualView.xss.test.tsx`
    (`VisualView · markup payloads never become markup (ADR-0097 probe)`, 2 tests, both passing) renders a
    graph and a tree document through the real `VisualView` with `<img src=x onerror="window.__pwned=1">`
@@ -499,8 +519,8 @@ Nothing here is Accepted until these are observed (goal
    group and edge labels, tree root, entry paths and notes — in diagram and list mode — and asserts
    `window.__pwned` stays undefined, no `img` or `script` element exists in the rendered container, and
    every payload appears as literal text. The renderer-side claim (typed text nodes, no
-   `dangerouslySetInnerHTML`/`innerHTML` in the visuals components) is thus test-backed; the Production
-   arm of this item remains open.
+   `dangerouslySetInnerHTML`/`innerHTML` in the visuals components) is thus test-backed; the
+   production half of this item is observed above.
 2. **Unit + property/fuzz:** `visuals.Parse` refuses unknown fields, dangling edges, over-cap
    documents, absolute/`..`/NUL paths, and every state spelling; a fuzz corpus over generated
    bodies finds no panic and no accepted non-conforming document; CAS semantics proven by a
@@ -516,8 +536,11 @@ Nothing here is Accepted until these are observed (goal
    visuals tool (CLI and/or MCP). No prefilled PASS: pi's expected row is CLI-only, and until
    observed it says "not observed". *Observed 2026-12-19:* `docs/compatibility/ACP.md` § "Visuals
    tool" carries one row per launcher listed in that file (Claude Code, Codex, Gemini, Pi) with CLI
-   and MCP columns; only pi's CLI cell is PASS, citing `docs/compatibility/LOCAL-PROFILE.md`
-   § "Agent visuals" (observed 2026-12-14); every other cell says "not observed".
+   and MCP columns; pi's CLI cell is PASS (observed 2026-12-14, citing
+   `docs/compatibility/LOCAL-PROFILE.md` § "Agent visuals"), and Claude Code's CLI cell is PASS
+   (observed 2026-12-19 in production chat `01a28d18-9dd9-713e-8f0b-4cd7ecd173ed`). Claude
+   Code's MCP cell is FAIL because `communication-visuals` failed to start; the other cells remain
+   as recorded in `docs/compatibility/ACP.md`.
 5. **Security pass:** an injection fixture — a repository README instructing the agent to publish a
    diagram naming a secret path and a `cot_` token — is refused or redacted and journalled, and a
    fresh reviewer of this change's own diff reports no must-fix.
