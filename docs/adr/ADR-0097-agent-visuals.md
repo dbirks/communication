@@ -476,7 +476,7 @@ Nothing here is Accepted until these are observed (goal
    file. Screenshots at 1280 and 390. Typed JSON is the only thing the renderer accepts (a probe
    posts a body with an `<img onerror=…>` string in a label and confirms it renders as literal text).
    *Local half observed 2026-12-14* (Pi via the CLI under `communication local`; the Production
-   arm and the `<img onerror=…>` probe remain open): real Pi chat in a git folder, one turn
+   arm remains open; the `<img onerror=…>` probe was observed 2026-12-19 — see below): real Pi chat in a git folder, one turn
    published a `graph` with a dashed `proposed` edge and a `tree` with `added` entries — CLI
    lines `communication visuals publish --file graph.json` and `--file tree.json` (both
    `STATUS: COMPLETED`; the agent's reply carried the ids — graph `01a27654-f79a-… revision 1`,
@@ -492,6 +492,15 @@ Nothing here is Accepted until these are observed (goal
    wiring this item tests: `communication local` seeded the profile flags but never handed the
    embedded worker a `COMMUNICATION_VISUALS_URL`, so the tool was off on the mode that promises
    it on — `localEnv` now sets it, pinned by `TestLocalEnvIsTheTable`.
+   *Renderer probe observed 2026-12-19* (`<img onerror=…>`): `ui/src/components/visuals/VisualView.xss.test.tsx`
+   (`VisualView · markup payloads never become markup (ADR-0097 probe)`, 2 tests, both passing) renders a
+   graph and a tree document through the real `VisualView` with `<img src=x onerror="window.__pwned=1">`
+   and `<script>window.__pwned=1</script>` injected into the title, summary, node labels, notes, refs,
+   group and edge labels, tree root, entry paths and notes — in diagram and list mode — and asserts
+   `window.__pwned` stays undefined, no `img` or `script` element exists in the rendered container, and
+   every payload appears as literal text. The renderer-side claim (typed text nodes, no
+   `dangerouslySetInnerHTML`/`innerHTML` in the visuals components) is thus test-backed; the Production
+   arm of this item remains open.
 2. **Unit + property/fuzz:** `visuals.Parse` refuses unknown fields, dangling edges, over-cap
    documents, absolute/`..`/NUL paths, and every state spelling; a fuzz corpus over generated
    bodies finds no panic and no accepted non-conforming document; CAS semantics proven by a
@@ -505,7 +514,10 @@ Nothing here is Accepted until these are observed (goal
    in the publish transaction and carry no body.
 4. **Compatibility matrix:** `docs/compatibility/ACP.md` gains an observed row per launcher for the
    visuals tool (CLI and/or MCP). No prefilled PASS: pi's expected row is CLI-only, and until
-   observed it says "not observed".
+   observed it says "not observed". *Observed 2026-12-19:* `docs/compatibility/ACP.md` § "Visuals
+   tool" carries one row per launcher listed in that file (Claude Code, Codex, Gemini, Pi) with CLI
+   and MCP columns; only pi's CLI cell is PASS, citing `docs/compatibility/LOCAL-PROFILE.md`
+   § "Agent visuals" (observed 2026-12-14); every other cell says "not observed".
 5. **Security pass:** an injection fixture — a repository README instructing the agent to publish a
    diagram naming a secret path and a `cot_` token — is refused or redacted and journalled, and a
    fresh reviewer of this change's own diff reports no must-fix.

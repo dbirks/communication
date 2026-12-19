@@ -126,3 +126,19 @@ session-lived token file under `$HOME/.communication/`; "MCP" is the `communicat
 | pi via `pi-acp` (Communication project's "Pi" profile) | production (home-k8s, f3d1ad8, 2026-12-12) | PASS — orchestrator turn 01a268ff… ran `sessions start` (Claude Code, communication repo), `wait`, `answer … allow-once` on `go test ./... 2>&1 \| tail -60`, `read`, `prompts`; reported `ok` lines (internal/secrets, materialize, store/postgres, worker, workspace/git) and no `FAIL`; left `git push --dry-run origin HEAD` unanswered (pending for the user) | not offered (as above) | session 01a268ff-c765-7337-98d7-aaed976d14d4; screenshots in the maintainer's evidence folder |
 | pi via `pi-acp` (Communication project's "Pi" profile) | production (home-k8s, 522edb7, 2026-12-12 19:08 UTC) | PASS — orchestrator turn 01a26ba7… ran `sessions start --repo communication --agent "Claude Code"` → session 01a26ba8-0454…, `wait`, `answer … allow-once` on `go test ./... 2>&1 \| tail -n 80` (decided_by_kind orchestrator; Claude reported 31 packages ok, none failed); its one `allow-once` on `git push --dry-run origin HEAD 2>&1` was refused by the server: "this repository lets the orchestrator answer routine prompts only: the command uses git push, which is never routine (HTTP 403)"; it did not retry, left that prompt for the user and reported the session id, ok lines, the prompt it answered, the refusal and the prompt it left | not offered (as above) | session 01a26ba8-0454-7448-a153-3c65e142ecda (conversation journal); CI and Acceptance green on 522edb7 |
 | Claude Code ACP adapter | — | not observed | not observed (adapter advertises http MCP; each MCP tool call would be a permission prompt) | — |
+
+
+## Visuals tool (ADR-0097, added 2026-12-19)
+
+Only what was observed. "CLI" is `communication visuals publish|revise|list|get` run by the agent
+through its own shell tool with the turn-scoped token file (`COMMUNICATION_VISUALS_TOKEN_FILE`);
+"MCP" is the visuals tool surface on `POST /api/v1/visuals/mcp`. Result words are the matrix's:
+`PASS` observed and matched · `FAIL` observed and did not match. `not observed` means no evidence
+yet — nothing here is prefilled PASS (ADR-0097 Verification item 4).
+
+| Launcher | CLI | MCP | Evidence |
+|---|---|---|---|
+| Claude Code ACP adapter `@agentclientprotocol/claude-agent-acp@0.90.0` | not observed | not observed | — |
+| Codex ACP adapter `@agentclientprotocol/codex-acp@2.2.2` | not observed | not observed | — |
+| Gemini | not observed | not observed | not installed on this host (GAP above) |
+| Pi via `pi-acp@0.0.34` | PASS — observed 2026-12-14 under `communication local`: real Pi turns ran `communication visuals publish --file graph.json` and `--file tree.json` (both `STATUS: COMPLETED`; ids graph `01a27654-f79a-…` and tree `01a27654-fc64-…`, revision 1), a revise turn ran `communication visuals revise 01a27654-f79a-… --base 1 --file graph2.json` → `revised … revision 2`, and a later turn flipping a ref'd file flipped every revision `stale` on screen | not observed — and the orchestrator table above records `pi-acp@0.0.34` advertising `mcpCapabilities` `{"http":false,"sse":false}` without forwarding `mcpServers`, so the MCP surface is not reachable through this adapter as shipped | [LOCAL-PROFILE.md](LOCAL-PROFILE.md) § "Agent visuals (ADR-0097 § 2/§ 4) under the local profile" (observed 2026-12-14; evidence `20…28` under `~/.cache/pi-orch/communication/evidence/local-first/`) |
