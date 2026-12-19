@@ -38,11 +38,9 @@ func RegisterOrchestratorMCP(s *Server) {
 	}))
 }
 
-// mcpProtocolVersions are the protocol revisions this server implements
-// (initialize handshake, no server-initiated messages). The latest revision
-// (2026-07-28) dropped the initialize handshake for a discover call this
-// server does not speak, so it is not offered; clients asking for anything
-// unsupported get mcpLatestProtocol.
+// mcpProtocolVersions are the legacy protocol revisions this server serves
+// through the initialize handshake. The modern 2026-07-28 revision is handled
+// separately by server/discover and the stateless request envelope.
 var mcpProtocolVersions = map[string]bool{
 	"2024-11-05": true,
 	"2025-03-26": true,
@@ -50,6 +48,7 @@ var mcpProtocolVersions = map[string]bool{
 	"2025-11-25": true,
 }
 
+// mcpLatestProtocol is the newest revision that still uses initialize.
 const mcpLatestProtocol = "2025-11-25"
 
 // JSON-RPC error codes used here.
@@ -67,11 +66,14 @@ type mcpIn struct {
 	Params  json.RawMessage `json:"params"`
 	Result  json.RawMessage `json:"result"`
 	Error   json.RawMessage `json:"error"`
+	modern  bool            // set after the request envelope is validated
 }
 
 type mcpError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+	Status  int    `json:"-"`
 }
 
 type mcpOut struct {
@@ -110,6 +112,10 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
+	if merr := mcpValidateRequest(r, &msg); merr != nil {
+		s.writeMCPResult(w, msg.ID, nil, merr)
+		return
+	}
 	// Notifications carry no id. Client responses carry an id and a result or
 	// error but no method; accept both. Any other request with an id but no
 	// method is invalid, rather than being mistaken for a notification.
@@ -122,6 +128,12 @@ func (s *Server) handleOrchestratorMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, merr := s.mcpDispatch(w, r, &msg)
+	if msg.modern && merr == nil {
+		result, merr = mcpModernResult(result, "communication-orchestrator", msg.Method == "tools/list" || msg.Method == "server/discover")
+	}
+	if msg.modern && merr != nil && merr.Code == mcpErrMethodNotFound {
+		merr.Status = http.StatusNotFound
+	}
 	if merr != nil {
 		s.writeMCPResult(w, msg.ID, nil, merr)
 		return
@@ -133,7 +145,11 @@ func (s *Server) writeMCPResult(w http.ResponseWriter, id json.RawMessage, resul
 	if id == nil {
 		id = json.RawMessage("null")
 	}
-	WriteJSON(w, http.StatusOK, mcpOut{JSONRPC: "2.0", ID: id, Result: result, Error: merr})
+	status := http.StatusOK
+	if merr != nil && merr.Status != 0 {
+		status = merr.Status
+	}
+	WriteJSON(w, status, mcpOut{JSONRPC: "2.0", ID: id, Result: result, Error: merr})
 }
 
 func (s *Server) writeMCPError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
@@ -142,9 +158,17 @@ func (s *Server) writeMCPError(w http.ResponseWriter, id json.RawMessage, code i
 
 func (s *Server) mcpDispatch(w http.ResponseWriter, r *http.Request, msg *mcpIn) (json.RawMessage, *mcpError) {
 	switch msg.Method {
+	case "server/discover":
+		return mcpDiscoverResult("communication-orchestrator")
 	case "initialize":
+		if msg.modern {
+			return nil, &mcpError{Code: mcpErrMethodNotFound, Message: fmt.Sprintf("Method not found: %q.", msg.Method)}
+		}
 		return s.mcpInitialize(w, msg.Params)
 	case "ping":
+		if msg.modern {
+			return nil, &mcpError{Code: mcpErrMethodNotFound, Message: fmt.Sprintf("Method not found: %q.", msg.Method)}
+		}
 		return json.RawMessage(`{}`), nil
 	case "tools/list":
 		b, err := json.Marshal(map[string]any{"tools": mcpTools()})

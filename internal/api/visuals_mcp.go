@@ -83,6 +83,10 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 		s.writeMCPError(w, msg.ID, mcpErrInvalidRequest, "Invalid Request: jsonrpc must be \"2.0\".")
 		return
 	}
+	if merr := mcpValidateRequest(r, &msg); merr != nil {
+		s.writeMCPResult(w, msg.ID, nil, merr)
+		return
+	}
 	// Notifications carry no id. Client responses carry an id and a result or
 	// error but no method; accept both. Any other request with an id but no
 	// method is invalid, rather than being mistaken for a notification.
@@ -96,6 +100,12 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, merr := s.visualsMCPDispatch(w, r, &msg)
+	if msg.modern && merr == nil {
+		result, merr = mcpModernResult(result, "communication-visuals", msg.Method == "tools/list" || msg.Method == "server/discover")
+	}
+	if msg.modern && merr != nil && merr.Code == mcpErrMethodNotFound {
+		merr.Status = http.StatusNotFound
+	}
 	// One line per answered request: the JSON-RPC method, the client's asked
 	// protocol version on initialize, and the error code when there is one.
 	// Never the body, the arguments or the token — this is what an operator
@@ -122,9 +132,17 @@ func (s *Server) handleVisualsMCP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) visualsMCPDispatch(w http.ResponseWriter, r *http.Request, msg *mcpIn) (json.RawMessage, *mcpError) {
 	switch msg.Method {
+	case "server/discover":
+		return mcpDiscoverResult("communication-visuals")
 	case "initialize":
+		if msg.modern {
+			return nil, &mcpError{Code: mcpErrMethodNotFound, Message: fmt.Sprintf("Method not found: %q.", msg.Method)}
+		}
 		return s.visualsMCPInitialize(w, msg.Params)
 	case "ping":
+		if msg.modern {
+			return nil, &mcpError{Code: mcpErrMethodNotFound, Message: fmt.Sprintf("Method not found: %q.", msg.Method)}
+		}
 		return json.RawMessage(`{}`), nil
 	case "tools/list":
 		b, err := json.Marshal(map[string]any{"tools": visualsMCPTools()})
