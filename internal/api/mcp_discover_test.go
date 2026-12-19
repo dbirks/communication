@@ -208,3 +208,180 @@ func TestOrchestratorMCPModernTransportValidation(t *testing.T) {
 		t.Errorf("unsupported version data = %v, want supported versions", out.Error.Data)
 	}
 }
+
+// --- The real Claude Code clients' exact exchange ---------------------------
+//
+// Captured 2026-12-19 (task MCP-claude-local) from the real Claude Code clients
+// talking to these handlers on a scratch replica that logged every request and
+// response: the installed CLI 2.1.351, and — through claude-agent-sdk 0.3.323,
+// the host library the worker's ACP adapter drives, with the same mcpServers
+// entry shape the worker joins (name, URL, Authorization header) — the
+// production-version client, user agent "claude-code/2.1.323 (sdk-ts,
+// agent-sdk/0.3.323)". Every client opened with this discover probe and then
+// listed and called tools on the 2026-07-28 envelope with no initialize; the
+// exchanges below are the literal bodies and headers the clients sent and the
+// responses they accepted. A change that breaks this exchange is a regression
+// against the shipped clients, not a protocol refinement.
+
+// The bodies below are byte-for-byte the requests the captured clients sent
+// (extracted from the exchange log, not retyped): discover and tools/call from
+// claude-code/2.1.323 (sdk-ts, agent-sdk/0.3.323), the tools/list vendor-_meta
+// variant from claude-code/2.1.351 (sdk-cli).
+
+// realClaudeDiscoverBody is the server/discover probe the production client
+// opened with; it carries the extensions capability the production build
+// advertises.
+const realClaudeDiscoverBody = `{"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"claude-code","title":"Claude Code","version":"2.1.323","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/clientCapabilities":{"roots":{"listChanged":true},"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}`
+
+// realClaudeToolsListBody is the tools/list that followed the probe on the same
+// connection, no initialize in between.
+const realClaudeToolsListBody = `{"method":"tools/list","jsonrpc":"2.0","id":0,"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"claude-code","title":"Claude Code","version":"2.1.323","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/clientCapabilities":{"roots":{"listChanged":true},"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}`
+
+// realClaudeToolsListBody351 is claude-code/2.1.351's tools/list: the same
+// envelope plus a vendor _meta key (com.anthropic/tool-search). Unknown _meta
+// keys must not be refused.
+const realClaudeToolsListBody351 = `{"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"claude-code","title":"Claude Code","version":"2.1.351","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/clientCapabilities":{"roots":{"listChanged":true},"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}}},"com.anthropic/tool-search":{}}},"jsonrpc":"2.0","id":0}`
+
+// realClaudeToolsCallBody is the tools/call that followed, with the client's
+// tool-use id and progress token in _meta and the Mcp-Name header mirror.
+const realClaudeToolsCallBody = `{"method":"tools/call","params":{"name":"visuals_list","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"claude-code","title":"Claude Code","version":"2.1.323","description":"Anthropic's agentic coding tool","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/clientCapabilities":{"roots":{"listChanged":true},"elicitation":{"form":{},"url":{}}},"claudecode/toolUseId":"toolu_01D5GD3za1ZVDAJdanAHRWBu","progressToken":1}},"jsonrpc":"2.0","id":1}`
+
+// realClaudeCodeDo POSTs one literal captured request with the headers the
+// real client sent alongside it (the capture's header set, minus the ones a
+// test must not send: no Connection, no Accept-Encoding).
+func realClaudeCodeDo(t *testing.T, s *Server, path, token, body, method string, extra map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("User-Agent", "claude-code/2.1.323 (sdk-ts, agent-sdk/0.3.323)")
+	req.Header.Set("Mcp-Protocol-Version", mcpModernProtocol)
+	req.Header.Set("Mcp-Method", method)
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	return rec
+}
+
+// realClaudeCodeID decodes the JSON-RPC id of a response body.
+func realClaudeCodeID(t *testing.T, rec *httptest.ResponseRecorder) json.RawMessage {
+	t.Helper()
+	var out struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+	}
+	return out.ID
+}
+
+// TestVisualsMCPRealClaudeCodeExchange replays the captured production-client
+// exchange against the visuals endpoint: the discover probe, the tools/list
+// and the tools/call that followed it with no initialize, and the 2.1.351
+// vendor-_meta variant of the list.
+func TestVisualsMCPRealClaudeCodeExchange(t *testing.T) {
+	fx := newVisMCPFixture(t)
+	const path = "/api/v1/visuals/mcp"
+
+	// The discover probe: 200, JSON-response mode, the probe's string id echoed
+	// back, the discovery shape, and no session id — the modern era is stateless.
+	rec := realClaudeCodeDo(t, fx.server, path, visTokenOK, realClaudeDiscoverBody, "server/discover", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if sid := rec.Header().Get("Mcp-Session-Id"); sid != "" {
+		t.Errorf("discover issued a session id %q; the stateless era has none", sid)
+	}
+	if id := realClaudeCodeID(t, rec); string(id) != `"server-discover-probe-1"` {
+		t.Errorf("discover id = %s, want the probe's string id echoed back", id)
+	}
+	res := visMCPResult(t, rec)
+	requireMCPDiscoveryShape(t, res, "communication-visuals")
+	versions, _ := res["supportedVersions"].([]any)
+	if len(versions) == 0 || versions[0] != mcpModernProtocol {
+		t.Errorf("supportedVersions = %v, want the modern revision first", versions)
+	}
+
+	// The tools/list that followed, and the 2.1.351 variant carrying a vendor
+	// _meta key: both answered, four tools each.
+	rec = realClaudeCodeDo(t, fx.server, path, visTokenOK, realClaudeToolsListBody, "tools/list", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	listed := visMCPResult(t, rec)
+	requireModernResultFields(t, listed, "communication-visuals", true)
+	if tools, _ := listed["tools"].([]any); len(tools) != 4 {
+		t.Errorf("tools/list returned %d tools, want 4", len(tools))
+	}
+	rec = realClaudeCodeDo(t, fx.server, path, visTokenOK, realClaudeToolsListBody351, "tools/list", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list (vendor _meta) status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	vendor := visMCPResult(t, rec)
+	if tools, _ := vendor["tools"].([]any); len(tools) != 4 {
+		t.Errorf("tools/list with com.anthropic/tool-search listed %d tools, want 4", len(tools))
+	}
+
+	// The tools/call that followed: the tool ran, isError false, the token's own
+	// conversation's document in the text.
+	rec = realClaudeCodeDo(t, fx.server, path, visTokenOK, realClaudeToolsCallBody, "tools/call",
+		map[string]string{"Mcp-Name": "visuals_list"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	called := visMCPResult(t, rec)
+	requireModernResultFields(t, called, "communication-visuals", false)
+	text, isErr := visMCPTool(t, called)
+	if isErr {
+		t.Errorf("visuals_list tools/call failed: %q", text)
+	}
+	if !strings.Contains(text, visDocA) {
+		t.Errorf("visuals_list text = %q, want the fixture document", text)
+	}
+}
+
+// TestOrchestratorMCPRealClaudeCodeExchange is the same captured exchange
+// replayed against the orchestrator endpoint: the shared discover helper and
+// envelope rules serve both, so both must keep answering the shipped clients.
+func TestOrchestratorMCPRealClaudeCodeExchange(t *testing.T) {
+	s := newMCPTestServer(t)
+	const path = "/api/v1/orchestrator/mcp"
+
+	rec := realClaudeCodeDo(t, s, path, mcpTestToken, realClaudeDiscoverBody, "server/discover", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discover status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if id := realClaudeCodeID(t, rec); string(id) != `"server-discover-probe-1"` {
+		t.Errorf("discover id = %s, want the probe's string id echoed back", id)
+	}
+	requireMCPDiscoveryShape(t, mcpResult(t, rec), "communication-orchestrator")
+
+	rec = realClaudeCodeDo(t, s, path, mcpTestToken, realClaudeToolsListBody, "tools/list", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/list status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	listed := mcpResult(t, rec)
+	requireModernResultFields(t, listed, "communication-orchestrator", true)
+	if tools, _ := listed["tools"].([]any); len(tools) != 8 {
+		t.Errorf("tools/list returned %d tools, want 8", len(tools))
+	}
+
+	callBody := strings.Replace(realClaudeToolsCallBody, `"name":"visuals_list"`, `"name":"project"`, 1)
+	rec = realClaudeCodeDo(t, s, path, mcpTestToken, callBody, "tools/call",
+		map[string]string{"Mcp-Name": "project"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tools/call status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	called := mcpResult(t, rec)
+	requireModernResultFields(t, called, "communication-orchestrator", false)
+	if called["isError"] != false {
+		t.Errorf("project tools/call isError = %v, result = %v", called["isError"], called)
+	}
+}

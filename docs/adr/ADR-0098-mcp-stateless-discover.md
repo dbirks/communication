@@ -53,6 +53,28 @@ code only — never bodies, arguments or tokens.
   tools/call right after discover with no initialize; initialize flow still passes.
 - Official TypeScript SDK 2.6.0 against both endpoints (httptest, 2026-12-19):
   `orchestrator era=modern tools=8 callIsError=false`, `visuals era=modern tools=4 callIsError=false`.
+- Local Claude Code CLI evidence (2026-12-19, task MCP-claude-local): the real clients, driven
+  against a scratch replica serving these handlers (logged every request and response, on
+  127.0.0.1:9377 and on the machine's non-loopback tailscale address), complete the full exchange
+  — `server/discover` answered 200 with the 326-byte discovery result, then `tools/list` and a
+  `tools/call` of `visuals_list` on the same connection with no initialize:
+  - `claude-code/2.1.351` (installed CLI, print mode, and with `CLAUDE_CODE_ENTRYPOINT=sdk-ts`):
+    connected in ~160 ms (`protocolEra: modern`, `negotiatedProtocolVersion: 2026-07-28`), four
+    visuals tools listed, `visuals_list` call succeeded (`isError: false`).
+  - The production-version client — `claude-agent-sdk 0.3.323`, the host library the worker's
+    ACP adapter drives, with its bundled `claude` 2.1.323 binary, user agent
+    `claude-code/2.1.323 (sdk-ts, agent-sdk/0.3.323)`, and the same `mcpServers` entry shape the
+    worker joins (name, URL, Authorization header): same full exchange, server connected,
+    `visuals_list` succeeded.
+  The production `CONNECT_TIMEOUT` (chat `01a28d8c-…`, remote deployment
+  `communication.beluga-wyvern.ts.net`) did not reproduce against the current handlers on any
+  local path tried (loopback and non-loopback address, CLI and SDK host, 2.1.351 and 2.1.323);
+  that chat's production serve logs are not reachable from this tree, so its cause stays open
+  until a production chat re-check. The exact request/response exchange the shipped clients sent
+  and accepted — literal bodies and headers, including the `extensions` client capability, the
+  `claudecode/toolUseId`/`progressToken` metadata and the `com.anthropic/tool-search` vendor key
+  — is pinned in `internal/api/mcp_discover_test.go`
+  (`TestVisualsMCPRealClaudeCodeExchange`, `TestOrchestratorMCPRealClaudeCodeExchange`).
 - Sources read 2026-12-19: https://modelcontextprotocol.io/specification/2026-07-28/server/discover ,
   https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning ,
   https://modelcontextprotocol.io/specification/2026-07-28/changelog .
