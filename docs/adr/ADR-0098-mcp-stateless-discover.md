@@ -36,7 +36,7 @@ unchanged for clients on earlier revisions. No new dependency.
 
 ## Consequences
 
-Both endpoints answer every message with `Connection: close` (one JSON-RPC message per connection). In production the agent's MCP client reaches serve through the sandbox's egress proxy (nono `allow_domain`); after the discover fix, Claude Code received its first answer (`server/discover`, 200, 326 bytes) and never completed a second request, while the same client completed the whole exchange off the cluster without a proxy, and the CLI path (one request per process) always worked. Closing after each answer removes socket reuse through the proxy from the picture. This is a hypothesis under test until a production chat calls a visuals MCP tool.
+Both endpoints answer every message with `Connection: close` (one JSON-RPC message per connection). In production the agent's MCP client reaches serve through the sandbox's egress proxy (nono `allow_domain`); after the discover fix, Claude Code received its first answer (`server/discover`, 200, 326 bytes) and never completed a second request, while the same client completed the whole exchange off the cluster without a proxy, and the CLI path (one request per process) always worked. Closing after each answer removes socket reuse through the proxy from the picture. Observed in production on 917dbdd (2026-12-19 09:52 UTC, chat in the Communication project): Claude Code 2.1.323 sent `server/discover`, `tools/list` and three `tools/call` (visuals_list, visuals_publish, visuals_show), each answered 200, and published graph `01a28db8-248d-77f1-b754-9b458cd4027e` ("MCP check", one proposed node and a dashed edge) shown in the chat's Shows section.
 
 
 Claude Code builds that discover first can reach both servers. The handlers carry two protocol eras;
@@ -81,8 +81,9 @@ code only — never bodies, arguments or tokens.
 - Sources read 2026-12-19: https://modelcontextprotocol.io/specification/2026-07-28/server/discover ,
   https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning ,
   https://modelcontextprotocol.io/specification/2026-07-28/changelog .
-- Production: not yet observed with Claude Code; docs/compatibility/ACP.md keeps the MCP cell at
-  its observed value until a production chat calls a visuals MCP tool.
+- Production, 917dbdd, 2026-12-19 09:52 UTC: Claude Code 2.1.323 discover → tools/list → tools/call ×3
+  (serve log "visuals mcp" lines, all 200); graph `01a28db8-248d-77f1-b754-9b458cd4027e` published
+  through `mcp__communication-visuals__visuals_publish`; docs/compatibility/ACP.md Claude Code MCP: PASS.
 
 ## Migration/rollback
 
