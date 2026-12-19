@@ -104,7 +104,7 @@ jobs:
           - 18091:8080
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       # Same CDN hardening as the worker-image and acceptance jobs: the pinned
@@ -462,7 +462,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.22.0
       - name: Enable corepack
@@ -496,7 +496,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       - name: govulncheck
@@ -534,7 +534,7 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         with:
           package_json_file: ui/package.json
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.22.0
           cache: pnpm
@@ -590,7 +590,7 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         with:
           package_json_file: e2e/package.json
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.22.0
           cache: pnpm
@@ -681,7 +681,7 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
       # .goreleaser.yaml before.hooks run pnpm to build the embedded ui/dist
@@ -690,7 +690,7 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         with:
           package_json_file: ui/package.json
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24.22.0
           cache: pnpm
